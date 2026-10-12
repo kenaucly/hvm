@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"time"
 
@@ -40,16 +41,20 @@ type Machine struct {
 	cmd    *exec.Cmd
 	api    *fcapi.Client
 	jail   *Jail
+	stdin  *os.File      // write end of the console pipe, nil if none
 	exited chan struct{} // closed once cmd.Wait has returned
 	err    error         // cmd.Wait's result, valid after exited is closed
 }
 
 // newMachine wraps the already started cmd and starts the goroutine that
-// owns cmd.Wait.
-func newMachine(cmd *exec.Cmd, api *fcapi.Client, jail *Jail) *Machine {
-	m := &Machine{cmd: cmd, api: api, jail: jail, exited: make(chan struct{})}
+// owns cmd.Wait. stdin, if not nil, is closed once the process has exited.
+func newMachine(cmd *exec.Cmd, api *fcapi.Client, jail *Jail, stdin *os.File) *Machine {
+	m := &Machine{cmd: cmd, api: api, jail: jail, stdin: stdin, exited: make(chan struct{})}
 	go func() {
 		m.err = cmd.Wait()
+		if m.stdin != nil {
+			_ = m.stdin.Close()
+		}
 		close(m.exited)
 	}()
 	return m
@@ -59,6 +64,11 @@ func newMachine(cmd *exec.Cmd, api *fcapi.Client, jail *Jail) *Machine {
 // input and out receiving its serial output, waits for the API and boots the
 // VM. On failure nothing is left behind: the process is killed and reaped and
 // the jail removed.
+//
+// A console that is not an *os.File is copied to the VM by a goroutine of
+// Start's own, not by os/exec, so Wait and Stop never wait on console.Read and
+// may be called from inside it. After the VM exits, that goroutine stays
+// blocked in Read until the console's next input, which it then discards.
 func Start(ctx context.Context, cfg MachineConfig, console io.Reader, out io.Writer) (*Machine, error) {
 	j, err := PrepareJail(cfg.Jail)
 	if err != nil {
@@ -66,14 +76,39 @@ func Start(ctx context.Context, cfg MachineConfig, console io.Reader, out io.Wri
 		return nil, err
 	}
 	cmd := JailerCommand(cfg.Jail)
-	cmd.Stdin = console
 	cmd.Stdout = out
 	cmd.Stderr = out
-	if err := cmd.Start(); err != nil {
+	// os/exec's own stdin copier would make cmd.Wait wait for console.Read,
+	// so any reader but a file goes through a pipe this function feeds.
+	var childEnd, stdin *os.File
+	switch c := console.(type) {
+	case nil:
+	case *os.File:
+		cmd.Stdin = c
+	default:
+		if childEnd, stdin, err = os.Pipe(); err != nil {
+			_ = RemoveJail(j)
+			return nil, fmt.Errorf("console pipe: %w", err)
+		}
+		cmd.Stdin = childEnd
+	}
+	err = cmd.Start()
+	if childEnd != nil {
+		_ = childEnd.Close() // the child has its own copy now
+	}
+	if err != nil {
+		if stdin != nil {
+			_ = stdin.Close()
+		}
 		_ = RemoveJail(j)
 		return nil, fmt.Errorf("start jailer: %w", err)
 	}
-	m := newMachine(cmd, fcapi.New(j.SocketPath), j)
+	if stdin != nil {
+		go func() {
+			_, _ = io.Copy(stdin, console) // ends with an error once the VM exits
+		}()
+	}
+	m := newMachine(cmd, fcapi.New(j.SocketPath), j, stdin)
 	if err := m.boot(ctx, cfg); err != nil {
 		m.kill()
 		return nil, errors.Join(err, RemoveJail(j))

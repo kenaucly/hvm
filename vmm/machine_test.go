@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -107,7 +108,7 @@ func newTestMachine(t *testing.T, cmd *exec.Cmd) (*Machine, *fcapitest.Server) {
 	j := (JailConfig{ID: "demo", FirecrackerBin: "/x/firecracker", ChrootBase: t.TempDir()}).jail()
 	require.NoError(t, os.MkdirAll(j.Dir, 0o755))
 	require.NoError(t, cmd.Start())
-	m := newMachine(cmd, fcapi.New(srv.Socket), j)
+	m := newMachine(cmd, fcapi.New(srv.Socket), j, nil)
 	t.Cleanup(func() {
 		_ = cmd.Process.Kill()
 		<-m.exited
@@ -193,11 +194,99 @@ func TestStartBootsAndStopShutsDown(t *testing.T) {
 	assert.Equal(t, "console: hello\n", out.String(), "console is the VMM's stdin, output its stdout")
 }
 
+// terminal is a console like a user's terminal: it yields its lines, then
+// blocks in Read until the test ends. If onBlock is set, the first blocked
+// Read calls it once released, as a Ctrl-] handler would.
+type terminal struct {
+	lines   *strings.Reader
+	release chan struct{}
+	onBlock func()
+	done    chan struct{}
+}
+
+func newTerminal(t *testing.T, lines string) *terminal {
+	term := &terminal{lines: strings.NewReader(lines), release: make(chan struct{}), done: make(chan struct{})}
+	t.Cleanup(func() { close(term.done) })
+	return term
+}
+
+func (term *terminal) Read(p []byte) (int, error) {
+	if term.lines.Len() > 0 {
+		return term.lines.Read(p)
+	}
+	select {
+	case <-term.release:
+		if term.onBlock != nil {
+			term.onBlock()
+			term.onBlock = nil
+		}
+		<-term.done
+	case <-term.done:
+	}
+	return 0, io.EOF
+}
+
+// within fails the test unless f returns within d.
+func within(t *testing.T, d time.Duration, what string, f func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() { f(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(d):
+		t.Fatalf("%s did not return within %v", what, d)
+	}
+}
+
+func TestWaitAndStopReturnWhileConsoleBlocks(t *testing.T) {
+	cfg := fakeMachineConfig(t)
+	var out bytes.Buffer
+	m, err := Start(ctx, cfg, newTerminal(t, "hello\n"), &out)
+	require.NoError(t, err)
+	within(t, 10*time.Second, "Stop", func() { assert.NoError(t, m.Stop(ctx, time.Minute)) })
+	within(t, 10*time.Second, "Wait", func() { assert.NoError(t, m.Wait(), "a clean exit is not an error") })
+	assert.Equal(t, "console: hello\n", out.String())
+}
+
+func TestStopFromInsideConsoleRead(t *testing.T) {
+	cfg := fakeMachineConfig(t)
+	term := newTerminal(t, "hello\n")
+	m, err := Start(ctx, cfg, term, &bytes.Buffer{})
+	require.NoError(t, err)
+	stopped := make(chan error, 1)
+	term.onBlock = func() { stopped <- m.Stop(ctx, 10*time.Second) }
+	close(term.release) // the user presses Ctrl-]
+	within(t, 10*time.Second, "Wait", func() { assert.NoError(t, m.Wait()) })
+	within(t, 10*time.Second, "Stop", func() { assert.NoError(t, <-stopped) })
+	assert.NoDirExists(t, m.jail.Dir)
+}
+
+func TestStartFailsWithBlockedConsole(t *testing.T) {
+	cfg := fakeMachineConfig(t)
+	t.Setenv(fakeRejectEnv, "/boot-source")
+	within(t, 10*time.Second, "Start", func() {
+		_, err := Start(ctx, cfg, newTerminal(t, ""), &bytes.Buffer{})
+		var apiErr *fcapi.APIError
+		assert.ErrorAs(t, err, &apiErr)
+	})
+	assert.NoDirExists(t, cfg.Jail.jail().Dir)
+}
+
+func TestStartWithoutConsole(t *testing.T) {
+	cfg := fakeMachineConfig(t)
+	var out bytes.Buffer
+	m, err := Start(ctx, cfg, nil, &out)
+	require.NoError(t, err)
+	require.NoError(t, m.Stop(ctx, time.Minute))
+	require.NoError(t, m.Wait())
+	assert.Equal(t, "console: ", out.String(), "a nil console reads as empty")
+}
+
 func TestStartFailsWhenVMMExitsEarly(t *testing.T) {
 	cfg := fakeMachineConfig(t)
 	cfg.Jail.JailerBin = "false"
 	start := time.Now()
-	_, err := Start(ctx, cfg, strings.NewReader(""), &bytes.Buffer{})
+	_, err := Start(ctx, cfg, newTerminal(t, ""), &bytes.Buffer{}) // a failed exit is still reported while the console blocks
 	require.Error(t, err)
 	var exitErr *exec.ExitError
 	assert.ErrorAs(t, err, &exitErr)
