@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -139,5 +140,26 @@ func serve(ctx context.Context, c config) error {
 		Version: api.VersionInfo{HVMD: version, Firecracker: fcVersion, Kernel: c.kernel},
 		MaxBody: c.maxContext + 1<<20,
 	})
+	if err := notifyReady(); err != nil {
+		slog.Warn("notify systemd", "err", err)
+	}
 	return srv.Serve(ctx, ln)
+}
+
+// notifyReady tells systemd that the socket is listening when hvmd runs as a
+// Type=notify unit, so that `systemctl start` and `restart` return only once
+// clients can connect. Outside systemd, NOTIFY_SOCKET is unset and it does
+// nothing.
+func notifyReady() error {
+	sock := os.Getenv("NOTIFY_SOCKET")
+	if sock == "" {
+		return nil
+	}
+	conn, err := net.Dial("unixgram", sock)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	_, err = conn.Write([]byte("READY=1"))
+	return err
 }

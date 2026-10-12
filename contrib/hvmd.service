@@ -4,7 +4,7 @@ After=network-online.target docker.service
 Wants=network-online.target
 
 [Service]
-Type=simple
+Type=notify
 ExecStart=/opt/hvm/bin/hvmd
 Restart=on-failure
 RuntimeDirectory=hvm
