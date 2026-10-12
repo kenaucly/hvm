@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -38,6 +39,7 @@ func TestStartHappyPath(t *testing.T) {
 		" --property=StandardError=inherit --property=UMask=0077 --property=Description=HVM workspace demo ("+w.ID+") "+
 		"/opt/hvm/bin/jailer --id "+w.ID+" --exec-file /opt/hvm/bin/firecracker --uid 10000 --gid 10000 --chroot-base-dir "+f.chroot+
 		" --cgroup-version 2 -- --api-sock /run/firecracker.socket --log-path /firecracker.log --level Warning", calls[i])
+	assert.Equal(t, "systemctl reset-failed hvm-vm-"+w.ID+".service", calls[i-1], "a leftover failed unit is unloaded before launch")
 	assert.Contains(t, calls[:i], "ip tuntap add dev hvm0 mode tap user 10000")
 	assert.Contains(t, calls[:i], "nft list table ip hvm")
 	assert.Contains(t, calls[:i], "iptables -n -L DOCKER-USER")
@@ -100,13 +102,30 @@ func TestStartFailsWhenConfigureRejected(t *testing.T) {
 	f := newFixtureWithRecorder(t, rec)
 	w := f.create(t, 1000, "demo")
 	f.r.show = []string{showActive}
+	f.r.afterKill = showKilled
 	_, err := f.m.Start(ctx, 1000, "demo")
 	require.ErrorContains(t, err, "configure: ")
 	require.ErrorContains(t, err, "bad vcpu")
 	row, _ := f.st.GetByID(ctx, w.ID)
 	assert.Equal(t, "stopped", row.State)
-	assert.Contains(t, f.r.calls(), "systemctl kill --signal=KILL hvm-vm-"+w.ID+".service")
-	assert.Contains(t, f.r.calls(), "ip link del hvm0")
+	calls := f.r.calls()
+	kill := slices.Index(calls, "systemctl kill --signal=KILL hvm-vm-"+w.ID+".service")
+	reset := lastIndex(calls, "systemctl reset-failed hvm-vm-"+w.ID+".service")
+	require.GreaterOrEqual(t, kill, 0, "the unit is killed")
+	require.Greater(t, reset, kill, "cleanup's reset-failed comes after the kill")
+	assert.True(t, slices.ContainsFunc(calls[kill:reset], func(c string) bool { return strings.HasPrefix(c, "systemctl show") }),
+		"the killed unit is polled before cleanup")
+	assert.Contains(t, calls[kill:], "ip link del hvm0")
+}
+
+// lastIndex returns the index of the last element of s equal to v, or -1.
+func lastIndex(s []string, v string) int {
+	for i := len(s) - 1; i >= 0; i-- {
+		if s[i] == v {
+			return i
+		}
+	}
+	return -1
 }
 
 func TestStartWhileStartingIsBusy(t *testing.T) {

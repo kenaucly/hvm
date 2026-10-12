@@ -53,7 +53,9 @@ func (m *Manager) Start(ctx context.Context, ownerUID int, name string) (api.Wor
 	bg := context.WithoutCancel(ctx)
 	if err != nil {
 		if launched {
-			_ = vmunit.Kill(bg, r, vmunit.UnitName(w.ID))
+			// Wait for the unit to die so cleanup's reset-failed can unload
+			// it; a unit left loaded would block the next launch.
+			_, _ = killAndWait(bg, r, vmunit.UnitName(w.ID))
 		}
 		m.cleanup(bg, w)
 		return api.Workspace{}, errors.Join(err, m.st.SetState(bg, w.ID, store.StateStopped, err.Error()))
@@ -96,6 +98,9 @@ func (m *Manager) boot(ctx context.Context, r run.Runner, w store.Workspace) (la
 		return true, fmt.Errorf("launch: %w", err)
 	}
 	unit := vmunit.UnitName(w.ID)
+	// Unload a failed unit of the same name left by anything else, which
+	// would make systemd-run refuse the name; usually there is none.
+	_ = vmunit.ResetFailed(ctx, r, unit)
 	if err := vmunit.Launch(ctx, r, vmunit.Spec{
 		Unit:        unit,
 		Description: fmt.Sprintf("HVM workspace %s (%s)", w.Name, w.ID),

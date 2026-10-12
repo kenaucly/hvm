@@ -79,10 +79,7 @@ func (m *Manager) stop(ctx context.Context, w store.Workspace, grace time.Durati
 	}
 	status, err := waitInactive(ctx, r, unit, grace)
 	if err != nil || status.Active {
-		if err := vmunit.Kill(ctx, r, unit); err != nil {
-			slog.Warn("kill workspace unit", "workspace", w.ID, "unit", unit, "err", err)
-		}
-		status, err = waitInactive(ctx, r, unit, killWait)
+		status, err = killAndWait(ctx, r, unit)
 	}
 	m.cleanup(ctx, w)
 	lastErr := lastError(status)
@@ -97,6 +94,15 @@ func (m *Manager) stop(ctx context.Context, w store.Workspace, grace time.Durati
 		return w, err
 	}
 	return m.st.GetByID(ctx, w.ID)
+}
+
+// killAndWait sends SIGKILL to unit, logging a failure, and waits up to
+// killWait for it to exit, returning what waitInactive returns.
+func killAndWait(ctx context.Context, r run.Runner, unit string) (vmunit.Status, error) {
+	if err := vmunit.Kill(ctx, r, unit); err != nil {
+		slog.Warn("kill workspace unit", "unit", unit, "err", err)
+	}
+	return waitInactive(ctx, r, unit, killWait)
 }
 
 // waitInactive polls unit at once and then every statusPoll until it is no
@@ -146,8 +152,10 @@ func (m *Manager) cleanup(ctx context.Context, w store.Workspace) {
 		slog.Warn("tear down workspace network", "workspace", w.ID, "tap", plan.Tap, "err", err)
 	}
 	unit := vmunit.UnitName(w.ID)
+	// A unit that exited cleanly is already unloaded, so this usually fails
+	// with "not loaded"; that is not worth a warning.
 	if err := vmunit.ResetFailed(ctx, r, unit); err != nil {
-		slog.Warn("reset workspace unit", "workspace", w.ID, "unit", unit, "err", err)
+		slog.Debug("reset workspace unit", "workspace", w.ID, "unit", unit, "err", err)
 	}
 }
 
