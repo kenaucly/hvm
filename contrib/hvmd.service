@@ -1,0 +1,14 @@
+[Unit]
+Description=HVM workspace daemon
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/opt/hvm/bin/hvmd
+Restart=on-failure
+RuntimeDirectory=hvm
+RuntimeDirectoryMode=0755
+
+[Install]
+WantedBy=multi-user.target

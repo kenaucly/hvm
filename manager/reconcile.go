@@ -61,7 +61,9 @@ func (m *Manager) reconcile(ctx context.Context, w store.Workspace) {
 			(w.State == store.StateRunning || w.State == store.StateStopping):
 			if err := m.st.SetState(bg, w.ID, store.StateRunning, ""); err != nil {
 				slog.Warn("reconcile workspace: adopt", "workspace", w.ID, "err", err)
+				return
 			}
+			slog.Info("reconcile workspace: adopted running", "workspace", w.ID, "name", w.Name, "owner", w.OwnerUID)
 			return
 		case w.State == store.StateStarting:
 			lastErr = "interrupted before configure"
@@ -84,7 +86,9 @@ func (m *Manager) reconcile(ctx context.Context, w store.Workspace) {
 	m.cleanup(bg, w)
 	if err := m.st.SetState(bg, w.ID, store.StateStopped, lastErr); err != nil {
 		slog.Warn("reconcile workspace: record stopped", "workspace", w.ID, "err", err)
+		return
 	}
+	slog.Info("reconcile workspace: recorded stopped", "workspace", w.ID, "name", w.Name, "owner", w.OwnerUID, "last_error", lastErr)
 }
 
 // instanceState asks w's Firecracker for its instance state, waiting at most

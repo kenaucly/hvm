@@ -1,2 +1,6 @@
 FROM ubuntu:24.04
-RUN apt-get update && apt-get install -y --no-install-recommends curl git && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends curl git python3 && rm -rf /var/lib/apt/lists/*
+RUN mkdir -p /srv/hello && echo 'hello from hvm' > /srv/hello/index.html
+COPY hello.service /etc/systemd/system/hello.service
+RUN mkdir -p /etc/systemd/system/multi-user.target.wants \
+ && ln -s /etc/systemd/system/hello.service /etc/systemd/system/multi-user.target.wants/hello.service

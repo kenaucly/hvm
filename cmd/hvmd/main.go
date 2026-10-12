@@ -1,0 +1,143 @@
+// Command hvmd is the HVM workspace daemon: it serves the workspace API on a
+// Unix socket and runs each workspace's jailed Firecracker as a transient
+// systemd unit. It must run as root.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/kenaucly/hvm/api"
+	"github.com/kenaucly/hvm/daemon"
+	"github.com/kenaucly/hvm/internal/run"
+	"github.com/kenaucly/hvm/manager"
+	"github.com/kenaucly/hvm/store"
+	"github.com/kenaucly/hvm/vmm"
+)
+
+// version is hvmd's version, set at link time with -X main.version=.
+var version = "dev"
+
+// config is hvmd's command line.
+type config struct {
+	socket       string
+	dataDir      string
+	kernel       string
+	firecracker  string
+	jailer       string
+	pollInterval time.Duration
+	maxContext   int64
+}
+
+// parseFlags parses hvmd's command line, reporting errors and the usage to
+// stderr. It rejects positional arguments, a poll interval that is not
+// positive and a context limit below one byte.
+func parseFlags(args []string) (config, error) {
+	var c config
+	fs := flag.NewFlagSet("hvmd", flag.ContinueOnError)
+	fs.StringVar(&c.socket, "socket", "/run/hvm/hvmd.sock", "API socket")
+	fs.StringVar(&c.dataDir, "data-dir", "/var/lib/hvm", "state directory: hvm.db and vms/<id>")
+	fs.StringVar(&c.kernel, "kernel", "/opt/hvm/vmlinux", "guest kernel for new workspaces")
+	fs.StringVar(&c.firecracker, "firecracker", "/opt/hvm/bin/firecracker", "Firecracker binary")
+	fs.StringVar(&c.jailer, "jailer", "/opt/hvm/bin/jailer", "jailer binary")
+	fs.DurationVar(&c.pollInterval, "poll-interval", 2*time.Second, "how often running VMs' units are polled")
+	fs.Int64Var(&c.maxContext, "max-context", 1<<30, "byte limit on an uploaded build context")
+	if err := fs.Parse(args); err != nil {
+		return config{}, err
+	}
+	var err error
+	switch {
+	case fs.NArg() > 0:
+		err = fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	case c.pollInterval <= 0:
+		err = fmt.Errorf("--poll-interval must be positive, got %v", c.pollInterval)
+	case c.maxContext < 1:
+		err = fmt.Errorf("--max-context must be at least 1, got %d", c.maxContext)
+	}
+	if err != nil {
+		fmt.Fprintln(fs.Output(), err)
+		fs.Usage()
+		return config{}, err
+	}
+	return c, nil
+}
+
+func main() {
+	c, err := parseFlags(os.Args[1:])
+	if errors.Is(err, flag.ErrHelp) {
+		os.Exit(0)
+	}
+	if err != nil {
+		os.Exit(2)
+	}
+	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)))
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	err = serve(ctx, c)
+	cancel()
+	if err != nil {
+		slog.Error("hvmd failed", "err", err)
+		os.Exit(1)
+	}
+}
+
+// serve runs hvmd with c until ctx is done.
+func serve(ctx context.Context, c config) error {
+	if os.Geteuid() != 0 {
+		return errors.New("must run as root")
+	}
+	if err := os.MkdirAll(c.dataDir, 0o755); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Join(c.dataDir, "vms"), 0o700); err != nil {
+		return err
+	}
+	out, err := run.Exec{}.Output(ctx, c.firecracker, "--version")
+	if err != nil {
+		return fmt.Errorf("firecracker version: %w", err)
+	}
+	fcVersion, _, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
+	fcVersion = strings.TrimSpace(fcVersion)
+
+	st, err := store.Open(filepath.Join(c.dataDir, "hvm.db"))
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	m := manager.New(manager.Config{
+		DataDir:            c.dataDir,
+		Kernel:             c.kernel,
+		Firecracker:        c.firecracker,
+		Jailer:             c.jailer,
+		FirecrackerVersion: fcVersion,
+		MaxContext:         c.maxContext,
+		PollInterval:       c.pollInterval,
+		NewRunner:          func(w io.Writer) run.Runner { return run.Exec{Stdout: w, Stderr: w} },
+		APISocket:          func(j *vmm.Jail) string { return j.SocketPath },
+	}, st)
+	if err := m.Reconcile(ctx); err != nil {
+		return fmt.Errorf("reconcile: %w", err)
+	}
+	slog.Info("reconciled", "data_dir", c.dataDir)
+
+	ln, err := daemon.Listen(c.socket)
+	if err != nil {
+		return err
+	}
+	slog.Info("listening", "socket", c.socket, "version", version, "firecracker", fcVersion)
+	go m.Watch(ctx)
+	srv := daemon.New(m, daemon.Config{
+		Version: api.VersionInfo{HVMD: version, Firecracker: fcVersion, Kernel: c.kernel},
+		MaxBody: c.maxContext + 1<<20,
+	})
+	return srv.Serve(ctx, ln)
+}

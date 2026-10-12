@@ -1,4 +1,5 @@
-/hvm-spike
+/hvm
+/hvmd
 /bin/
 *.ext4
 *.tar

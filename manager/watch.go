@@ -87,7 +87,10 @@ func (m *Manager) reap(ctx context.Context, w store.Workspace) {
 		return
 	}
 	m.cleanup(ctx, w)
-	if err := m.st.SetState(ctx, w.ID, store.StateStopped, lastError(status)); err != nil {
+	lastErr := lastError(status)
+	if err := m.st.SetState(ctx, w.ID, store.StateStopped, lastErr); err != nil {
 		slog.Warn("watch workspace: record stopped", "workspace", w.ID, "err", err)
+		return
 	}
+	slog.Info("watch workspace: unit exited, recorded stopped", "workspace", w.ID, "name", w.Name, "owner", w.OwnerUID, "last_error", lastErr)
 }
