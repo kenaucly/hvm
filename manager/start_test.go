@@ -1,6 +1,7 @@
 package manager_test
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -147,4 +148,26 @@ func TestStartWhileStartingIsBusy(t *testing.T) {
 	assert.ErrorIs(t, err, ErrBusy)
 	require.NoError(t, <-done)
 	assert.Equal(t, 1, strings.Count(strings.Join(f.r.calls(), "\n"), "systemd-run"))
+}
+
+func TestStartCompletesAfterClientCancel(t *testing.T) {
+	cctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	rec := fcapitest.NewRecorderFunc(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut && r.URL.Path == "/actions" {
+			cancel() // the client goes away mid-boot
+			time.Sleep(200 * time.Millisecond)
+		}
+	})
+	f := newFixtureWithRecorder(t, rec)
+	w := f.create(t, 1000, "demo")
+	f.r.show = []string{showActive}
+	got, err := f.m.Start(cctx, 1000, "demo")
+	require.NoError(t, err)
+	assert.Equal(t, "running", got.State)
+	assert.Empty(t, got.LastError)
+	require.Error(t, cctx.Err(), "the request context was cancelled during the boot")
+	assert.NotContains(t, strings.Join(f.r.calls(), "\n"), "systemctl kill")
+	assert.DirExists(t, filepath.Join(f.chroot, "firecracker", w.ID))
+	assert.Equal(t, "PUT /actions", rec.Last().Line())
 }

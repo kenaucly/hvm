@@ -26,8 +26,10 @@ const (
 
 // Start boots ownerUID's stopped workspace called name as the transient unit
 // hvm-vm-<id> and returns it running. A workspace in any other state fails
-// with ErrState. A failed start is undone, the workspace is left stopped with
-// the error, prefixed by its stage, as its last error, and that error is
+// with ErrState. Once the workspace is recorded starting, the boot runs to
+// the end even if ctx is cancelled: it is bounded, and the VM outlives the
+// request. A failed start is undone, the workspace is left stopped with the
+// error, prefixed by its stage, as its last error, and that error is
 // returned.
 func (m *Manager) Start(ctx context.Context, ownerUID int, name string) (api.Workspace, error) {
 	unlock, err := m.lock(ownerUID, name)
@@ -46,11 +48,12 @@ func (m *Manager) Start(ctx context.Context, ownerUID int, name string) (api.Wor
 		return api.Workspace{}, err
 	}
 
-	r := m.cfg.NewRunner(nil)
-	launched, err := m.boot(ctx, r, w)
-	// Finish even when the request's context is what failed: the row says
-	// starting and only this call can move it on.
+	// Detach from the request: a client that goes away or hvmd shutting
+	// down must not kill a VM that is coming up fine, and the row says
+	// starting so only this call can move it on.
 	bg := context.WithoutCancel(ctx)
+	r := m.cfg.NewRunner(nil)
+	launched, err := m.boot(bg, r, w)
 	if err != nil {
 		if launched {
 			// Wait for the unit to die so cleanup's reset-failed can unload
@@ -92,11 +95,11 @@ func (m *Manager) boot(ctx context.Context, r run.Runner, w store.Workspace) (la
 		return false, fmt.Errorf("network: %w", err)
 	}
 
-	// From the launch stage on, the unit may exist even if a stage fails.
 	argv, err := vmm.JailerArgs(jc)
 	if err != nil {
-		return true, fmt.Errorf("launch: %w", err)
+		return false, fmt.Errorf("launch: %w", err)
 	}
+	// From here on, the unit may exist even if a stage fails.
 	unit := vmunit.UnitName(w.ID)
 	// Unload a failed unit of the same name left by anything else, which
 	// would make systemd-run refuse the name; usually there is none.
