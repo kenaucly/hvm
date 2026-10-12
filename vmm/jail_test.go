@@ -1,0 +1,130 @@
+package vmm
+
+import (
+	"os"
+	"path/filepath"
+	"syscall"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestJailerCommandArgs(t *testing.T) {
+	cmd := JailerCommand(JailConfig{ID: "demo", JailerBin: "/opt/hvm/jailer", FirecrackerBin: "/opt/hvm/firecracker", ChrootBase: "/srv/jailer", UID: 10000, GID: 10000})
+	assert.Equal(t, []string{"/opt/hvm/jailer", "--id", "demo", "--exec-file", "/opt/hvm/firecracker", "--uid", "10000", "--gid", "10000",
+		"--chroot-base-dir", "/srv/jailer", "--cgroup-version", "2", "--", "--api-sock", "/run/firecracker.socket"}, cmd.Args)
+}
+
+func TestJailerCommandDefaultsChrootBase(t *testing.T) {
+	cmd := JailerCommand(JailConfig{ID: "demo", JailerBin: "/opt/hvm/jailer", FirecrackerBin: "/opt/hvm/firecracker", UID: 10000, GID: 10000})
+	assert.Contains(t, cmd.Args, "/srv/jailer")
+}
+
+// writeSources creates a kernel and a rootfs in a fresh temp dir and returns their paths.
+func writeSources(t *testing.T) (kernel, rootfs string) {
+	t.Helper()
+	src := t.TempDir()
+	kernel, rootfs = filepath.Join(src, "vmlinux"), filepath.Join(src, "rootfs.ext4")
+	require.NoError(t, os.WriteFile(kernel, []byte("k"), 0o644))
+	require.NoError(t, os.WriteFile(rootfs, []byte("r"), 0o644))
+	return kernel, rootfs
+}
+
+func TestPrepareJailLinksResources(t *testing.T) {
+	base := t.TempDir()
+	kernel, rootfs := writeSources(t)
+	j, err := PrepareJail(JailConfig{ID: "demo", FirecrackerBin: "/x/firecracker", ChrootBase: base, KernelPath: kernel, RootfsPath: rootfs})
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(base, "firecracker", "demo"), j.Dir)
+	assert.Equal(t, filepath.Join(base, "firecracker", "demo", "root"), j.Root)
+	assert.Equal(t, filepath.Join(j.Root, "run", "firecracker.socket"), j.SocketPath)
+	assert.DirExists(t, filepath.Join(j.Root, "run"))
+	assert.FileExists(t, filepath.Join(j.Root, "vmlinux"))
+	assert.FileExists(t, filepath.Join(j.Root, "rootfs.ext4"))
+	assert.Equal(t, filepath.Join(j.Root, "vmlinux"), filepath.Join(j.Root, KernelInJail))
+	assert.Equal(t, filepath.Join(j.Root, "rootfs.ext4"), filepath.Join(j.Root, RootfsInJail))
+
+	// Same filesystem, so both are hard links sharing the source inode.
+	srcInfo, err := os.Stat(kernel)
+	require.NoError(t, err)
+	jailInfo, err := os.Stat(filepath.Join(j.Root, "vmlinux"))
+	require.NoError(t, err)
+	assert.True(t, os.SameFile(srcInfo, jailInfo), "kernel should be hard-linked")
+}
+
+func TestPrepareJailLeavesKernelOwnerAlone(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root")
+	}
+	base := t.TempDir()
+	kernel, rootfs := writeSources(t)
+	require.NoError(t, os.Chown(kernel, 0, 0))
+	require.NoError(t, os.Chown(rootfs, 0, 0))
+
+	j, err := PrepareJail(JailConfig{ID: "demo", FirecrackerBin: "/x/firecracker", ChrootBase: base, UID: 10000, GID: 10000, KernelPath: kernel, RootfsPath: rootfs})
+	require.NoError(t, err)
+
+	assertOwner(t, kernel, 0, 0)
+	assertMode(t, kernel, 0o644)
+	assertOwner(t, filepath.Join(j.Root, "vmlinux"), 0, 0)
+	assertOwner(t, filepath.Join(j.Root, "rootfs.ext4"), 10000, 10000)
+	assertOwner(t, filepath.Join(j.Root, "run"), 10000, 10000)
+}
+
+func TestPrepareJailReplacesStaleJail(t *testing.T) {
+	base := t.TempDir()
+	kernel, rootfs := writeSources(t)
+	stale := filepath.Join(base, "firecracker", "demo", "root", "stale")
+	require.NoError(t, os.MkdirAll(filepath.Dir(stale), 0o755))
+	require.NoError(t, os.WriteFile(stale, []byte("old"), 0o644))
+
+	j, err := PrepareJail(JailConfig{ID: "demo", FirecrackerBin: "/x/firecracker", ChrootBase: base, KernelPath: kernel, RootfsPath: rootfs})
+	require.NoError(t, err)
+	assert.NoFileExists(t, stale)
+	assert.DirExists(t, filepath.Join(j.Root, "run"))
+	assert.FileExists(t, filepath.Join(j.Root, "vmlinux"))
+	assert.FileExists(t, filepath.Join(j.Root, "rootfs.ext4"))
+}
+
+func TestRemoveJailIsIdempotent(t *testing.T) {
+	base := t.TempDir()
+	kernel, rootfs := writeSources(t)
+	j, err := PrepareJail(JailConfig{ID: "demo", FirecrackerBin: "/x/firecracker", ChrootBase: base, KernelPath: kernel, RootfsPath: rootfs})
+	require.NoError(t, err)
+
+	require.NoError(t, RemoveJail(j))
+	assert.NoDirExists(t, j.Dir)
+	assert.FileExists(t, kernel, "removing the jail must not touch the source kernel")
+	require.NoError(t, RemoveJail(j))
+}
+
+func TestCopyFilePreservesMode(t *testing.T) {
+	dir := t.TempDir()
+	src, dst := filepath.Join(dir, "src"), filepath.Join(dir, "dst")
+	require.NoError(t, os.WriteFile(src, []byte("payload"), 0o640))
+	require.NoError(t, os.Chmod(src, 0o640))
+
+	require.NoError(t, copyFile(src, dst))
+	data, err := os.ReadFile(dst)
+	require.NoError(t, err)
+	assert.Equal(t, "payload", string(data))
+	assertMode(t, dst, 0o640)
+}
+
+func assertOwner(t *testing.T, path string, uid, gid uint32) {
+	t.Helper()
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	st, ok := info.Sys().(*syscall.Stat_t)
+	require.True(t, ok)
+	assert.Equal(t, uid, st.Uid, "uid of %s", path)
+	assert.Equal(t, gid, st.Gid, "gid of %s", path)
+}
+
+func assertMode(t *testing.T, path string, mode os.FileMode) {
+	t.Helper()
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	assert.Equal(t, mode, info.Mode().Perm(), "mode of %s", path)
+}
