@@ -1,0 +1,95 @@
+// Package fcapitest provides a fake Firecracker API server for tests. It
+// listens on a Unix socket, answers every request with a fixed status and
+// body, and records each request it receives.
+package fcapitest
+
+import (
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"sync"
+	"testing"
+)
+
+// Request is one request the Server received.
+type Request struct {
+	Method string
+	Path   string
+	Body   string
+}
+
+// Line returns the request as "METHOD /path", e.g. "PUT /drives/rootfs".
+func (r Request) Line() string { return r.Method + " " + r.Path }
+
+// Server is a recording fake of the Firecracker API.
+type Server struct {
+	// Socket is the path of the Unix socket the server listens on.
+	Socket string
+
+	t    testing.TB
+	mu   sync.Mutex
+	reqs []Request
+}
+
+// NewRecorder starts a Server that answers every request with status and an
+// empty body. The server is closed when the test ends.
+func NewRecorder(t testing.TB, status int) *Server {
+	t.Helper()
+	return NewRecorderBody(t, status, "")
+}
+
+// NewRecorderBody starts a Server that answers every request with status and
+// body. The server is closed when the test ends.
+func NewRecorderBody(t testing.TB, status int, body string) *Server {
+	t.Helper()
+	s := &Server{Socket: filepath.Join(t.TempDir(), "fc.sock"), t: t}
+	ln, err := net.Listen("unix", s.Socket)
+	if err != nil {
+		t.Fatalf("fcapitest: listen on %s: %v", s.Socket, err)
+	}
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		s.mu.Lock()
+		s.reqs = append(s.reqs, Request{Method: r.Method, Path: r.URL.Path, Body: string(b)})
+		s.mu.Unlock()
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, body)
+	}))
+	srv.Listener = ln
+	srv.Start()
+	t.Cleanup(srv.Close)
+	return s
+}
+
+// Lines returns every recorded request as "METHOD /path", in arrival order.
+func (s *Server) Lines() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	lines := make([]string, len(s.reqs))
+	for i, r := range s.reqs {
+		lines[i] = r.Line()
+	}
+	return lines
+}
+
+// At returns the i-th recorded request, failing the test if there is none.
+func (s *Server) At(i int) Request {
+	s.t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if i < 0 || i >= len(s.reqs) {
+		s.t.Fatalf("fcapitest: no request %d (recorded %d)", i, len(s.reqs))
+	}
+	return s.reqs[i]
+}
+
+// Last returns the most recent request, failing the test if there is none.
+func (s *Server) Last() Request {
+	s.t.Helper()
+	s.mu.Lock()
+	n := len(s.reqs)
+	s.mu.Unlock()
+	return s.At(n - 1)
+}

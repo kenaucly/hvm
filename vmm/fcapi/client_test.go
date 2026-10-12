@@ -1,0 +1,74 @@
+package fcapi
+
+import (
+	"context"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/kenaucly/hvm/vmm/fcapi/fcapitest"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+var ctx = context.Background()
+
+func TestPutDrive(t *testing.T) {
+	srv := fcapitest.NewRecorder(t, 204)
+	c := New(srv.Socket)
+	require.NoError(t, c.PutDrive(ctx, Drive{DriveID: "rootfs", PathOnHost: "/rootfs.ext4", IsRootDevice: true}))
+	assert.Equal(t, "PUT /drives/rootfs", srv.Last().Line())
+	assert.JSONEq(t, `{"drive_id":"rootfs","path_on_host":"/rootfs.ext4","is_root_device":true,"is_read_only":false}`, srv.Last().Body)
+}
+
+func TestPutMachineConfigBootSourceAndNetworkInterface(t *testing.T) {
+	srv := fcapitest.NewRecorder(t, 204)
+	c := New(srv.Socket)
+	require.NoError(t, c.PutMachineConfig(ctx, MachineConfig{VCPUCount: 2, MemSizeMiB: 1024}))
+	require.NoError(t, c.PutBootSource(ctx, BootSource{KernelImagePath: "/vmlinux", BootArgs: "console=ttyS0"}))
+	require.NoError(t, c.PutNetworkInterface(ctx, NetworkInterface{IfaceID: "eth0", GuestMAC: "06:00:AC:10:00:02", HostDevName: "hvm0"}))
+	assert.Equal(t, []string{"PUT /machine-config", "PUT /boot-source", "PUT /network-interfaces/eth0"}, srv.Lines())
+	assert.JSONEq(t, `{"vcpu_count":2,"mem_size_mib":1024}`, srv.At(0).Body)
+	assert.JSONEq(t, `{"kernel_image_path":"/vmlinux","boot_args":"console=ttyS0"}`, srv.At(1).Body)
+	assert.JSONEq(t, `{"iface_id":"eth0","guest_mac":"06:00:AC:10:00:02","host_dev_name":"hvm0"}`, srv.At(2).Body)
+}
+
+func TestStartAndCtrlAltDel(t *testing.T) {
+	srv := fcapitest.NewRecorder(t, 204)
+	c := New(srv.Socket)
+	require.NoError(t, c.Start(ctx))
+	require.NoError(t, c.SendCtrlAltDel(ctx))
+	assert.Equal(t, []string{"PUT /actions", "PUT /actions"}, srv.Lines())
+	assert.JSONEq(t, `{"action_type":"InstanceStart"}`, srv.At(0).Body)
+	assert.JSONEq(t, `{"action_type":"SendCtrlAltDel"}`, srv.At(1).Body)
+}
+
+func TestAPIErrorCarriesFaultMessage(t *testing.T) {
+	srv := fcapitest.NewRecorderBody(t, 400, `{"fault_message":"Invalid kernel path"}`)
+	err := New(srv.Socket).PutBootSource(ctx, BootSource{KernelImagePath: "/nope"})
+	var apiErr *APIError
+	require.ErrorAs(t, err, &apiErr)
+	assert.Equal(t, 400, apiErr.Status)
+	assert.Equal(t, "Invalid kernel path", apiErr.FaultMessage)
+}
+
+func TestAPIErrorKeepsNonJSONBody(t *testing.T) {
+	srv := fcapitest.NewRecorderBody(t, 500, "  internal failure\n")
+	err := New(srv.Socket).Start(ctx)
+	var apiErr *APIError
+	require.ErrorAs(t, err, &apiErr)
+	assert.Equal(t, 500, apiErr.Status)
+	assert.Equal(t, "internal failure", apiErr.FaultMessage)
+}
+
+func TestWaitReady(t *testing.T) {
+	srv := fcapitest.NewRecorder(t, 200)
+	require.NoError(t, New(srv.Socket).WaitReady(ctx))
+	assert.Equal(t, []string{"GET /version"}, srv.Lines())
+}
+
+func TestWaitReadyTimesOutWithoutSocket(t *testing.T) {
+	ctx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer cancel()
+	require.Error(t, New(filepath.Join(t.TempDir(), "missing.sock")).WaitReady(ctx))
+}

@@ -1,0 +1,171 @@
+// Package fcapi is a minimal client for the Firecracker API, served over a
+// Unix socket. It hand-writes only the calls HVM needs to configure, start
+// and stop a microVM.
+package fcapi
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+)
+
+// Client talks to one Firecracker process through its API socket.
+type Client struct {
+	http *http.Client
+}
+
+// New returns a Client for the Firecracker API socket at socketPath.
+func New(socketPath string) *Client {
+	return &Client{http: &http.Client{Transport: &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, "unix", socketPath)
+		},
+	}}}
+}
+
+// MachineConfig is the body of PUT /machine-config.
+type MachineConfig struct {
+	VCPUCount  int `json:"vcpu_count"`
+	MemSizeMiB int `json:"mem_size_mib"`
+}
+
+// BootSource is the body of PUT /boot-source.
+type BootSource struct {
+	KernelImagePath string `json:"kernel_image_path"`
+	BootArgs        string `json:"boot_args"`
+}
+
+// Drive is the body of PUT /drives/{drive_id}.
+type Drive struct {
+	DriveID      string `json:"drive_id"`
+	PathOnHost   string `json:"path_on_host"`
+	IsRootDevice bool   `json:"is_root_device"`
+	IsReadOnly   bool   `json:"is_read_only"`
+}
+
+// NetworkInterface is the body of PUT /network-interfaces/{iface_id}.
+type NetworkInterface struct {
+	IfaceID     string `json:"iface_id"`
+	GuestMAC    string `json:"guest_mac"`
+	HostDevName string `json:"host_dev_name"`
+}
+
+// APIError is a non-2xx answer from the Firecracker API.
+type APIError struct {
+	Status       int
+	FaultMessage string // from the response body {"fault_message": "..."}
+}
+
+func (e *APIError) Error() string {
+	if e.FaultMessage == "" {
+		return fmt.Sprintf("firecracker API: status %d", e.Status)
+	}
+	return fmt.Sprintf("firecracker API: status %d: %s", e.Status, e.FaultMessage)
+}
+
+// WaitReady polls GET /version every 10ms until it answers 200, or returns
+// the context's error once ctx is done.
+func (c *Client) WaitReady(ctx context.Context) error {
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if status, _, err := c.send(ctx, http.MethodGet, "/version", nil); err == nil && status == http.StatusOK {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-tick.C:
+		}
+	}
+}
+
+// PutMachineConfig sets the vCPU count and memory size.
+func (c *Client) PutMachineConfig(ctx context.Context, m MachineConfig) error {
+	return c.put(ctx, "/machine-config", m)
+}
+
+// PutBootSource sets the kernel image and boot arguments.
+func (c *Client) PutBootSource(ctx context.Context, b BootSource) error {
+	return c.put(ctx, "/boot-source", b)
+}
+
+// PutDrive attaches a block device.
+func (c *Client) PutDrive(ctx context.Context, d Drive) error {
+	return c.put(ctx, "/drives/"+url.PathEscape(d.DriveID), d)
+}
+
+// PutNetworkInterface attaches a network interface backed by a host tap.
+func (c *Client) PutNetworkInterface(ctx context.Context, n NetworkInterface) error {
+	return c.put(ctx, "/network-interfaces/"+url.PathEscape(n.IfaceID), n)
+}
+
+type action struct {
+	ActionType string `json:"action_type"`
+}
+
+// Start boots the configured microVM.
+func (c *Client) Start(ctx context.Context) error {
+	return c.put(ctx, "/actions", action{ActionType: "InstanceStart"})
+}
+
+// SendCtrlAltDel asks the guest to shut down.
+func (c *Client) SendCtrlAltDel(ctx context.Context) error {
+	return c.put(ctx, "/actions", action{ActionType: "SendCtrlAltDel"})
+}
+
+// put sends v as JSON and turns any non-2xx answer into an *APIError.
+func (c *Client) put(ctx context.Context, path string, v any) error {
+	body, err := json.Marshal(v)
+	if err != nil {
+		return fmt.Errorf("PUT %s: %w", path, err)
+	}
+	status, resp, err := c.send(ctx, http.MethodPut, path, body)
+	if err != nil {
+		return fmt.Errorf("PUT %s: %w", path, err)
+	}
+	if status < 200 || status > 299 {
+		return fmt.Errorf("PUT %s: %w", path, newAPIError(status, resp))
+	}
+	return nil
+}
+
+// send performs one request and returns the status code and response body.
+func (c *Client) send(ctx context.Context, method, path string, body []byte) (int, []byte, error) {
+	req, err := http.NewRequestWithContext(ctx, method, "http://firecracker"+path, bytes.NewReader(body))
+	if err != nil {
+		return 0, nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return 0, nil, err
+	}
+	return resp.StatusCode, b, nil
+}
+
+// newAPIError reads fault_message from a Firecracker error body, falling back
+// to the trimmed raw body when it is not JSON or carries no message.
+func newAPIError(status int, body []byte) *APIError {
+	var fault struct {
+		FaultMessage string `json:"fault_message"`
+	}
+	if json.Unmarshal(body, &fault) == nil && fault.FaultMessage != "" {
+		return &APIError{Status: status, FaultMessage: fault.FaultMessage}
+	}
+	return &APIError{Status: status, FaultMessage: strings.TrimSpace(string(body))}
+}
