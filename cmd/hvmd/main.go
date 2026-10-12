@@ -29,6 +29,10 @@ import (
 // version is hvmd's version, set at link time with -X main.version=.
 var version = "dev"
 
+// maxContextLimit is the largest --max-context hvmd accepts, so that
+// maxBody cannot overflow.
+const maxContextLimit = 1 << 40
+
 // config is hvmd's command line.
 type config struct {
 	socket       string
@@ -42,7 +46,7 @@ type config struct {
 
 // parseFlags parses hvmd's command line, reporting errors and the usage to
 // stderr. It rejects positional arguments, a poll interval that is not
-// positive and a context limit below one byte.
+// positive and a context limit below one byte or above 1 TiB.
 func parseFlags(args []string) (config, error) {
 	var c config
 	fs := flag.NewFlagSet("hvmd", flag.ContinueOnError)
@@ -64,6 +68,8 @@ func parseFlags(args []string) (config, error) {
 		err = fmt.Errorf("--poll-interval must be positive, got %v", c.pollInterval)
 	case c.maxContext < 1:
 		err = fmt.Errorf("--max-context must be at least 1, got %d", c.maxContext)
+	case c.maxContext > maxContextLimit:
+		err = fmt.Errorf("--max-context must be at most %d (1 TiB), got %d", int64(maxContextLimit), c.maxContext)
 	}
 	if err != nil {
 		fmt.Fprintln(fs.Output(), err)
@@ -152,7 +158,7 @@ func serve(ctx context.Context, c config) error {
 	}()
 	srv := daemon.New(m, daemon.Config{
 		Version: api.VersionInfo{HVMD: version, Firecracker: fcVersion, Kernel: c.kernel},
-		MaxBody: c.maxContext + 1<<20,
+		MaxBody: maxBody(c.maxContext),
 	})
 	if err := notifyReady(); err != nil {
 		slog.Warn("notify systemd", "err", err)
@@ -161,6 +167,13 @@ func serve(ctx context.Context, c config) error {
 	stopWatch()
 	<-watched
 	return err
+}
+
+// maxBody is the byte limit on a create request whose build context may
+// hold maxContext bytes of files: the files plus an eighth for tar headers
+// and padding, and 1 MiB for the spec.
+func maxBody(maxContext int64) int64 {
+	return maxContext + maxContext/8 + 1<<20
 }
 
 // notifyReady tells systemd that the socket is listening when hvmd runs as a

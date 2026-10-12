@@ -30,6 +30,7 @@ func TestParseFlagsRejects(t *testing.T) {
 		{"--poll-interval", "-1s"},
 		{"--max-context", "0"},
 		{"--max-context", "-5"},
+		{"--max-context", "1099511627777"}, // 1<<40 + 1
 		{"--poll-interval", "soon"},
 		{"--no-such-flag"},
 		{"extra"},
@@ -37,4 +38,17 @@ func TestParseFlagsRejects(t *testing.T) {
 		_, err := parseFlags(args)
 		assert.Error(t, err, "%q", args)
 	}
+}
+
+func TestParseFlagsAcceptsLargestContext(t *testing.T) {
+	c, err := parseFlags([]string{"--max-context", "1099511627776"}) // 1<<40
+	require.NoError(t, err)
+	assert.Equal(t, int64(1<<40), c.maxContext)
+}
+
+func TestMaxBody(t *testing.T) {
+	assert.Equal(t, int64(1024+128+1<<20), maxBody(1024))
+	// The largest context parseFlags accepts leaves room for tar headers
+	// without overflowing.
+	assert.Equal(t, int64(1<<40+1<<37+1<<20), maxBody(1<<40))
 }

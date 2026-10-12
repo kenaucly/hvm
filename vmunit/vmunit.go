@@ -34,6 +34,8 @@ func Launch(ctx context.Context, r run.Runner, s Spec) error {
 		"--property=StandardInput=null",
 		"--property=StandardOutput=append:" + s.ConsoleLog,
 		"--property=StandardError=inherit",
+		// The umask also makes Firecracker's API socket 0700, which is
+		// what keeps other local users from driving the VMM.
 		"--property=UMask=0077",
 		"--property=Description=" + s.Description,
 	}
