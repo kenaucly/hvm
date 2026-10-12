@@ -50,6 +50,7 @@ func TestMakeExt4ReplacesExistingImage(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, os.SameFile(oldInfo, newInfo), "outPath must be a new inode")
 	assert.EqualValues(t, 64<<20, newInfo.Size())
+	assert.Equal(t, os.FileMode(0o600), newInfo.Mode().Perm(), "the root disk is for its owner only")
 	assert.EqualValues(t, 0, newInfo.Sys().(*syscall.Stat_t).Blocks, "new image must not keep the old allocated blocks")
 	// The old inode is left as it was for whoever still has it open.
 	stillOld, err := old.Stat()

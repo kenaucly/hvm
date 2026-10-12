@@ -36,8 +36,14 @@ func MakeExt4(ctx context.Context, r run.Runner, rootDir, outPath string, sizeBy
 	if err := os.Remove(outPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	f, err := os.OpenFile(outPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	// Owner-only: PrepareJail hands this inode to the VM's uid, and other
+	// users of the host have no business reading a workspace's disk.
+	f, err := os.OpenFile(outPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
+		return err
+	}
+	if err := f.Chmod(0o600); err != nil { // exactly 0600 whatever the umask
+		f.Close()
 		return err
 	}
 	if err := f.Truncate(sizeBytes); err != nil {
