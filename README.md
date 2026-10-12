@@ -8,8 +8,9 @@ terminal.
 ## Requirements
 
 A Linux x86_64 host with `/dev/kvm`, cgroup v2, root access, Docker with
-buildx, nftables, iproute2, `mke2fs` and Go 1.24. Phase 1 boots Debian and
-Ubuntu images only.
+buildx, nftables, iproute2, GNU `tar`, `mke2fs` and Go 1.24, plus `iptables`
+where Docker is installed (guest traffic is let through its DOCKER-USER
+chain). Phase 1 boots Debian and Ubuntu images only.
 
 ## Install Firecracker and the guest kernel
 
@@ -43,6 +44,24 @@ through NAT.
 `hvm-spike` also stop it. On exit the spike removes the tap device and the
 jail, restores the terminal and prints the build, disk and boot-to-exit times
 to stderr.
+
+## What `up` leaves on the host
+
+The tap device and the jail go when the spike exits; these stay, and the next
+`up` reuses or replaces them:
+
+- `net.ipv4.ip_forward=1`.
+- The nftables table `ip hvm`, which masquerades `172.16.0.0/16`.
+- With Docker present, two rules at the top of `DOCKER-USER`:
+  `-i hvm+ -j ACCEPT` and
+  `-o hvm+ -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT`.
+- The Docker image `hvm-build/<name>:user`.
+- `/var/lib/hvm-spike/<name>/rootfs.ext4` and `/var/lib/hvm-spike/<name>/provision/`
+  (under `--workdir` when given).
+
+File capabilities survive the trip into the guest: `security.capability` on
+`/usr/bin/ping` was checked with `debugfs` to survive BuildKit's tar export,
+`tar -x` and `mkfs.ext4 -d`.
 
 ## Measured boot time
 
