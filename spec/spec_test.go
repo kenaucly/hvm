@@ -1,0 +1,51 @@
+package spec
+
+import (
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestLoadDefaults(t *testing.T) {
+	w, err := Load("testdata/minimal/hvm.yaml") // contains only: name: demo
+	require.NoError(t, err)
+	dir, _ := filepath.Abs("testdata/minimal")
+	assert.Equal(t, "demo", w.Name)
+	assert.Equal(t, dir, w.Build.Context)
+	assert.Equal(t, filepath.Join(dir, "Dockerfile.hvm"), w.Build.Dockerfile)
+	assert.Equal(t, Resources{VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10}, w.Resources)
+	assert.Equal(t, []string{"1.1.1.1"}, w.Network.DNS)
+}
+
+func TestLoadRejectsUnknownKey(t *testing.T) {
+	_, err := Load("testdata/unknown-key/hvm.yaml") // name: demo, resources: {memory_mb: 512}
+	require.ErrorContains(t, err, "memory_mb")
+}
+
+func TestValidateRejects(t *testing.T) {
+	base := func() Workspace {
+		return Workspace{Name: "demo", Resources: Resources{2, 2048, 10}, Network: Network{DNS: []string{"1.1.1.1"}}}
+	}
+	cases := map[string]func(*Workspace){
+		"uppercase name": func(w *Workspace) { w.Name = "My_Workspace" },
+		"32-char name":   func(w *Workspace) { w.Name = "a" + strings.Repeat("b", 31) },
+		"zero vcpus":     func(w *Workspace) { w.Resources.VCPUs = 0 },
+		"33 vcpus":       func(w *Workspace) { w.Resources.VCPUs = 33 },
+		"128 MiB memory": func(w *Workspace) { w.Resources.MemoryMiB = 128 },
+		"zero disk":      func(w *Workspace) { w.Resources.DiskGiB = 0 },
+		"bad dns":        func(w *Workspace) { w.Network.DNS = []string{"dns.google"} },
+	}
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) { w := base(); mutate(&w); assert.Error(t, w.Validate()) })
+	}
+}
+
+func TestValidateNamesField(t *testing.T) {
+	w := Workspace{Name: "demo", Resources: Resources{2, 2048, 10}, Network: Network{DNS: []string{"1.1.1.1"}}}
+	require.NoError(t, w.Validate())
+	w.Resources.VCPUs = 33
+	assert.EqualError(t, w.Validate(), "resources.vcpus: must be 1-32, got 33")
+}

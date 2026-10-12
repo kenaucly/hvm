@@ -1,0 +1,141 @@
+// Package spec loads and validates hvm.yaml workspace specs.
+package spec
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"regexp"
+
+	"gopkg.in/yaml.v3"
+)
+
+// Workspace is the parsed contents of an hvm.yaml file.
+type Workspace struct {
+	Name      string    `yaml:"name"`
+	Build     Build     `yaml:"build"`
+	Resources Resources `yaml:"resources"`
+	Network   Network   `yaml:"network"`
+}
+
+// Build locates the Dockerfile the workspace boots from.
+type Build struct {
+	Context    string `yaml:"context"`    // absolute after Load
+	Dockerfile string `yaml:"dockerfile"` // absolute after Load
+}
+
+// Resources sizes the workspace microVM.
+type Resources struct {
+	VCPUs     int `yaml:"vcpus"`
+	MemoryMiB int `yaml:"memory_mib"`
+	DiskGiB   int `yaml:"disk_gib"`
+}
+
+// Network configures guest networking.
+type Network struct {
+	DNS []string `yaml:"dns"`
+}
+
+const (
+	defaultContext    = "."
+	defaultDockerfile = "Dockerfile.hvm"
+	defaultVCPUs      = 2
+	defaultMemoryMiB  = 2048
+	defaultDiskGiB    = 10
+)
+
+var (
+	defaultDNS  = []string{"1.1.1.1"}
+	namePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,30}$`)
+)
+
+// Load reads the hvm.yaml at path, rejects unknown keys, applies defaults,
+// resolves build paths to absolute ones, and validates the result.
+// A relative build.context resolves against the directory holding the file;
+// a relative build.dockerfile resolves against the context.
+func Load(path string) (*Workspace, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	f, err := os.Open(abs)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	var w Workspace
+	dec := yaml.NewDecoder(f)
+	dec.KnownFields(true)
+	if err := dec.Decode(&w); err != nil && !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+
+	w.applyDefaults()
+	w.resolvePaths(filepath.Dir(abs))
+
+	if err := w.Validate(); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return &w, nil
+}
+
+func (w *Workspace) applyDefaults() {
+	if w.Build.Context == "" {
+		w.Build.Context = defaultContext
+	}
+	if w.Build.Dockerfile == "" {
+		w.Build.Dockerfile = defaultDockerfile
+	}
+	if w.Resources.VCPUs == 0 {
+		w.Resources.VCPUs = defaultVCPUs
+	}
+	if w.Resources.MemoryMiB == 0 {
+		w.Resources.MemoryMiB = defaultMemoryMiB
+	}
+	if w.Resources.DiskGiB == 0 {
+		w.Resources.DiskGiB = defaultDiskGiB
+	}
+	if len(w.Network.DNS) == 0 {
+		w.Network.DNS = append([]string(nil), defaultDNS...)
+	}
+}
+
+func (w *Workspace) resolvePaths(specDir string) {
+	w.Build.Context = resolve(specDir, w.Build.Context)
+	w.Build.Dockerfile = resolve(w.Build.Context, w.Build.Dockerfile)
+}
+
+func resolve(base, p string) string {
+	if filepath.IsAbs(p) {
+		return filepath.Clean(p)
+	}
+	return filepath.Join(base, p)
+}
+
+// Validate checks every field and returns all violations joined, each
+// prefixed with the field it concerns.
+func (w *Workspace) Validate() error {
+	var errs []error
+	if !namePattern.MatchString(w.Name) {
+		errs = append(errs, fmt.Errorf("name: must match %s, got %q", namePattern, w.Name))
+	}
+	if v := w.Resources.VCPUs; v < 1 || v > 32 {
+		errs = append(errs, fmt.Errorf("resources.vcpus: must be 1-32, got %d", v))
+	}
+	if m := w.Resources.MemoryMiB; m < 256 {
+		errs = append(errs, fmt.Errorf("resources.memory_mib: must be at least 256, got %d", m))
+	}
+	if d := w.Resources.DiskGiB; d < 1 || d > 1024 {
+		errs = append(errs, fmt.Errorf("resources.disk_gib: must be 1-1024, got %d", d))
+	}
+	for i, s := range w.Network.DNS {
+		if _, err := netip.ParseAddr(s); err != nil {
+			errs = append(errs, fmt.Errorf("network.dns[%d]: must be an IP address, got %q", i, s))
+		}
+	}
+	return errors.Join(errs...)
+}

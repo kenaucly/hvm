@@ -1,0 +1,2 @@
+name: demo
+resources: {memory_mb: 512}
