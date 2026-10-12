@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -62,6 +63,10 @@ func runFakeFirecracker(args []string) {
 		case r.Method == http.MethodGet && r.URL.Path == "/version":
 			w.WriteHeader(http.StatusOK)
 		case strings.Contains(body.String(), "InstanceStart"):
+			// Firecracker makes its stdout non-blocking when it builds the VM.
+			if err := syscall.SetNonblock(int(os.Stdout.Fd()), true); err != nil {
+				os.Exit(3)
+			}
 			line, _ := console.ReadString('\n')
 			os.Stdout.WriteString("console: " + line)
 			w.WriteHeader(http.StatusNoContent)
@@ -192,6 +197,25 @@ func TestStartBootsAndStopShutsDown(t *testing.T) {
 	require.NoError(t, m.Wait(), "clean guest shutdown")
 	assert.NoDirExists(t, m.jail.Dir)
 	assert.Equal(t, "console: hello\n", out.String(), "console is the VMM's stdin, output its stdout")
+}
+
+func TestStartKeepsCallerFileBlocking(t *testing.T) {
+	cfg := fakeMachineConfig(t)
+	out, err := os.CreateTemp(t.TempDir(), "out")
+	require.NoError(t, err)
+	defer out.Close()
+
+	m, err := Start(ctx, cfg, strings.NewReader("hello\n"), out)
+	require.NoError(t, err)
+	require.NoError(t, m.Stop(ctx, time.Minute))
+	require.NoError(t, m.Wait())
+
+	flags, _, errno := syscall.Syscall(syscall.SYS_FCNTL, out.Fd(), syscall.F_GETFL, 0)
+	require.Zero(t, errno)
+	assert.Zero(t, flags&syscall.O_NONBLOCK, "a terminal's stdout shares its flags with stdin; the VMM must not change them")
+	got, err := os.ReadFile(out.Name())
+	require.NoError(t, err)
+	assert.Equal(t, "console: hello\n", string(got))
 }
 
 // terminal is a console like a user's terminal: it yields its lines, then

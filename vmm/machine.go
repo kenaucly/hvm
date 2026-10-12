@@ -76,6 +76,12 @@ func Start(ctx context.Context, cfg MachineConfig, console io.Reader, out io.Wri
 		return nil, err
 	}
 	cmd := JailerCommand(cfg.Jail)
+	// Firecracker makes its stdout non-blocking. On a file that would change
+	// the caller's open file description, which a terminal shares with stdin,
+	// so a file gets its output through a pipe that os/exec copies from.
+	if f, ok := out.(*os.File); ok {
+		out = struct{ io.Writer }{f}
+	}
 	cmd.Stdout = out
 	cmd.Stderr = out
 	// os/exec's own stdin copier would make cmd.Wait wait for console.Read,
