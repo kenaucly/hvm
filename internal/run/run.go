@@ -23,14 +23,16 @@ type Runner interface {
 
 // Exec runs commands on the host. Run sends the child's stdout to Stdout;
 // nil discards it. Stderr, when set, receives a copy of the child's stderr.
-// A failed command's error includes the last 4 KiB of stderr.
+// A failed command's error includes the last 4 KiB of stderr; one that failed
+// because its context ended also wraps the context's error, so errors.Is
+// reports context.Canceled or context.DeadlineExceeded.
 type Exec struct{ Stdout, Stderr io.Writer }
 
 // Run executes name with args and waits for it to finish.
 func (e Exec) Run(ctx context.Context, name string, args ...string) error {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Stdout = e.Stdout
-	return e.wait(cmd, join(name, args))
+	return e.wait(ctx, cmd, join(name, args))
 }
 
 // Output executes name with args and returns its stdout; Stdout is not used.
@@ -38,19 +40,25 @@ func (e Exec) Output(ctx context.Context, name string, args ...string) ([]byte, 
 	cmd := exec.CommandContext(ctx, name, args...)
 	var out bytes.Buffer
 	cmd.Stdout = &out
-	err := e.wait(cmd, join(name, args))
+	err := e.wait(ctx, cmd, join(name, args))
 	return out.Bytes(), err
 }
 
 // wait runs cmd, copying its stderr to e.Stderr, and wraps a failure as
-// "<call>: <err>: <stderr tail>", leaving the tail out when it is empty.
-func (e Exec) wait(cmd *exec.Cmd, call string) error {
+// "<call>: <err>: <stderr tail>", leaving the tail out when it is empty. When
+// ctx has ended by then, the kill that exec.CommandContext reports as an
+// *exec.ExitError is not the whole story: ctx's error is wrapped too, as
+// "<call>: <ctx err>: <err>: <stderr tail>".
+func (e Exec) wait(ctx context.Context, cmd *exec.Cmd, call string) error {
 	tail := &tailBuffer{max: stderrTailBytes}
 	cmd.Stderr = tail
 	if e.Stderr != nil {
 		cmd.Stderr = io.MultiWriter(e.Stderr, tail)
 	}
 	if err := cmd.Run(); err != nil {
+		if cerr := ctx.Err(); cerr != nil {
+			err = fmt.Errorf("%w: %w", cerr, err)
+		}
 		if msg := strings.TrimSpace(string(tail.buf)); msg != "" {
 			return fmt.Errorf("%s: %w: %s", call, err, msg)
 		}

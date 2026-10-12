@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kenaucly/hvm/internal/run"
 	"github.com/stretchr/testify/assert"
@@ -79,4 +81,33 @@ func TestFakeOutputs(t *testing.T) {
 	_, err = f.Output(ctx, "systemctl", "kill", "x")
 	assert.EqualError(t, err, "boom")
 	assert.Equal(t, []string{"systemctl show -p ActiveState x.service", "nft list", "systemctl kill x"}, f.Calls)
+}
+
+func TestExecRunCancelledWrapsContextError(t *testing.T) {
+	cctx, cancel := context.WithCancel(ctx)
+	time.AfterFunc(50*time.Millisecond, cancel)
+	start := time.Now()
+	err := run.Exec{}.Run(cctx, "sh", "-c", "echo going >&2; exec sleep 5")
+	require.Error(t, err)
+	assert.Less(t, time.Since(start), 3*time.Second)
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.Contains(t, err.Error(), "sh -c echo going >&2; exec sleep 5: context canceled: ")
+	assert.Contains(t, err.Error(), "going", "the stderr tail is kept")
+}
+
+func TestExecOutputCancelledWrapsContextError(t *testing.T) {
+	cctx, cancel := context.WithCancel(ctx)
+	time.AfterFunc(50*time.Millisecond, cancel)
+	_, err := run.Exec{}.Output(cctx, "sleep", "5")
+	require.Error(t, err)
+	assert.ErrorIs(t, err, context.Canceled)
+	var exitErr *exec.ExitError
+	assert.ErrorAs(t, err, &exitErr, "the command's own error stays in the chain")
+}
+
+func TestExecDeadlineWrapsContextError(t *testing.T) {
+	dctx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer cancel()
+	err := run.Exec{}.Run(dctx, "sleep", "5")
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
 }
