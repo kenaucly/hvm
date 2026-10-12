@@ -258,6 +258,36 @@ func TestLogsFollow(t *testing.T) {
 	assert.Equal(t, []string{"1", ""}, follow)
 }
 
+// cancelOnWrite is a writer that cancels a context once it has been written
+// to, as a user pressing Ctrl-C after output has arrived.
+// It does not embed the buffer, whose ReadFrom io.Copy would call instead.
+type cancelOnWrite struct {
+	buf    bytes.Buffer
+	cancel context.CancelFunc
+}
+
+func (c *cancelOnWrite) Write(p []byte) (int, error) {
+	defer c.cancel()
+	return c.buf.Write(p)
+}
+
+func TestLogsFollowInterruptedExitsZero(t *testing.T) {
+	cctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/workspaces/{name}/logs", func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, "login: ")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	})
+	sock := stubServer(t, mux)
+	out := &cancelOnWrite{cancel: cancel}
+	var errb bytes.Buffer
+	assert.Equal(t, 0, run(cctx, []string{"--socket", sock, "logs", "demo", "-f"}, out, &errb, noEnv))
+	assert.Empty(t, errb.String())
+	assert.Equal(t, "login: ", out.buf.String())
+}
+
 func TestVersion(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/version", func(w http.ResponseWriter, r *http.Request) {

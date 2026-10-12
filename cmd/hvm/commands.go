@@ -162,7 +162,7 @@ func rm(ctx context.Context, c *client.Client, args []string, stdout, stderr io.
 }
 
 // logs prints a workspace's console log; -f keeps printing new output until
-// hvmd ends the stream.
+// hvmd ends the stream or the user interrupts it, which is not an error.
 func logs(ctx context.Context, c *client.Client, args []string, stdout, stderr io.Writer) error {
 	fs := newFlagSet("logs", stderr)
 	follow := fs.Bool("f", false, "follow the log")
@@ -170,7 +170,11 @@ func logs(ctx context.Context, c *client.Client, args []string, stdout, stderr i
 	if err != nil {
 		return err
 	}
-	return c.Logs(ctx, pos[0], *follow, stdout)
+	err = c.Logs(ctx, pos[0], *follow, stdout)
+	if *follow && ctx.Err() != nil {
+		return nil // interrupted: Ctrl-C is how a follow ends
+	}
+	return err
 }
 
 // showVersion prints the CLI's version and those hvmd reports.
