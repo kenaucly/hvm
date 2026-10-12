@@ -1,0 +1,292 @@
+// Package store keeps hvmd's workspace records in a SQLite database.
+package store
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"time"
+
+	_ "modernc.org/sqlite" // registers the "sqlite" database/sql driver
+
+	"github.com/kenaucly/hvm/network"
+)
+
+var (
+	// ErrNotFound reports that no workspace matches the lookup.
+	ErrNotFound = errors.New("workspace not found")
+	// ErrExists reports that the owner already has a workspace with that name.
+	ErrExists = errors.New("workspace already exists")
+	// ErrNoIndex reports that every network index is taken.
+	ErrNoIndex = errors.New("no free network index")
+)
+
+// Workspace states.
+const (
+	StateStopped  = "stopped"
+	StateStarting = "starting"
+	StateRunning  = "running"
+	StateStopping = "stopping"
+)
+
+// Workspace is one persisted workspace record.
+type Workspace struct {
+	ID                                       string
+	Name                                     string
+	OwnerUID                                 int
+	Idx                                      int
+	State                                    string
+	LastError                                string
+	VCPUs, MemoryMiB, DiskGiB                int
+	DNS                                      []string // stored as a JSON array
+	ImageTag, FirecrackerVersion, KernelPath string
+	CreatedAt, UpdatedAt                     time.Time // UTC
+}
+
+// Store is the workspace database.
+type Store struct {
+	db       *sql.DB
+	maxIndex int // largest allocatable network index
+}
+
+// columns lists the workspaces columns in the order scan reads them.
+const columns = `id, name, owner_uid, idx, state, last_error, vcpus, memory_mib, disk_gib,
+	dns, image_tag, firecracker_version, kernel_path, created_at, updated_at`
+
+// Open opens the database at path, creating it with mode 0600 if needed,
+// and migrates it to the current schema.
+func Open(path string) (*Store, error) {
+	if err := createFile(path); err != nil {
+		return nil, err
+	}
+	q := url.Values{}
+	q.Add("_pragma", "busy_timeout(5000)")
+	q.Add("_pragma", "journal_mode(WAL)")
+	q.Add("_pragma", "foreign_keys(ON)")
+	q.Set("_txlock", "immediate")
+	db, err := sql.Open("sqlite", path+"?"+q.Encode())
+	if err != nil {
+		return nil, fmt.Errorf("open %s: %w", path, err)
+	}
+	db.SetMaxOpenConns(1)
+	s := &Store{db: db, maxIndex: network.MaxIndex}
+	if err := s.migrate(context.Background()); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("open %s: %w", path, err)
+	}
+	return s, nil
+}
+
+// createFile creates path if missing and forces its mode to 0600.
+func createFile(path string) error {
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return f.Chmod(0o600)
+}
+
+// Close closes the database.
+func (s *Store) Close() error { return s.db.Close() }
+
+// Create inserts w as a new stopped workspace, assigning its ID, the smallest
+// free network index, and its timestamps, and returns the stored record.
+func (s *Store) Create(ctx context.Context, w Workspace) (Workspace, error) {
+	id, err := newID()
+	if err != nil {
+		return Workspace{}, err
+	}
+	tx, err := s.db.BeginTx(ctx, nil) // BEGIN IMMEDIATE via _txlock
+	if err != nil {
+		return Workspace{}, err
+	}
+	defer tx.Rollback()
+	if err := checkFree(ctx, tx, w.OwnerUID, w.Name); err != nil {
+		return Workspace{}, err
+	}
+	idx, err := s.freeIndex(ctx, tx)
+	if err != nil {
+		return Workspace{}, err
+	}
+	now := time.Now().UTC().Round(0)
+	w.ID, w.Idx, w.State, w.LastError, w.CreatedAt, w.UpdatedAt = id, idx, StateStopped, "", now, now
+	if err := insert(ctx, tx, w); err != nil {
+		return Workspace{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Workspace{}, err
+	}
+	return w, nil
+}
+
+// newID returns 12 random hex characters.
+func newID() (string, error) {
+	b := make([]byte, 6)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
+}
+
+// checkFree returns ErrExists if owner already has a workspace called name.
+func checkFree(ctx context.Context, tx *sql.Tx, owner int, name string) error {
+	var n int
+	err := tx.QueryRowContext(ctx,
+		"SELECT count(*) FROM workspaces WHERE owner_uid = ? AND name = ?", owner, name).Scan(&n)
+	if err != nil {
+		return err
+	}
+	if n > 0 {
+		return ErrExists
+	}
+	return nil
+}
+
+// freeIndex returns the smallest index in 0..maxIndex not in use.
+func (s *Store) freeIndex(ctx context.Context, tx *sql.Tx) (int, error) {
+	rows, err := tx.QueryContext(ctx, "SELECT idx FROM workspaces ORDER BY idx")
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	next := 0
+	for rows.Next() {
+		var idx int
+		if err := rows.Scan(&idx); err != nil {
+			return 0, err
+		}
+		if idx != next {
+			break
+		}
+		next++
+	}
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	if next > s.maxIndex {
+		return 0, ErrNoIndex
+	}
+	return next, nil
+}
+
+// insert writes w as a new row.
+func insert(ctx context.Context, tx *sql.Tx, w Workspace) error {
+	dns, err := json.Marshal(w.DNS)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, "INSERT INTO workspaces ("+columns+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+		w.ID, w.Name, w.OwnerUID, w.Idx, w.State, w.LastError, w.VCPUs, w.MemoryMiB, w.DiskGiB,
+		string(dns), w.ImageTag, w.FirecrackerVersion, w.KernelPath, stamp(w.CreatedAt), stamp(w.UpdatedAt))
+	return err
+}
+
+// Get returns owner's workspace called name, or ErrNotFound.
+func (s *Store) Get(ctx context.Context, ownerUID int, name string) (Workspace, error) {
+	return scan(s.db.QueryRowContext(ctx,
+		"SELECT "+columns+" FROM workspaces WHERE owner_uid = ? AND name = ?", ownerUID, name))
+}
+
+// GetByID returns the workspace with id, or ErrNotFound.
+func (s *Store) GetByID(ctx context.Context, id string) (Workspace, error) {
+	return scan(s.db.QueryRowContext(ctx, "SELECT "+columns+" FROM workspaces WHERE id = ?", id))
+}
+
+// List returns ownerUID's workspaces, or every workspace when all is set,
+// ordered by owner and name.
+func (s *Store) List(ctx context.Context, ownerUID int, all bool) ([]Workspace, error) {
+	if all {
+		return s.query(ctx, "SELECT "+columns+" FROM workspaces ORDER BY owner_uid, name")
+	}
+	return s.query(ctx, "SELECT "+columns+" FROM workspaces WHERE owner_uid = ? ORDER BY owner_uid, name", ownerUID)
+}
+
+// NotStopped returns every workspace whose state is not stopped, ordered by
+// owner and name.
+func (s *Store) NotStopped(ctx context.Context) ([]Workspace, error) {
+	return s.query(ctx, "SELECT "+columns+" FROM workspaces WHERE state != ? ORDER BY owner_uid, name", StateStopped)
+}
+
+// SetState records the workspace's state and last error and bumps its
+// updated_at, or returns ErrNotFound.
+func (s *Store) SetState(ctx context.Context, id, state, lastError string) error {
+	return s.exec(ctx, "UPDATE workspaces SET state = ?, last_error = ?, updated_at = ? WHERE id = ?",
+		state, lastError, stamp(time.Now()), id)
+}
+
+// Delete removes the workspace with id, or returns ErrNotFound.
+func (s *Store) Delete(ctx context.Context, id string) error {
+	return s.exec(ctx, "DELETE FROM workspaces WHERE id = ?", id)
+}
+
+// exec runs a single-row write and returns ErrNotFound if it touched no row.
+func (s *Store) exec(ctx context.Context, stmt string, args ...any) error {
+	res, err := s.db.ExecContext(ctx, stmt, args...)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// query runs a multi-row select of columns.
+func (s *Store) query(ctx context.Context, stmt string, args ...any) ([]Workspace, error) {
+	rows, err := s.db.QueryContext(ctx, stmt, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Workspace
+	for rows.Next() {
+		w, err := scan(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, w)
+	}
+	return out, rows.Err()
+}
+
+// scanner is a *sql.Row or *sql.Rows.
+type scanner interface{ Scan(dest ...any) error }
+
+// scan reads one row of columns, mapping sql.ErrNoRows to ErrNotFound.
+func scan(r scanner) (Workspace, error) {
+	var w Workspace
+	var dns sql.NullString
+	var created, updated string
+	err := r.Scan(&w.ID, &w.Name, &w.OwnerUID, &w.Idx, &w.State, &w.LastError, &w.VCPUs, &w.MemoryMiB, &w.DiskGiB,
+		&dns, &w.ImageTag, &w.FirecrackerVersion, &w.KernelPath, &created, &updated)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Workspace{}, ErrNotFound
+	}
+	if err != nil {
+		return Workspace{}, err
+	}
+	if dns.String != "" {
+		if err := json.Unmarshal([]byte(dns.String), &w.DNS); err != nil {
+			return Workspace{}, fmt.Errorf("workspace %s dns: %w", w.ID, err)
+		}
+	}
+	if w.CreatedAt, err = time.Parse(time.RFC3339Nano, created); err != nil {
+		return Workspace{}, err
+	}
+	w.UpdatedAt, err = time.Parse(time.RFC3339Nano, updated)
+	return w, err
+}
+
+// stamp formats t as UTC RFC 3339 with nanoseconds.
+func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }

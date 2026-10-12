@@ -1,0 +1,73 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+)
+
+// migrations are applied in order; migration i (0-based) brings the database
+// to schema version i+1. Append new migrations, never edit applied ones.
+var migrations = []string{
+	`CREATE TABLE schema_version (version INTEGER NOT NULL);
+CREATE TABLE workspaces (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, owner_uid INTEGER NOT NULL,
+    idx INTEGER NOT NULL UNIQUE, state TEXT NOT NULL, last_error TEXT NOT NULL DEFAULT '',
+    vcpus INTEGER NOT NULL, memory_mib INTEGER NOT NULL, disk_gib INTEGER NOT NULL,
+    dns TEXT NOT NULL, image_tag TEXT NOT NULL, firecracker_version TEXT NOT NULL,
+    kernel_path TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    UNIQUE (owner_uid, name));`,
+}
+
+// migrate applies every migration newer than the database's schema version,
+// each in its own transaction.
+func (s *Store) migrate(ctx context.Context) error {
+	v, err := s.schemaVersion(ctx)
+	if err != nil {
+		return err
+	}
+	if v > len(migrations) {
+		return fmt.Errorf("database schema version %d is newer than supported %d", v, len(migrations))
+	}
+	for i := v; i < len(migrations); i++ {
+		if err := s.apply(ctx, i+1, migrations[i]); err != nil {
+			return fmt.Errorf("migration %d: %w", i+1, err)
+		}
+	}
+	return nil
+}
+
+// apply runs one migration and records version in a single transaction.
+func (s *Store) apply(ctx context.Context, version int, stmt string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, stmt); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM schema_version"); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "INSERT INTO schema_version (version) VALUES (?)", version); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// schemaVersion returns the applied schema version, 0 for an empty database.
+func (s *Store) schemaVersion(ctx context.Context) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx,
+		"SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'schema_version'").Scan(&n)
+	if err != nil || n == 0 {
+		return 0, err
+	}
+	var v int
+	err = s.db.QueryRowContext(ctx, "SELECT version FROM schema_version").Scan(&v)
+	if err == sql.ErrNoRows {
+		return 0, nil
+	}
+	return v, err
+}
