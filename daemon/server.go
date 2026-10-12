@@ -1,0 +1,397 @@
+// Package daemon is hvmd's HTTP API: a server on a Unix socket that serves
+// the workspace routes of package api over a Manager, acting for the caller's
+// uid as the socket's peer credentials give it. Root may act for any owner by
+// passing ?owner=<uid>; any other caller sees and acts on its own workspaces
+// only.
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime/multipart"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+	"time"
+
+	"github.com/kenaucly/hvm/api"
+	"github.com/kenaucly/hvm/manager"
+	"github.com/kenaucly/hvm/store"
+)
+
+// shutdownTimeout bounds how long Serve waits for in-flight requests once its
+// context is done.
+const shutdownTimeout = 10 * time.Second
+
+// Manager is the workspace orchestration the daemon serves;
+// *manager.Manager implements it.
+type Manager interface {
+	Create(ctx context.Context, ownerUID int, cs api.CreateSpec, context io.Reader, log io.Writer) (api.Workspace, error)
+	Get(ctx context.Context, ownerUID int, name string) (api.Workspace, error)
+	List(ctx context.Context, ownerUID int, all bool) ([]api.Workspace, error)
+	Start(ctx context.Context, ownerUID int, name string) (api.Workspace, error)
+	Stop(ctx context.Context, ownerUID int, name string, grace time.Duration) (api.Workspace, error)
+	Remove(ctx context.Context, ownerUID int, name string, force bool) error
+	Logs(ctx context.Context, ownerUID int, name string, follow bool, w io.Writer) error
+}
+
+// Config configures a Server.
+type Config struct {
+	// Version is what GET /v1/version reports.
+	Version api.VersionInfo
+	// MaxBody caps the body of a create request in bytes; a larger body is
+	// answered with 413. Zero means no cap.
+	MaxBody int64
+}
+
+// Server is hvmd's HTTP API over a Manager. It implements http.Handler;
+// Serve runs it on a listener.
+type Server struct {
+	m   Manager
+	cfg Config
+	mux *http.ServeMux
+}
+
+var (
+	// errForbidden wraps a request the caller may not make (403).
+	errForbidden = errors.New("permission denied")
+	// errBadRequest wraps a malformed request (400).
+	errBadRequest = errors.New("bad request")
+)
+
+// daemonCtxKey is the context key of the context Serve was given, so that a
+// handler can tell a daemon shutdown from a client going away.
+type daemonCtxKey struct{}
+
+// New returns a Server for m.
+func New(m Manager, cfg Config) *Server {
+	s := &Server{m: m, cfg: cfg, mux: http.NewServeMux()}
+	ws := api.PathWorkspaces
+	s.handle("GET "+api.PathVersion, s.version)
+	s.handle("GET "+ws, s.list)
+	s.handle("POST "+ws, s.create)
+	s.handle("GET "+ws+"/{name}", s.get)
+	s.handle("POST "+ws+"/{name}/start", s.start)
+	s.handle("POST "+ws+"/{name}/stop", s.stop)
+	s.handle("DELETE "+ws+"/{name}", s.remove)
+	s.handle("GET "+ws+"/{name}/logs", s.logs)
+	return s
+}
+
+// ServeHTTP routes r to its handler.
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.mux.ServeHTTP(w, r)
+}
+
+// Serve serves the API on ln, which it closes, until ctx is done. It then
+// stops accepting connections and waits up to 10 s for in-flight requests,
+// whose contexts are cancelled with ctx, and returns nil after a clean
+// shutdown.
+func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
+	srv := &http.Server{
+		Handler:     s,
+		ConnContext: peerCred,
+		BaseContext: func(net.Listener) context.Context {
+			return context.WithValue(ctx, daemonCtxKey{}, ctx)
+		},
+	}
+	served := make(chan error, 1)
+	go func() { served <- srv.Serve(ln) }()
+	select {
+	case err := <-served:
+		return err
+	case <-ctx.Done():
+	}
+	sctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer cancel()
+	err := srv.Shutdown(sctx)
+	if err != nil {
+		srv.Close()
+	}
+	if serr := <-served; err == nil && !errors.Is(serr, http.ErrServerClosed) {
+		err = serr
+	}
+	return err
+}
+
+// handle registers h for pattern. Requests without peer credentials are
+// refused before h runs; h gets the caller's uid.
+func (s *Server) handle(pattern string, h func(w http.ResponseWriter, r *http.Request, uid int)) {
+	s.mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+		uid, ok := peerUID(r.Context())
+		if !ok {
+			writeJSON(w, http.StatusForbidden, api.ErrorResponse{Error: "peer credentials unavailable"})
+			return
+		}
+		h(w, r, uid)
+	})
+}
+
+func (s *Server) version(w http.ResponseWriter, _ *http.Request, _ int) {
+	writeJSON(w, http.StatusOK, s.cfg.Version)
+}
+
+func (s *Server) list(w http.ResponseWriter, r *http.Request, uid int) {
+	owner, all, err := resolveOwner(uid, r.URL.Query())
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	out, err := s.m.List(r.Context(), owner, all)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	if out == nil {
+		out = []api.Workspace{}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// create builds a workspace from a multipart/form-data body whose first part,
+// "spec", is an api.CreateSpec and whose second, "context", is the build
+// context tar stream. The build output and the result are streamed as NDJSON
+// api.CreateEvent lines; a failure before any output is a plain error
+// response.
+func (s *Server) create(w http.ResponseWriter, r *http.Request, uid int) {
+	owner, _, err := resolveOwner(uid, r.URL.Query())
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	if s.cfg.MaxBody > 0 {
+		r.Body = http.MaxBytesReader(w, r.Body, s.cfg.MaxBody)
+	}
+	mr, err := r.MultipartReader()
+	if err != nil {
+		writeError(w, r, fmt.Errorf("%w: want a multipart/form-data body: %w", errBadRequest, err))
+		return
+	}
+	specPart, err := nextPart(mr, "spec")
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	var cs api.CreateSpec
+	if err := json.NewDecoder(specPart).Decode(&cs); err != nil {
+		writeError(w, r, fmt.Errorf("%w: spec: %w", errBadRequest, err))
+		return
+	}
+	contextPart, err := nextPart(mr, "context")
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+
+	lw := newLineWriter(w)
+	ws, err := s.m.Create(r.Context(), owner, cs, contextPart, lw)
+	if err != nil && !lw.Started() {
+		writeError(w, r, err)
+		return
+	}
+	ev := api.CreateEvent{Workspace: &ws}
+	if err != nil {
+		_, msg := failure(r, err)
+		ev = api.CreateEvent{Error: msg}
+	}
+	lw.finish(ev)
+}
+
+// nextPart returns the next part of mr, which must be the form field name.
+func nextPart(mr *multipart.Reader, name string) (*multipart.Part, error) {
+	p, err := mr.NextPart()
+	if errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("%w: missing %q part", errBadRequest, name)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s part: %w", errBadRequest, name, err)
+	}
+	if got := p.FormName(); got != name {
+		return nil, fmt.Errorf("%w: want part %q, got %q", errBadRequest, name, got)
+	}
+	return p, nil
+}
+
+func (s *Server) get(w http.ResponseWriter, r *http.Request, uid int) {
+	owner, _, err := resolveOwner(uid, r.URL.Query())
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	ws, err := s.m.Get(r.Context(), owner, r.PathValue("name"))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, ws)
+}
+
+func (s *Server) start(w http.ResponseWriter, r *http.Request, uid int) {
+	owner, _, err := resolveOwner(uid, r.URL.Query())
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	ws, err := s.m.Start(r.Context(), owner, r.PathValue("name"))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, ws)
+}
+
+// stop takes an optional ?grace=<duration>, parsed with time.ParseDuration.
+func (s *Server) stop(w http.ResponseWriter, r *http.Request, uid int) {
+	q := r.URL.Query()
+	owner, _, err := resolveOwner(uid, q)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	var grace time.Duration
+	if v := q.Get("grace"); v != "" {
+		if grace, err = time.ParseDuration(v); err != nil {
+			writeError(w, r, fmt.Errorf("%w: grace: %w", errBadRequest, err))
+			return
+		}
+	}
+	ws, err := s.m.Stop(r.Context(), owner, r.PathValue("name"), grace)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, ws)
+}
+
+// remove takes an optional ?force=1 and answers 204 with no body.
+func (s *Server) remove(w http.ResponseWriter, r *http.Request, uid int) {
+	q := r.URL.Query()
+	owner, _, err := resolveOwner(uid, q)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	force, err := boolQuery(q, "force")
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	if err := s.m.Remove(r.Context(), owner, r.PathValue("name"), force); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// logs streams the console log as plain text, following it with ?follow=1.
+// A failure before any output is a plain error response; one after it ends
+// the stream.
+func (s *Server) logs(w http.ResponseWriter, r *http.Request, uid int) {
+	q := r.URL.Query()
+	owner, _, err := resolveOwner(uid, q)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	follow, err := boolQuery(q, "follow")
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	fw := newFlushWriter(w)
+	err = s.m.Logs(r.Context(), owner, r.PathValue("name"), follow, fw)
+	if fw.started {
+		return
+	}
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	fw.start()
+}
+
+// resolveOwner returns whose workspaces a request from uid acts on, and for
+// a listing whether it covers every owner. A non-root caller acts for itself
+// and may not pass ?owner (403). Root acts for ?owner=<uid> when given (400
+// if it is not a uid), else for uid 0, and lists every owner.
+func resolveOwner(uid int, q url.Values) (owner int, all bool, err error) {
+	if !q.Has("owner") {
+		return uid, uid == 0, nil
+	}
+	if uid != 0 {
+		return 0, false, fmt.Errorf("%w: only root may pass owner", errForbidden)
+	}
+	v := q.Get("owner")
+	owner, err = strconv.Atoi(v)
+	if err != nil || owner < 0 {
+		return 0, false, fmt.Errorf("%w: owner: want a uid, got %q", errBadRequest, v)
+	}
+	return owner, false, nil
+}
+
+// boolQuery parses the query value key: "1" or "true" is true; absent, "0"
+// or "false" is false; anything else is a bad request.
+func boolQuery(q url.Values, key string) (bool, error) {
+	switch v := q.Get(key); v {
+	case "", "0", "false":
+		return false, nil
+	case "1", "true":
+		return true, nil
+	default:
+		return false, fmt.Errorf("%w: %s: want 1 or true, got %q", errBadRequest, key, v)
+	}
+}
+
+// statusOf returns the HTTP status for err.
+func statusOf(err error) int {
+	var tooLarge *http.MaxBytesError
+	switch {
+	case errors.As(err, &tooLarge):
+		return http.StatusRequestEntityTooLarge
+	case errors.Is(err, errForbidden):
+		return http.StatusForbidden
+	case errors.Is(err, errBadRequest), errors.Is(err, manager.ErrInvalid):
+		return http.StatusBadRequest
+	case errors.Is(err, store.ErrNotFound):
+		return http.StatusNotFound
+	case errors.Is(err, store.ErrExists), errors.Is(err, store.ErrNoIndex),
+		errors.Is(err, manager.ErrState), errors.Is(err, manager.ErrBusy):
+		return http.StatusConflict
+	default:
+		return http.StatusInternalServerError
+	}
+}
+
+// failure returns the status and message that report err from r: a
+// cancellation by the daemon's shutdown is 503 "daemon shutting down", an
+// oversized body 413 "request body too large", anything else statusOf and
+// its own message.
+func failure(r *http.Request, err error) (int, string) {
+	if errors.Is(err, context.Canceled) {
+		if d, ok := r.Context().Value(daemonCtxKey{}).(context.Context); ok && d.Err() != nil {
+			return http.StatusServiceUnavailable, "daemon shutting down"
+		}
+	}
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		return http.StatusRequestEntityTooLarge, "request body too large"
+	}
+	return statusOf(err), err.Error()
+}
+
+// writeError answers r with err as an api.ErrorResponse.
+func writeError(w http.ResponseWriter, r *http.Request, err error) {
+	status, msg := failure(r, err)
+	writeJSON(w, status, api.ErrorResponse{Error: msg})
+}
+
+// writeJSON answers with status and v as JSON.
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}

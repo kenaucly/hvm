@@ -1,0 +1,539 @@
+package daemon
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime/multipart"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/textproto"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/kenaucly/hvm/api"
+	"github.com/kenaucly/hvm/manager"
+	"github.com/kenaucly/hvm/store"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// fakeManager is a Manager whose methods call the matching func field; a nil
+// field fails the test.
+type fakeManager struct {
+	t      testing.TB
+	create func(owner int, cs api.CreateSpec, ctxTar []byte, log io.Writer) (api.Workspace, error)
+	// createCtx, when set, replaces create and sees the request context and
+	// the unread context part.
+	createCtx func(ctx context.Context, owner int, ctxTar io.Reader, log io.Writer) (api.Workspace, error)
+	get       func(owner int, name string) (api.Workspace, error)
+	list      func(owner int, all bool) ([]api.Workspace, error)
+	start     func(owner int, name string) (api.Workspace, error)
+	stop      func(owner int, name string, grace time.Duration) (api.Workspace, error)
+	remove    func(owner int, name string, force bool) error
+	logs      func(owner int, name string, follow bool, w io.Writer) error
+}
+
+func (f *fakeManager) unexpected(method string) {
+	f.t.Fatalf("unexpected call to %s", method)
+}
+
+func (f *fakeManager) Create(ctx context.Context, owner int, cs api.CreateSpec, r io.Reader, log io.Writer) (api.Workspace, error) {
+	if f.createCtx != nil {
+		return f.createCtx(ctx, owner, r, log)
+	}
+	b, err := io.ReadAll(r)
+	if err != nil {
+		return api.Workspace{}, err
+	}
+	if f.create == nil {
+		f.unexpected("Create")
+	}
+	return f.create(owner, cs, b, log)
+}
+
+func (f *fakeManager) Get(_ context.Context, owner int, name string) (api.Workspace, error) {
+	if f.get == nil {
+		f.unexpected("Get")
+	}
+	return f.get(owner, name)
+}
+
+func (f *fakeManager) List(_ context.Context, owner int, all bool) ([]api.Workspace, error) {
+	if f.list == nil {
+		f.unexpected("List")
+	}
+	return f.list(owner, all)
+}
+
+func (f *fakeManager) Start(_ context.Context, owner int, name string) (api.Workspace, error) {
+	if f.start == nil {
+		f.unexpected("Start")
+	}
+	return f.start(owner, name)
+}
+
+func (f *fakeManager) Stop(_ context.Context, owner int, name string, grace time.Duration) (api.Workspace, error) {
+	if f.stop == nil {
+		f.unexpected("Stop")
+	}
+	return f.stop(owner, name, grace)
+}
+
+func (f *fakeManager) Remove(_ context.Context, owner int, name string, force bool) error {
+	if f.remove == nil {
+		f.unexpected("Remove")
+	}
+	return f.remove(owner, name, force)
+}
+
+func (f *fakeManager) Logs(_ context.Context, owner int, name string, follow bool, w io.Writer) error {
+	if f.logs == nil {
+		f.unexpected("Logs")
+	}
+	return f.logs(owner, name, follow, w)
+}
+
+// *manager.Manager is the Manager hvmd serves.
+var _ Manager = (*manager.Manager)(nil)
+
+var testVersion = api.VersionInfo{HVMD: "test", Firecracker: "Firecracker v1.17.0", Kernel: "/opt/hvm/vmlinux"}
+
+// serve starts the daemon over fm on a Unix socket under t.TempDir() and
+// returns a client dialing it; cleanup stops the daemon and checks that Serve
+// returned nil.
+func serve(t *testing.T, fm *fakeManager) *http.Client {
+	return serveConfig(t, fm, Config{Version: testVersion})
+}
+
+func serveConfig(t *testing.T, fm *fakeManager, cfg Config) *http.Client {
+	c, _ := serveCancel(t, fm, cfg)
+	return c
+}
+
+// serveCancel is serveConfig that also returns a func that cancels the
+// daemon's context and returns Serve's result.
+func serveCancel(t *testing.T, fm *fakeManager, cfg Config) (*http.Client, func() error) {
+	t.Helper()
+	fm.t = t
+	path := filepath.Join(t.TempDir(), "hvmd.sock")
+	ln, err := Listen(path)
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- New(fm, cfg).Serve(ctx, ln) }()
+	var once sync.Once
+	var serveErr error
+	stop := func() error {
+		cancel()
+		once.Do(func() {
+			select {
+			case serveErr = <-done:
+			case <-time.After(15 * time.Second):
+				serveErr = errors.New("Serve did not return")
+			}
+		})
+		return serveErr
+	}
+	t.Cleanup(func() { assert.NoError(t, stop()) })
+	c := &http.Client{Transport: &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, "unix", path)
+		},
+	}}
+	t.Cleanup(c.CloseIdleConnections)
+	return c, stop
+}
+
+// multipartBody builds a create request body from parts given as form name
+// and content.
+func multipartBody(t *testing.T, parts ...[2]string) (*bytes.Buffer, string) {
+	t.Helper()
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	for _, p := range parts {
+		ct := "application/json"
+		if p[0] == "context" {
+			ct = "application/x-tar"
+		}
+		h := textproto.MIMEHeader{}
+		h.Set("Content-Disposition", fmt.Sprintf(`form-data; name=%q`, p[0]))
+		h.Set("Content-Type", ct)
+		w, err := mw.CreatePart(h)
+		require.NoError(t, err)
+		_, err = io.WriteString(w, p[1])
+		require.NoError(t, err)
+	}
+	require.NoError(t, mw.Close())
+	return &buf, mw.FormDataContentType()
+}
+
+// postCreate posts spec and the build context to the create route.
+func postCreate(t *testing.T, c *http.Client, spec api.CreateSpec, contextBytes string) *http.Response {
+	t.Helper()
+	js, err := json.Marshal(spec)
+	require.NoError(t, err)
+	body, ct := multipartBody(t, [2]string{"spec", string(js)}, [2]string{"context", contextBytes})
+	resp, err := c.Post("http://hvmd/v1/workspaces", ct, body)
+	require.NoError(t, err)
+	t.Cleanup(func() { resp.Body.Close() })
+	return resp
+}
+
+func decodeError(t *testing.T, resp *http.Response) string {
+	t.Helper()
+	assert.Equal(t, "application/json", resp.Header.Get("Content-Type"))
+	var e api.ErrorResponse
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&e))
+	return e.Error
+}
+
+func TestVersion(t *testing.T) {
+	c := serve(t, &fakeManager{})
+	resp, err := c.Get("http://hvmd/v1/version")
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	assert.Equal(t, 200, resp.StatusCode)
+	assert.Equal(t, "application/json", resp.Header.Get("Content-Type"))
+	var v api.VersionInfo
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&v))
+	assert.Equal(t, testVersion, v)
+}
+
+func TestPeerUIDReachesManager(t *testing.T) {
+	var gotOwner, gotName = -1, ""
+	c := serve(t, &fakeManager{get: func(owner int, name string) (api.Workspace, error) {
+		gotOwner, gotName = owner, name
+		return api.Workspace{Name: name}, nil
+	}})
+	resp, err := c.Get("http://hvmd/v1/workspaces/demo")
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	assert.Equal(t, 200, resp.StatusCode)
+	assert.Equal(t, os.Getuid(), gotOwner) // root resolves to 0, which is also Getuid()
+	assert.Equal(t, "demo", gotName)
+	var w api.Workspace
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&w))
+	assert.Equal(t, "demo", w.Name)
+}
+
+func TestMissingPeerCredIsForbidden(t *testing.T) {
+	s := New(&fakeManager{t: t}, Config{Version: testVersion})
+	for _, r := range []*http.Request{
+		httptest.NewRequest(http.MethodGet, "/v1/version", nil),
+		httptest.NewRequest(http.MethodGet, "/v1/workspaces", nil),
+		httptest.NewRequest(http.MethodPost, "/v1/workspaces", nil),
+		httptest.NewRequest(http.MethodGet, "/v1/workspaces/demo", nil),
+		httptest.NewRequest(http.MethodPost, "/v1/workspaces/demo/start", nil),
+		httptest.NewRequest(http.MethodPost, "/v1/workspaces/demo/stop", nil),
+		httptest.NewRequest(http.MethodDelete, "/v1/workspaces/demo", nil),
+		httptest.NewRequest(http.MethodGet, "/v1/workspaces/demo/logs", nil),
+	} {
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, r)
+		assert.Equal(t, 403, rec.Code, r.Method+" "+r.URL.Path)
+		assert.Equal(t, "application/json", rec.Header().Get("Content-Type"))
+		assert.JSONEq(t, `{"error":"peer credentials unavailable"}`, rec.Body.String())
+	}
+}
+
+func TestOwnerQueryAsRootAndNonRoot(t *testing.T) {
+	var gotOwner int
+	var gotAll bool
+	c := serve(t, &fakeManager{list: func(owner int, all bool) ([]api.Workspace, error) {
+		gotOwner, gotAll = owner, all
+		return nil, nil
+	}})
+	resp, err := c.Get("http://hvmd/v1/workspaces?owner=1000")
+	require.NoError(t, err)
+	resp.Body.Close()
+	if os.Getuid() == 0 {
+		assert.Equal(t, 200, resp.StatusCode)
+		assert.Equal(t, 1000, gotOwner)
+		assert.False(t, gotAll)
+		resp, err = c.Get("http://hvmd/v1/workspaces")
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		assert.Equal(t, 200, resp.StatusCode)
+		assert.True(t, gotAll)
+		body, _ := io.ReadAll(resp.Body)
+		assert.Equal(t, "[]", strings.TrimSpace(string(body)))
+	} else {
+		assert.Equal(t, 403, resp.StatusCode)
+	}
+}
+
+func TestBadOwnerQueryIsRejected(t *testing.T) {
+	c := serve(t, &fakeManager{})
+	resp, err := c.Post("http://hvmd/v1/workspaces/demo/start?owner=bob", "", nil)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	if os.Getuid() == 0 {
+		assert.Equal(t, 400, resp.StatusCode)
+	} else {
+		assert.Equal(t, 403, resp.StatusCode)
+	}
+	decodeError(t, resp)
+}
+
+func TestErrorMapping(t *testing.T) {
+	c := serve(t, &fakeManager{start: func(int, string) (api.Workspace, error) {
+		return api.Workspace{}, fmt.Errorf("%w: workspace is running", manager.ErrState)
+	}})
+	resp, err := c.Post("http://hvmd/v1/workspaces/demo/start", "", nil)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	assert.Equal(t, 409, resp.StatusCode)
+	assert.Equal(t, "wrong workspace state: workspace is running", decodeError(t, resp))
+}
+
+func TestStopGraceAndDeleteForce(t *testing.T) {
+	var gotGrace time.Duration
+	var gotForce bool
+	c := serve(t, &fakeManager{
+		stop: func(_ int, _ string, g time.Duration) (api.Workspace, error) {
+			gotGrace = g
+			return api.Workspace{State: "stopped"}, nil
+		},
+		remove: func(_ int, _ string, force bool) error { gotForce = force; return nil },
+	})
+	resp, err := c.Post("http://hvmd/v1/workspaces/demo/stop?grace=3s", "", nil)
+	require.NoError(t, err)
+	resp.Body.Close()
+	assert.Equal(t, 200, resp.StatusCode)
+	assert.Equal(t, 3*time.Second, gotGrace)
+	resp, err = c.Post("http://hvmd/v1/workspaces/demo/stop?grace=soon", "", nil)
+	require.NoError(t, err)
+	assert.Equal(t, 400, resp.StatusCode)
+	decodeError(t, resp)
+	resp.Body.Close()
+	req, _ := http.NewRequest(http.MethodDelete, "http://hvmd/v1/workspaces/demo?force=1", nil)
+	resp, err = c.Do(req)
+	require.NoError(t, err)
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	assert.Equal(t, 204, resp.StatusCode)
+	assert.Empty(t, body)
+	assert.True(t, gotForce)
+	req, _ = http.NewRequest(http.MethodDelete, "http://hvmd/v1/workspaces/demo", nil)
+	resp, err = c.Do(req)
+	require.NoError(t, err)
+	resp.Body.Close()
+	assert.Equal(t, 204, resp.StatusCode)
+	assert.False(t, gotForce)
+	req, _ = http.NewRequest(http.MethodDelete, "http://hvmd/v1/workspaces/demo?force=yes", nil)
+	resp, err = c.Do(req)
+	require.NoError(t, err)
+	resp.Body.Close()
+	assert.Equal(t, 400, resp.StatusCode)
+}
+
+func TestCreateStreamsNDJSON(t *testing.T) {
+	c := serve(t, &fakeManager{create: func(owner int, cs api.CreateSpec, ctxTar []byte, log io.Writer) (api.Workspace, error) {
+		assert.Equal(t, "demo", cs.Name)
+		assert.Equal(t, "TARBYTES", string(ctxTar))
+		io.WriteString(log, "step 1\nstep 2\n")
+		return api.Workspace{Name: "demo", OwnerUID: owner}, nil
+	}})
+	resp := postCreate(t, c, api.CreateSpec{Name: "demo"}, "TARBYTES")
+	assert.Equal(t, 200, resp.StatusCode)
+	assert.Equal(t, "application/x-ndjson", resp.Header.Get("Content-Type"))
+	body, _ := io.ReadAll(resp.Body)
+	lines := strings.Split(strings.TrimSpace(string(body)), "\n")
+	require.Len(t, lines, 3)
+	assert.Equal(t, `{"log":"step 1"}`, lines[0])
+	assert.Equal(t, `{"log":"step 2"}`, lines[1])
+	var ev api.CreateEvent
+	require.NoError(t, json.Unmarshal([]byte(lines[2]), &ev))
+	require.NotNil(t, ev.Workspace)
+	assert.Equal(t, "demo", ev.Workspace.Name)
+	assert.Equal(t, os.Getuid(), ev.Workspace.OwnerUID)
+}
+
+func TestCreateEmitsPartialLastLine(t *testing.T) {
+	c := serve(t, &fakeManager{create: func(_ int, _ api.CreateSpec, _ []byte, log io.Writer) (api.Workspace, error) {
+		io.WriteString(log, "one\ntw")
+		io.WriteString(log, "o\nthree")
+		return api.Workspace{Name: "demo"}, nil
+	}})
+	resp := postCreate(t, c, api.CreateSpec{Name: "demo"}, "x")
+	body, _ := io.ReadAll(resp.Body)
+	lines := strings.Split(strings.TrimSpace(string(body)), "\n")
+	require.Len(t, lines, 4)
+	assert.Equal(t, `{"log":"one"}`, lines[0])
+	assert.Equal(t, `{"log":"two"}`, lines[1])
+	assert.Equal(t, `{"log":"three"}`, lines[2])
+	assert.True(t, strings.HasPrefix(lines[3], `{"workspace":`))
+}
+
+func TestCreateWithoutLogIsOneWorkspaceLine(t *testing.T) {
+	c := serve(t, &fakeManager{create: func(_ int, _ api.CreateSpec, _ []byte, _ io.Writer) (api.Workspace, error) {
+		return api.Workspace{Name: "demo"}, nil
+	}})
+	resp := postCreate(t, c, api.CreateSpec{Name: "demo"}, "x")
+	assert.Equal(t, 200, resp.StatusCode)
+	assert.Equal(t, "application/x-ndjson", resp.Header.Get("Content-Type"))
+	body, _ := io.ReadAll(resp.Body)
+	lines := strings.Split(strings.TrimSpace(string(body)), "\n")
+	require.Len(t, lines, 1)
+	var ev api.CreateEvent
+	require.NoError(t, json.Unmarshal([]byte(lines[0]), &ev))
+	require.NotNil(t, ev.Workspace)
+	assert.Equal(t, "demo", ev.Workspace.Name)
+}
+
+func TestCreateErrorAfterLogIsAnEventLine(t *testing.T) {
+	c := serve(t, &fakeManager{create: func(_ int, _ api.CreateSpec, _ []byte, log io.Writer) (api.Workspace, error) {
+		io.WriteString(log, "building\n")
+		return api.Workspace{}, errors.New("build user image: exit status 1")
+	}})
+	resp := postCreate(t, c, api.CreateSpec{Name: "demo"}, "x")
+	assert.Equal(t, 200, resp.StatusCode)
+	body, _ := io.ReadAll(resp.Body)
+	assert.True(t, strings.HasSuffix(strings.TrimSpace(string(body)), `{"error":"build user image: exit status 1"}`), string(body))
+}
+
+func TestCreateErrorBeforeLogIsAStatus(t *testing.T) {
+	c := serve(t, &fakeManager{create: func(_ int, _ api.CreateSpec, _ []byte, _ io.Writer) (api.Workspace, error) {
+		return api.Workspace{}, store.ErrExists
+	}})
+	resp := postCreate(t, c, api.CreateSpec{Name: "demo"}, "x")
+	assert.Equal(t, 409, resp.StatusCode)
+	assert.Equal(t, "workspace already exists", decodeError(t, resp))
+}
+
+func TestCreateRejectsMissingParts(t *testing.T) {
+	c := serve(t, &fakeManager{})
+	post := func(body io.Reader, ct string) *http.Response {
+		resp, err := c.Post("http://hvmd/v1/workspaces", ct, body)
+		require.NoError(t, err)
+		t.Cleanup(func() { resp.Body.Close() })
+		return resp
+	}
+
+	body, ct := multipartBody(t, [2]string{"context", "x"})
+	resp := post(body, ct)
+	assert.Equal(t, 400, resp.StatusCode)
+	decodeError(t, resp)
+
+	body, ct = multipartBody(t, [2]string{"spec", `{"name":"demo"}`})
+	resp = post(body, ct)
+	assert.Equal(t, 400, resp.StatusCode)
+	decodeError(t, resp)
+
+	body, ct = multipartBody(t, [2]string{"spec", `{"name":`}, [2]string{"context", "x"})
+	resp = post(body, ct)
+	assert.Equal(t, 400, resp.StatusCode)
+	decodeError(t, resp)
+
+	body, ct = multipartBody(t, [2]string{"spec", `{"name":"demo"}`}, [2]string{"other", "x"})
+	resp = post(body, ct)
+	assert.Equal(t, 400, resp.StatusCode)
+	decodeError(t, resp)
+
+	resp = post(strings.NewReader(`{"name":"demo"}`), "application/json")
+	assert.Equal(t, 400, resp.StatusCode)
+	decodeError(t, resp)
+}
+
+func TestCreateBodyOverMaxBody(t *testing.T) {
+	c := serveConfig(t, &fakeManager{create: func(_ int, _ api.CreateSpec, _ []byte, _ io.Writer) (api.Workspace, error) {
+		return api.Workspace{Name: "demo"}, nil
+	}}, Config{Version: testVersion, MaxBody: 64 << 10})
+
+	resp := postCreate(t, c, api.CreateSpec{Name: "demo"}, strings.Repeat("x", 32<<10))
+	assert.Equal(t, 200, resp.StatusCode)
+
+	resp = postCreate(t, c, api.CreateSpec{Name: "demo"}, strings.Repeat("x", 128<<10))
+	assert.Equal(t, 413, resp.StatusCode)
+	assert.Equal(t, "request body too large", decodeError(t, resp))
+}
+
+func TestLogsStream(t *testing.T) {
+	var gotFollow bool
+	c := serve(t, &fakeManager{logs: func(_ int, _ string, follow bool, w io.Writer) error {
+		gotFollow = follow
+		io.WriteString(w, "boot\n")
+		return nil
+	}})
+	resp, err := c.Get("http://hvmd/v1/workspaces/demo/logs?follow=1")
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	assert.Equal(t, 200, resp.StatusCode)
+	assert.Equal(t, "text/plain; charset=utf-8", resp.Header.Get("Content-Type"))
+	body, _ := io.ReadAll(resp.Body)
+	assert.Equal(t, "boot\n", string(body))
+	assert.True(t, gotFollow)
+}
+
+func TestLogsErrorBeforeOutputIsAStatus(t *testing.T) {
+	c := serve(t, &fakeManager{logs: func(_ int, _ string, _ bool, _ io.Writer) error {
+		return store.ErrNotFound
+	}})
+	resp, err := c.Get("http://hvmd/v1/workspaces/demo/logs")
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	assert.Equal(t, 404, resp.StatusCode)
+	assert.Equal(t, "workspace not found", decodeError(t, resp))
+}
+
+func TestLogsEmptyIsOK(t *testing.T) {
+	c := serve(t, &fakeManager{logs: func(_ int, _ string, follow bool, _ io.Writer) error {
+		assert.False(t, follow)
+		return nil
+	}})
+	resp, err := c.Get("http://hvmd/v1/workspaces/demo/logs")
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	assert.Equal(t, 200, resp.StatusCode)
+	assert.Equal(t, "text/plain; charset=utf-8", resp.Header.Get("Content-Type"))
+	body, _ := io.ReadAll(resp.Body)
+	assert.Empty(t, body)
+}
+
+func TestShutdownCancelsInFlightCreate(t *testing.T) {
+	started := make(chan struct{})
+	c, stop := serveCancel(t, &fakeManager{createCtx: func(ctx context.Context, _ int, _ io.Reader, log io.Writer) (api.Workspace, error) {
+		io.WriteString(log, "building\n")
+		close(started)
+		<-ctx.Done()
+		return api.Workspace{}, ctx.Err()
+	}}, Config{Version: testVersion})
+	go func() {
+		<-started
+		time.Sleep(100 * time.Millisecond)
+		_ = stop()
+	}()
+	resp := postCreate(t, c, api.CreateSpec{Name: "demo"}, "x")
+	assert.Equal(t, 200, resp.StatusCode)
+	body, _ := io.ReadAll(resp.Body)
+	assert.True(t, strings.HasSuffix(strings.TrimSpace(string(body)), `{"error":"daemon shutting down"}`), string(body))
+	begin := time.Now()
+	assert.NoError(t, stop())
+	assert.Less(t, time.Since(begin), 5*time.Second)
+}
+
+func TestShutdownBeforeLogIsUnavailable(t *testing.T) {
+	started := make(chan struct{})
+	c, stop := serveCancel(t, &fakeManager{createCtx: func(ctx context.Context, _ int, _ io.Reader, _ io.Writer) (api.Workspace, error) {
+		close(started)
+		<-ctx.Done()
+		return api.Workspace{}, ctx.Err()
+	}}, Config{Version: testVersion})
+	go func() {
+		<-started
+		_ = stop()
+	}()
+	resp := postCreate(t, c, api.CreateSpec{Name: "demo"}, "x")
+	assert.Equal(t, 503, resp.StatusCode)
+	assert.Equal(t, "daemon shutting down", decodeError(t, resp))
+}
