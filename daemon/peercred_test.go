@@ -50,7 +50,8 @@ func TestStatusOf(t *testing.T) {
 	assert.Equal(t, 409, statusOf(manager.ErrState))
 	assert.Equal(t, 409, statusOf(manager.ErrBusy))
 	assert.Equal(t, 400, statusOf(manager.ErrInvalid))
-	assert.Equal(t, 413, statusOf(fmt.Errorf("%w: extract: %w", manager.ErrInvalid, &http.MaxBytesError{Limit: 1})))
+	assert.Equal(t, 413, statusOf(fmt.Errorf("%w: buildctx: %w", manager.ErrInvalid, &http.MaxBytesError{Limit: 1})))
+	assert.Equal(t, 400, statusOf(errSpecTooLarge))
 	assert.Equal(t, 500, statusOf(errors.New("disk on fire")))
 }
 

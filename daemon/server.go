@@ -27,6 +27,9 @@ import (
 // context is done.
 const shutdownTimeout = 10 * time.Second
 
+// maxSpec caps the "spec" part of a create request in bytes.
+const maxSpec = 1 << 20
+
 // Manager is the workspace orchestration the daemon serves;
 // *manager.Manager implements it.
 type Manager interface {
@@ -61,6 +64,9 @@ var (
 	errForbidden = errors.New("permission denied")
 	// errBadRequest wraps a malformed request (400).
 	errBadRequest = errors.New("bad request")
+	// errSpecTooLarge reports a create request's "spec" part over maxSpec
+	// bytes (400).
+	errSpecTooLarge = errors.New("spec too large")
 )
 
 // daemonCtxKey is the context key of the context Serve was given, so that a
@@ -176,9 +182,9 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, uid int) {
 		writeError(w, r, err)
 		return
 	}
-	var cs api.CreateSpec
-	if err := json.NewDecoder(specPart).Decode(&cs); err != nil {
-		writeError(w, r, fmt.Errorf("%w: spec: %w", errBadRequest, err))
+	cs, err := readSpec(specPart)
+	if err != nil {
+		writeError(w, r, err)
 		return
 	}
 	contextPart, err := nextPart(mr, "context")
@@ -214,6 +220,22 @@ func nextPart(mr *multipart.Reader, name string) (*multipart.Part, error) {
 		return nil, fmt.Errorf("%w: want part %q, got %q", errBadRequest, name, got)
 	}
 	return p, nil
+}
+
+// readSpec decodes a create request's "spec" part, of at most maxSpec bytes.
+func readSpec(p *multipart.Part) (api.CreateSpec, error) {
+	var cs api.CreateSpec
+	b, err := io.ReadAll(io.LimitReader(p, maxSpec+1))
+	if err != nil {
+		return cs, fmt.Errorf("%w: spec part: %w", errBadRequest, err)
+	}
+	if len(b) > maxSpec {
+		return cs, errSpecTooLarge
+	}
+	if err := json.Unmarshal(b, &cs); err != nil {
+		return cs, fmt.Errorf("%w: spec: %w", errBadRequest, err)
+	}
+	return cs, nil
 }
 
 func (s *Server) get(w http.ResponseWriter, r *http.Request, uid int) {
@@ -354,7 +376,7 @@ func statusOf(err error) int {
 		return http.StatusRequestEntityTooLarge
 	case errors.Is(err, errForbidden):
 		return http.StatusForbidden
-	case errors.Is(err, errBadRequest), errors.Is(err, manager.ErrInvalid):
+	case errors.Is(err, errBadRequest), errors.Is(err, errSpecTooLarge), errors.Is(err, manager.ErrInvalid):
 		return http.StatusBadRequest
 	case errors.Is(err, store.ErrNotFound):
 		return http.StatusNotFound

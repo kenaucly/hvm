@@ -458,6 +458,38 @@ func TestCreateBodyOverMaxBody(t *testing.T) {
 	assert.Equal(t, "request body too large", decodeError(t, resp))
 }
 
+func TestCreateSpecOverLimit(t *testing.T) {
+	c := serve(t, &fakeManager{})
+	// A valid JSON object one byte over maxSpec.
+	pad := maxSpec + 1 - len(`{"name":"demo","dockerfile":""}`)
+	spec := `{"name":"demo","dockerfile":"` + strings.Repeat("x", pad) + `"}`
+	require.Equal(t, maxSpec+1, len(spec))
+	body, ct := multipartBody(t, [2]string{"spec", spec}, [2]string{"context", "x"})
+	resp, err := c.Post("http://hvmd/v1/workspaces", ct, body)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	assert.Equal(t, 400, resp.StatusCode)
+	assert.Equal(t, "spec too large", decodeError(t, resp))
+}
+
+func TestCreateSpecJustUnderLimit(t *testing.T) {
+	var got api.CreateSpec
+	c := serve(t, &fakeManager{create: func(_ int, cs api.CreateSpec, _ []byte, _ io.Writer) (api.Workspace, error) {
+		got = cs
+		return api.Workspace{Name: cs.Name}, nil
+	}})
+	pad := maxSpec - len(`{"name":"demo","dockerfile":""}`)
+	spec := `{"name":"demo","dockerfile":"` + strings.Repeat("x", pad) + `"}`
+	require.Equal(t, maxSpec, len(spec))
+	body, ct := multipartBody(t, [2]string{"spec", spec}, [2]string{"context", "x"})
+	resp, err := c.Post("http://hvmd/v1/workspaces", ct, body)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	assert.Equal(t, 200, resp.StatusCode)
+	assert.Equal(t, "demo", got.Name)
+	assert.Len(t, got.Dockerfile, pad)
+}
+
 func TestLogsStream(t *testing.T) {
 	var gotFollow bool
 	c := serve(t, &fakeManager{logs: func(_ int, _ string, follow bool, w io.Writer) error {
