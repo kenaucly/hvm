@@ -1,0 +1,187 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+
+	"github.com/kenaucly/hvm/api"
+	"github.com/kenaucly/hvm/buildctx"
+	"github.com/kenaucly/hvm/client"
+	"github.com/kenaucly/hvm/spec"
+)
+
+// parseArgs parses args with fs, accepting flags before, between and after
+// the positional arguments, and returns the positional ones; want is how many
+// there must be. On a mismatch or a parse error it prints the usage to stderr
+// and returns errUsage.
+func parseArgs(fs *flag.FlagSet, args []string, want int, stderr io.Writer) ([]string, error) {
+	var pos []string
+	for {
+		if err := fs.Parse(args); err != nil {
+			return nil, errUsage // fs has printed the error and the usage
+		}
+		rest := fs.Args()
+		if len(rest) == 0 {
+			break
+		}
+		if n := len(args) - len(rest); n > 0 && args[n-1] == "--" {
+			pos = append(pos, rest...)
+			break
+		}
+		pos = append(pos, rest[0])
+		args = rest[1:]
+	}
+	if len(pos) != want {
+		fmt.Fprint(stderr, usage)
+		return nil, errUsage
+	}
+	return pos, nil
+}
+
+// create builds and registers the workspace of the hvm.yaml named by -f,
+// streaming the build output to stdout.
+func create(ctx context.Context, c *client.Client, args []string, stdout, stderr io.Writer) error {
+	fs := newFlagSet("create", stderr)
+	path := fs.String("f", "", "path to hvm.yaml")
+	if _, err := parseArgs(fs, args, 0, stderr); err != nil {
+		return err
+	}
+	if *path == "" {
+		fmt.Fprint(stderr, usage)
+		return errUsage
+	}
+	ws, err := spec.Load(*path)
+	if err != nil {
+		return err
+	}
+	// Pack walks nothing below a context that is itself a symlink, so both
+	// paths are resolved first and the Dockerfile is placed relative to the
+	// resolved context.
+	ctxDir, err := filepath.EvalSymlinks(ws.Build.Context)
+	if err != nil {
+		return fmt.Errorf("build.context: %w", err)
+	}
+	dockerfile, err := filepath.EvalSymlinks(ws.Build.Dockerfile)
+	if err != nil {
+		return fmt.Errorf("build.dockerfile: %w", err)
+	}
+	rel, err := filepath.Rel(ctxDir, dockerfile)
+	if err != nil || !filepath.IsLocal(rel) {
+		return errors.New("dockerfile must be inside build.context")
+	}
+	cs := api.CreateSpec{
+		Name:       ws.Name,
+		Dockerfile: filepath.ToSlash(rel),
+		Resources: api.Resources{
+			VCPUs:     ws.Resources.VCPUs,
+			MemoryMiB: ws.Resources.MemoryMiB,
+			DiskGiB:   ws.Resources.DiskGiB,
+		},
+		Network: api.Network{DNS: ws.Network.DNS},
+	}
+
+	pr, pw := io.Pipe()
+	// Closing the read side when create returns ends a Pack still writing.
+	defer pr.Close()
+	go func() { pw.CloseWithError(buildctx.Pack(ctxDir, pw)) }()
+	w, err := c.Create(ctx, cs, pr, stdout)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "created %s (%s)\n", w.Name, w.ID)
+	return nil
+}
+
+// ls prints the workspaces as a table, with their owners when run as root.
+func ls(ctx context.Context, c *client.Client, args []string, stdout, stderr io.Writer) error {
+	if _, err := parseArgs(newFlagSet("ls", stderr), args, 0, stderr); err != nil {
+		return err
+	}
+	ws, err := c.List(ctx)
+	if err != nil {
+		return err
+	}
+	return writeTable(stdout, ws, os.Getuid() == 0)
+}
+
+// inspect prints one workspace as indented JSON.
+func inspect(ctx context.Context, c *client.Client, args []string, stdout, stderr io.Writer) error {
+	pos, err := parseArgs(newFlagSet("inspect", stderr), args, 1, stderr)
+	if err != nil {
+		return err
+	}
+	w, err := c.Get(ctx, pos[0])
+	if err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(w, "", "  ")
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(stdout, "%s\n", b)
+	return err
+}
+
+// start boots a workspace.
+func start(ctx context.Context, c *client.Client, args []string, stdout, stderr io.Writer) error {
+	pos, err := parseArgs(newFlagSet("start", stderr), args, 1, stderr)
+	if err != nil {
+		return err
+	}
+	_, err = c.Start(ctx, pos[0])
+	return err
+}
+
+// stop shuts a workspace down, giving the guest --grace to power off.
+func stop(ctx context.Context, c *client.Client, args []string, stdout, stderr io.Writer) error {
+	fs := newFlagSet("stop", stderr)
+	grace := fs.Duration("grace", 0, "how long the guest gets to power off (default: hvmd's)")
+	pos, err := parseArgs(fs, args, 1, stderr)
+	if err != nil {
+		return err
+	}
+	_, err = c.Stop(ctx, pos[0], *grace)
+	return err
+}
+
+// rm removes a workspace; --force removes it even when running.
+func rm(ctx context.Context, c *client.Client, args []string, stdout, stderr io.Writer) error {
+	fs := newFlagSet("rm", stderr)
+	force := fs.Bool("force", false, "remove even when running")
+	pos, err := parseArgs(fs, args, 1, stderr)
+	if err != nil {
+		return err
+	}
+	return c.Remove(ctx, pos[0], *force)
+}
+
+// logs prints a workspace's console log; -f keeps printing new output until
+// hvmd ends the stream.
+func logs(ctx context.Context, c *client.Client, args []string, stdout, stderr io.Writer) error {
+	fs := newFlagSet("logs", stderr)
+	follow := fs.Bool("f", false, "follow the log")
+	pos, err := parseArgs(fs, args, 1, stderr)
+	if err != nil {
+		return err
+	}
+	return c.Logs(ctx, pos[0], *follow, stdout)
+}
+
+// showVersion prints the CLI's version and those hvmd reports.
+func showVersion(ctx context.Context, c *client.Client, args []string, stdout, stderr io.Writer) error {
+	if _, err := parseArgs(newFlagSet("version", stderr), args, 0, stderr); err != nil {
+		return err
+	}
+	v, err := c.Version(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(stdout, "hvm %s\nhvmd %s\nfirecracker %s\nkernel %s\n", version, v.HVMD, v.Firecracker, v.Kernel)
+	return err
+}
