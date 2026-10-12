@@ -135,7 +135,14 @@ func serve(ctx context.Context, c config) error {
 		return err
 	}
 	slog.Info("listening", "socket", c.socket, "version", version, "firecracker", fcVersion)
-	go m.Watch(ctx)
+	// Watch is joined before the deferred store close: a reap it has begun
+	// finishes its cleanup and records the row before the store goes.
+	wctx, stopWatch := context.WithCancel(ctx)
+	watched := make(chan struct{})
+	go func() {
+		defer close(watched)
+		m.Watch(wctx)
+	}()
 	srv := daemon.New(m, daemon.Config{
 		Version: api.VersionInfo{HVMD: version, Firecracker: fcVersion, Kernel: c.kernel},
 		MaxBody: c.maxContext + 1<<20,
@@ -143,7 +150,10 @@ func serve(ctx context.Context, c config) error {
 	if err := notifyReady(); err != nil {
 		slog.Warn("notify systemd", "err", err)
 	}
-	return srv.Serve(ctx, ln)
+	err = srv.Serve(ctx, ln)
+	stopWatch()
+	<-watched
+	return err
 }
 
 // notifyReady tells systemd that the socket is listening when hvmd runs as a
