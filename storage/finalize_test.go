@@ -56,3 +56,22 @@ func TestExtractTarCommand(t *testing.T) {
 	require.NoError(t, ExtractTar(ctx, f, "/out/rootfs.tar", "/work/root"))
 	assert.Equal(t, []string{"tar --numeric-owner --xattrs --xattrs-include=* -xpf /out/rootfs.tar -C /work/root"}, f.Calls)
 }
+
+func TestFinalizeRefusesSymlinkedEtcOutsideRoot(t *testing.T) {
+	root := t.TempDir()
+	elsewhere := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(elsewhere, "hostname"), []byte("host\n"), 0o644))
+	require.NoError(t, os.Symlink(elsewhere, filepath.Join(root, "etc")))
+	id := GuestIdentity{Hostname: "demo", Addr: netip.MustParsePrefix("172.16.0.2/30"), Gateway: netip.MustParseAddr("172.16.0.1"), DNS: []string{"1.1.1.1"}}
+
+	require.Error(t, Finalize(root, id))
+
+	entries, err := os.ReadDir(elsewhere)
+	require.NoError(t, err)
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	assert.Equal(t, []string{"hostname"}, names, "nothing may be created outside the root")
+	assertFile(t, elsewhere, "hostname", "host\n")
+}

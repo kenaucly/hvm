@@ -31,7 +31,9 @@ func ExtractTar(ctx context.Context, r run.Runner, tarPath, destDir string) erro
 // Finalize writes the guest identity files into the extracted tree at rootDir.
 // BuildKit bind-mounts /etc/hosts and /etc/resolv.conf during RUN, so a
 // Dockerfile cannot set them. Any existing file or symlink at these paths is
-// replaced by a regular file.
+// replaced by a regular file. Every path is resolved through an os.Root on
+// rootDir, so a symlinked directory in the image that points outside the tree
+// (such as an absolute etc -> /elsewhere) is an error, never a write on the host.
 func Finalize(rootDir string, id GuestIdentity) error {
 	var resolv, dnsLines strings.Builder
 	for _, ip := range id.DNS {
@@ -50,24 +52,30 @@ func Finalize(rootDir string, id GuestIdentity) error {
 		{"etc/systemd/network/10-eth0.network",
 			"[Match]\nName=eth0\n\n[Network]\nAddress=" + id.Addr.String() + "\nGateway=" + id.Gateway.String() + "\n" + dnsLines.String(), 0o644},
 	}
+	root, err := os.OpenRoot(rootDir)
+	if err != nil {
+		return fmt.Errorf("finalize: %w", err)
+	}
+	defer root.Close()
 	for _, f := range files {
-		if err := replaceFile(filepath.Join(rootDir, f.rel), f.content, f.mode); err != nil {
+		if err := replaceFile(root, f.rel, f.content, f.mode); err != nil {
 			return fmt.Errorf("finalize %s: %w", f.rel, err)
 		}
 	}
 	return nil
 }
 
-// replaceFile removes whatever is at path (without following a symlink) and
-// creates a fresh regular file with content and mode, creating parent dirs.
-func replaceFile(path, content string, mode fs.FileMode) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+// replaceFile removes whatever is at rel under root (without following a
+// symlink there) and creates a fresh regular file with content and mode,
+// creating parent dirs.
+func replaceFile(root *os.Root, rel, content string, mode fs.FileMode) error {
+	if err := mkdirAll(root, filepath.Dir(rel)); err != nil {
 		return err
 	}
-	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := root.Remove(rel); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	f, err := root.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
 	if err != nil {
 		return err
 	}
@@ -80,4 +88,32 @@ func replaceFile(path, content string, mode fs.FileMode) error {
 		return err
 	}
 	return f.Close()
+}
+
+// mkdirAll creates dir under root one component at a time (os.Root has no
+// MkdirAll before Go 1.25). An existing component must be a directory, or a
+// symlink to one that stays inside root.
+func mkdirAll(root *os.Root, dir string) error {
+	cur := ""
+	for _, part := range strings.Split(filepath.ToSlash(dir), "/") {
+		if part == "" || part == "." {
+			continue
+		}
+		cur = filepath.Join(cur, part)
+		err := root.Mkdir(cur, 0o755)
+		if err == nil {
+			continue
+		}
+		if !errors.Is(err, fs.ErrExist) {
+			return err
+		}
+		info, err := root.Stat(cur)
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("%s: not a directory", cur)
+		}
+	}
+	return nil
 }
