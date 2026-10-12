@@ -1,0 +1,53 @@
+package storage
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+
+	"github.com/kenaucly/hvm/internal/run"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestMakeExt4RejectsTooSmallDisk(t *testing.T) {
+	root := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(root, "big"), make([]byte, 900<<10), 0o644)) // 900 KiB
+	f := &run.Fake{}
+	err := MakeExt4(ctx, f, root, filepath.Join(t.TempDir(), "r.ext4"), 1<<20) // 1 MiB
+	require.ErrorIs(t, err, ErrDiskTooSmall)
+	assert.Empty(t, f.Calls)
+}
+
+func TestMakeExt4Command(t *testing.T) {
+	f := &run.Fake{}
+	out := filepath.Join(t.TempDir(), "r.ext4")
+	require.NoError(t, MakeExt4(ctx, f, "/tmp/root", out, 64<<20)) // 64 MiB: a sparse file this small works on tmpfs and quota-limited CI runners
+	assert.Equal(t, []string{"mkfs.ext4 -F -q -L hvm-root -E root_owner=0:0 -d /tmp/root " + out}, f.Calls)
+	fi, err := os.Stat(out)
+	require.NoError(t, err)
+	assert.EqualValues(t, 64<<20, fi.Size())
+}
+
+func TestMakeExt4Real(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root")
+	}
+	if _, err := exec.LookPath("mkfs.ext4"); err != nil {
+		t.Skip("needs mkfs.ext4")
+	}
+	if _, err := exec.LookPath("e2fsck"); err != nil {
+		t.Skip("needs e2fsck")
+	}
+	root := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "etc/sub"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "etc/hostname"), []byte("demo\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "etc/sub/data"), make([]byte, 64<<10), 0o600))
+	require.NoError(t, os.Symlink("sub/data", filepath.Join(root, "etc/link")))
+	out := filepath.Join(t.TempDir(), "r.ext4")
+	require.NoError(t, MakeExt4(ctx, run.Exec{}, root, out, 64<<20))
+	fsck := exec.Command("e2fsck", "-fn", out)
+	msg, err := fsck.CombinedOutput()
+	require.NoError(t, err, string(msg))
+}
