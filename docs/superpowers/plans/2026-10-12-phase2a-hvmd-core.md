@@ -1968,11 +1968,12 @@ git commit -m "feat(hvm): command-line client"
   Wants=network-online.target
 
   [Service]
-  Type=simple
+  Type=notify
   ExecStart=/opt/hvm/bin/hvmd
   Restart=on-failure
   RuntimeDirectory=hvm
   RuntimeDirectoryMode=0755
+  TimeoutStartSec=10min
 
   [Install]
   WantedBy=multi-user.target
@@ -2065,7 +2066,7 @@ Expected: within about 35 s of `start` the row becomes `stopped` with an empty `
 
 - [ ] **Step 8: Stop, remove and check for leftovers**
 
-Run: `hvm stop demo && hvm ls && hvm rm demo && hvm ls; ip link show hvm0; sudo ls /srv/jailer/firecracker/; systemctl list-units 'hvm-vm-*'; docker images 'hvm/*'; sudo ls /var/lib/hvm/vms/`
+Run: `hvm stop demo && hvm ls && hvm rm demo && hvm ls; ip link show hvm0; sudo ls /srv/jailer/firecracker/; systemctl list-units 'hvm-vm-*'; docker images 'hvm/*/*'; sudo ls /var/lib/hvm/vms/`
 Expected: `stop` returns within the guest's shutdown time with `stopped` and no `last_error`; after `rm` the list is empty, `hvm0` does not exist, the jail directory is gone, no `hvm-vm-*` unit, no `hvm/0/demo:user` image, `vms/` is empty.
 
 - [ ] **Step 9: Failure paths on the real host (Review Focus 4)**

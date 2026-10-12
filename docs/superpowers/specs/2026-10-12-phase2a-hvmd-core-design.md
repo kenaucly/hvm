@@ -149,7 +149,7 @@ Every `--poll-interval` (default 2 s) hvmd calls `vmunit.GetStatus` for each `ru
 
 ### hvmd shutdown
 
-On SIGTERM or SIGINT hvmd stops accepting connections, waits up to 10 s for in-flight requests (a create in progress fails with "daemon shutting down" and is cleaned up), closes the database and exits. It never touches VMs.
+On SIGTERM or SIGINT hvmd stops accepting connections, waits up to 10 s for in-flight requests (a create in progress fails with "daemon shutting down" and is cleaned up), waits for the watcher to finish any reap in progress, closes the database and exits. It never touches VMs.
 
 ## Supporting packages
 
@@ -237,7 +237,7 @@ Errors are `{"error": "..."}`: 400 bad input (`ErrInvalid`, bad query values, ma
 
 ### `cmd/hvmd`
 
-Flags: `--socket`, `--data-dir`, `--kernel` (default `/opt/hvm/vmlinux`), `--firecracker`, `--jailer` (defaults under `/opt/hvm/bin`), `--poll-interval`, `--max-context`. Startup: check root, create directories, record `firecracker --version`, open the store, reconcile, open the socket, start the watcher, serve. `contrib/hvmd.service` (`Type=simple`, `Restart=on-failure`, `RuntimeDirectory=hvm`, `ExecStart=/opt/hvm/bin/hvmd`) and `scripts/install.sh` that builds, copies `hvmd` and `hvm` to `/opt/hvm/bin`, links `hvm` into `/usr/local/bin`, installs and enables the unit.
+Flags: `--socket`, `--data-dir`, `--kernel` (default `/opt/hvm/vmlinux`), `--firecracker`, `--jailer` (defaults under `/opt/hvm/bin`), `--poll-interval`, `--max-context`. Startup: check root, create directories, record `firecracker --version`, open the store, reconcile, open the socket, start the watcher, serve. `contrib/hvmd.service` (`Type=notify`: hvmd sends `READY=1` on `NOTIFY_SOCKET` once the socket is listening, so `systemctl restart hvmd && hvm ls` cannot race the socket; `TimeoutStartSec=10min` because reconcile runs before the socket opens; `Restart=on-failure`, `RuntimeDirectory=hvm`, `ExecStart=/opt/hvm/bin/hvmd`) and `scripts/install.sh` that builds, copies `hvmd` and `hvm` to `/opt/hvm/bin`, links `hvm` into `/usr/local/bin`, installs and enables the unit.
 
 ### Example
 
