@@ -6,9 +6,8 @@ import (
 	"github.com/kenaucly/hvm/vmm/fcapi"
 )
 
-// MachineConfig describes one microVM: its jail and the VM Firecracker runs.
+// MachineConfig describes the VM Firecracker runs.
 type MachineConfig struct {
-	Jail      JailConfig
 	VCPUs     int
 	MemoryMiB int
 	BootArgs  string
