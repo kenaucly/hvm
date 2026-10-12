@@ -153,3 +153,20 @@ func TestReconcileSkipsStopped(t *testing.T) {
 	require.NoError(t, f.m.Reconcile(ctx))
 	assert.Len(t, f.r.calls(), n)
 }
+
+func TestReconcileRecordsUnitSurvivingKill(t *testing.T) {
+	ShortenStopTimings(t, 300*time.Millisecond)
+	f := newFixtureWithRecorder(t, fcapitest.NewRecorderBody(t, 200, instanceRunning))
+	w := f.seed(t, "demo", store.StateStarting)
+	f.r.show = []string{showActive}
+	f.r.afterKill = showActive // SIGKILL does not take
+	require.NoError(t, f.m.Reconcile(ctx))
+	row, _ := f.st.GetByID(ctx, w.ID)
+	assert.Equal(t, "stopped", row.State)
+	assert.Equal(t, "still active after kill", row.LastError)
+	assert.DirExists(t, filepath.Join(f.chroot, "firecracker", w.ID), "the jail stays under the live VM")
+	calls := f.r.calls()
+	assert.Contains(t, calls, "systemctl kill --signal=KILL hvm-vm-"+w.ID+".service")
+	assert.NotContains(t, strings.Join(calls, "\n"), "ip link del")
+	assert.Contains(t, calls, "systemctl reset-failed hvm-vm-"+w.ID+".service")
+}

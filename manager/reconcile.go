@@ -20,7 +20,9 @@ const instanceInfoTimeout = 2 * time.Second
 // whose unit is still active and whose VM reports Running is adopted as
 // running and nothing else is touched. Every other row is killed if its unit
 // is still active, cleaned up and recorded stopped with the reason as its
-// last error. Reconcile returns only the store's error listing the rows; a
+// last error; a unit that outlives the kill is left with its jail and tap,
+// and its row is recorded stopped with last error "still active after
+// kill". Reconcile returns only the store's error listing the rows; a
 // failure on one row is logged and the next row is tried.
 func (m *Manager) Reconcile(ctx context.Context) error {
 	rows, err := m.st.NotStopped(ctx)
@@ -77,7 +79,16 @@ func (m *Manager) reconcile(ctx context.Context, w store.Workspace) {
 			lastErr = "api socket unreachable"
 		}
 		// Wait for the unit to die so cleanup's reset-failed can unload it.
-		_, _ = killAndWait(bg, r, unit)
+		if st, err := killAndWait(bg, r, unit); err != nil || st.Active {
+			slog.Warn("reconcile workspace: unit outlived its kill; leaving its jail and tap",
+				"workspace", w.ID, "unit", unit, "status_err", err)
+			if err := m.keepStuck(bg, r, w); err != nil {
+				slog.Warn("reconcile workspace: record stopped", "workspace", w.ID, "err", err)
+				return
+			}
+			slog.Info("reconcile workspace: recorded stopped", "workspace", w.ID, "name", w.Name, "owner", w.OwnerUID, "last_error", stuckLastError)
+			return
+		}
 	case status.Loaded:
 		lastErr = lastError(status)
 	default:

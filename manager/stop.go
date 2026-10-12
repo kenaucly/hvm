@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/kenaucly/hvm/api"
@@ -20,12 +21,14 @@ import (
 	"github.com/kenaucly/hvm/vmunit"
 )
 
-const (
+// ctrlAltDelTimeout bounds the shutdown request to the guest.
+const ctrlAltDelTimeout = 2 * time.Second
+
+// Stop's timings; variables only so that tests can shorten them.
+var (
 	// defaultStopGrace is how long Stop waits for a guest to shut down
 	// before killing it, when the caller gives no grace period.
 	defaultStopGrace = 10 * time.Second
-	// ctrlAltDelTimeout bounds the shutdown request to the guest.
-	ctrlAltDelTimeout = 2 * time.Second
 	// killWait is how long a killed unit is given to exit.
 	killWait = 5 * time.Second
 )
@@ -33,8 +36,11 @@ const (
 // Stop shuts down ownerUID's workspace called name and returns it stopped.
 // It asks the guest to shut down, waits up to grace (10 s when grace <= 0)
 // for the unit to exit, then kills it; the unit's exit becomes the last
-// error. A stopped workspace is returned unchanged; a starting one fails with
-// ErrState.
+// error. A unit still active after the kill, or whose status cannot be read
+// by then, fails with ErrStuck: the workspace is recorded stopped with last
+// error "still active after kill" and its jail and tap are left in place
+// for the operator. A stopped workspace is returned unchanged; a starting one
+// fails with ErrState.
 func (m *Manager) Stop(ctx context.Context, ownerUID int, name string, grace time.Duration) (api.Workspace, error) {
 	unlock, err := m.lock(ownerUID, name)
 	if err != nil {
@@ -59,9 +65,9 @@ func (m *Manager) Stop(ctx context.Context, ownerUID int, name string, grace tim
 }
 
 // stop is Stop for w, whose lock the caller holds, returning the updated
-// record. It runs to the end even if ctx is cancelled. It fails only if the
-// unit's final status cannot be read or the store cannot be updated; the
-// workspace is cleaned up and recorded stopped either way.
+// record. It runs to the end even if ctx is cancelled. It fails only with
+// ErrStuck or when the store cannot be updated; the workspace is recorded
+// stopped either way, and cleaned up unless its unit is stuck.
 func (m *Manager) stop(ctx context.Context, w store.Workspace, grace time.Duration) (store.Workspace, error) {
 	ctx = context.WithoutCancel(ctx)
 	if grace <= 0 {
@@ -81,19 +87,34 @@ func (m *Manager) stop(ctx context.Context, w store.Workspace, grace time.Durati
 	if err != nil || status.Active {
 		status, err = killAndWait(ctx, r, unit)
 	}
+	if err != nil || status.Active {
+		stuck := fmt.Errorf("stop: %s: %w", unit, ErrStuck)
+		if err != nil {
+			stuck = fmt.Errorf("stop: %s: %w: unit status: %w", unit, ErrStuck, err)
+		}
+		slog.Warn("workspace unit outlived its kill; leaving its jail and tap", "workspace", w.ID, "err", stuck)
+		return w, errors.Join(stuck, m.keepStuck(ctx, r, w))
+	}
 	m.cleanup(ctx, w)
-	lastErr := lastError(status)
-	if err != nil {
-		err = fmt.Errorf("stop: unit status: %w", err)
-		lastErr = err.Error()
-	}
-	if serr := m.st.SetState(ctx, w.ID, store.StateStopped, lastErr); serr != nil {
-		return w, errors.Join(err, serr)
-	}
-	if err != nil {
+	if err := m.st.SetState(ctx, w.ID, store.StateStopped, lastError(status)); err != nil {
 		return w, err
 	}
 	return m.st.GetByID(ctx, w.ID)
+}
+
+// stuckLastError is the last error of a workspace whose unit outlived its kill.
+const stuckLastError = "still active after kill"
+
+// keepStuck records w stopped with stuckLastError after its unit outlived
+// SIGKILL. The VM may still be using its jail and tap, so they are left for
+// the operator; only the unit's failed state is reset, which is harmless on
+// a live unit. It returns the store's error.
+func (m *Manager) keepStuck(ctx context.Context, r run.Runner, w store.Workspace) error {
+	unit := vmunit.UnitName(w.ID)
+	if err := vmunit.ResetFailed(ctx, r, unit); err != nil {
+		slog.Debug("reset workspace unit", "workspace", w.ID, "unit", unit, "err", err)
+	}
+	return m.st.SetState(ctx, w.ID, store.StateStopped, stuckLastError)
 }
 
 // killAndWait sends SIGKILL to unit, logging a failure, and waits up to
@@ -160,9 +181,12 @@ func (m *Manager) cleanup(ctx context.Context, w store.Workspace) {
 }
 
 // copyLog copies src to dst, replacing dst, with mode 0600. A missing src is
-// not an error.
+// not an error. src lies in a directory the VM's uid owns, so a compromised
+// Firecracker may have replaced it: it is opened without following a
+// symbolic link (which fails) and without blocking on a FIFO, and anything
+// but a regular file is skipped with a warning.
 func copyLog(src, dst string) error {
-	in, err := os.Open(src)
+	in, err := os.OpenFile(src, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
@@ -170,6 +194,14 @@ func copyLog(src, dst string) error {
 		return err
 	}
 	defer in.Close()
+	info, err := in.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		slog.Warn("skip firecracker log: not a regular file", "path", src, "type", info.Mode().Type().String())
+		return nil
+	}
 	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err

@@ -1,7 +1,10 @@
 package manager_test
 
 import (
+	"errors"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +14,7 @@ import (
 	"github.com/kenaucly/hvm/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 )
 
 // running creates owner's workspace name and starts it with its unit
@@ -82,4 +86,108 @@ func TestRemoveForceStopsFirst(t *testing.T) {
 	assert.ErrorIs(t, err, store.ErrNotFound)
 	assert.NoDirExists(t, filepath.Join(f.chroot, "firecracker", w.ID))
 	assert.NoDirExists(t, filepath.Join(f.data, "vms", w.ID))
+}
+
+// jailLog returns the path of w's firecracker.log inside its jail.
+func (f *fixture) jailLog(w api.Workspace) string {
+	return filepath.Join(f.chroot, "firecracker", w.ID, "root", "firecracker.log")
+}
+
+func TestStopDoesNotFollowLogSymlink(t *testing.T) {
+	f := newFixture(t)
+	w := f.running(t, 1000, "demo")
+	secret := filepath.Join(t.TempDir(), "shadow")
+	require.NoError(t, os.WriteFile(secret, []byte("root:SECRET\n"), 0o600))
+	require.NoError(t, os.Remove(f.jailLog(w)))
+	require.NoError(t, os.Symlink(secret, f.jailLog(w)))
+	f.r.show = []string{showExited0}
+	got, err := f.m.Stop(ctx, 1000, "demo", time.Second)
+	require.NoError(t, err)
+	assert.Equal(t, "stopped", got.State)
+	kept, err := os.ReadFile(filepath.Join(f.data, "vms", w.ID, "firecracker.log"))
+	if err == nil {
+		assert.NotContains(t, string(kept), "SECRET")
+	} else {
+		assert.ErrorIs(t, err, os.ErrNotExist)
+	}
+	b, err := os.ReadFile(secret)
+	require.NoError(t, err)
+	assert.Equal(t, "root:SECRET\n", string(b), "the link's target is untouched")
+	assert.NoDirExists(t, filepath.Join(f.chroot, "firecracker", w.ID))
+}
+
+func TestStopDoesNotBlockOnLogFIFO(t *testing.T) {
+	f := newFixture(t)
+	w := f.running(t, 1000, "demo")
+	require.NoError(t, os.Remove(f.jailLog(w)))
+	require.NoError(t, unix.Mkfifo(f.jailLog(w), 0o600))
+	f.r.show = []string{showExited0}
+	done := make(chan error, 1)
+	go func() { _, err := f.m.Stop(ctx, 1000, "demo", time.Second); done <- err }()
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(3 * time.Second):
+		// Unblock the reader so the test can end, then fail.
+		if fifo, err := os.OpenFile(f.jailLog(w), os.O_WRONLY, 0); err == nil {
+			fifo.Close()
+		}
+		<-done
+		t.Fatal("Stop blocked opening the FIFO planted as firecracker.log")
+	}
+	row, err := f.st.GetByID(ctx, w.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "stopped", row.State)
+	assert.NoFileExists(t, filepath.Join(f.data, "vms", w.ID, "firecracker.log"))
+}
+
+func TestStopRecordsUnitSurvivingKill(t *testing.T) {
+	ShortenStopTimings(t, 300*time.Millisecond)
+	f := newFixture(t)
+	w := f.running(t, 1000, "demo")
+	f.r.show = []string{showActive}
+	f.r.afterKill = showActive // SIGKILL does not take
+	_, err := f.m.Stop(ctx, 1000, "demo", 200*time.Millisecond)
+	require.ErrorIs(t, err, ErrStuck)
+	row, err := f.st.GetByID(ctx, w.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "stopped", row.State)
+	assert.Equal(t, "still active after kill", row.LastError)
+	assert.DirExists(t, filepath.Join(f.chroot, "firecracker", w.ID), "the jail stays under the live VM")
+	calls := f.r.calls()
+	kill := slices.Index(calls, "systemctl kill --signal=KILL hvm-vm-"+w.ID+".service")
+	require.GreaterOrEqual(t, kill, 0)
+	assert.NotContains(t, strings.Join(calls[kill:], "\n"), "ip link del", "the tap stays")
+	assert.Contains(t, calls[kill:], "systemctl reset-failed hvm-vm-"+w.ID+".service")
+}
+
+func TestStopRecordsUnreadableStatusAfterKill(t *testing.T) {
+	ShortenStopTimings(t, 300*time.Millisecond)
+	f := newFixture(t)
+	w := f.running(t, 1000, "demo")
+	f.r.show = []string{showActive}
+	f.r.fail("systemctl show", errors.New("Failed to connect to bus"))
+	_, err := f.m.Stop(ctx, 1000, "demo", 200*time.Millisecond)
+	require.ErrorIs(t, err, ErrStuck)
+	assert.ErrorContains(t, err, "Failed to connect to bus")
+	row, err := f.st.GetByID(ctx, w.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "stopped", row.State)
+	assert.Equal(t, "still active after kill", row.LastError)
+	assert.DirExists(t, filepath.Join(f.chroot, "firecracker", w.ID))
+}
+
+func TestRemoveForceKeepsUnitSurvivingKill(t *testing.T) {
+	ShortenStopTimings(t, 300*time.Millisecond)
+	f := newFixture(t)
+	w := f.running(t, 1000, "demo")
+	f.r.show = []string{showActive}
+	f.r.afterKill = showActive
+	err := f.m.Remove(ctx, 1000, "demo", true)
+	require.ErrorIs(t, err, ErrStuck)
+	row, err := f.st.GetByID(ctx, w.ID)
+	require.NoError(t, err, "the record is kept")
+	assert.Equal(t, "still active after kill", row.LastError)
+	assert.DirExists(t, filepath.Join(f.data, "vms", w.ID))
+	assert.NotContains(t, strings.Join(f.r.calls(), "\n"), "docker rmi")
 }

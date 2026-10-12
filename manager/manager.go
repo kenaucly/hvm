@@ -30,6 +30,11 @@ var (
 	// ErrInvalid wraps spec validation and build context errors: the request
 	// itself is at fault.
 	ErrInvalid = errors.New("invalid request")
+	// ErrStuck reports that a workspace's unit was still active, or its
+	// status could not be read, after it was killed. The workspace is
+	// recorded stopped with last error "still active after kill", and its
+	// jail and tap are left in place for the operator.
+	ErrStuck = errors.New("unit still active after kill")
 )
 
 // uidBase is added to a workspace's network index to give its jailed
