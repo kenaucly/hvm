@@ -28,6 +28,7 @@ if [ "$(printf '%s\n%s\n' "$MIN" "$version" | sort -V | head -1)" != "$MIN" ]; t
 	exit 1
 fi
 
+mkdir -p "$(dirname "$DEST")"
 tmp=$(mktemp "$DEST.XXXXXX")
 trap 'rm -f "$tmp"' EXIT
 curl -fsSL -o "$tmp" "$BUCKET/$key"
