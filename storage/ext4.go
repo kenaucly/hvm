@@ -19,8 +19,9 @@ var ErrDiskTooSmall = errors.New("disk too small for image")
 const maxFillPercent = 85
 
 // MakeExt4 creates a sparse ext4 image of sizeBytes at outPath populated
-// from rootDir. It fails with ErrDiskTooSmall before touching outPath when
-// the regular files under rootDir exceed 85% of sizeBytes.
+// from rootDir. Any existing file at outPath is unlinked and replaced by a new
+// one, never written in place. It fails with ErrDiskTooSmall before touching
+// outPath when the regular files under rootDir exceed 85% of sizeBytes.
 func MakeExt4(ctx context.Context, r run.Runner, rootDir, outPath string, sizeBytes int64) error {
 	used, err := treeSize(rootDir)
 	if err != nil {
@@ -30,14 +31,20 @@ func MakeExt4(ctx context.Context, r run.Runner, rootDir, outPath string, sizeBy
 		return fmt.Errorf("%w: image content is %.1f MiB, more than %d%% of the %.1f MiB disk",
 			ErrDiskTooSmall, mib(used), maxFillPercent, mib(sizeBytes))
 	}
-	f, err := os.OpenFile(outPath, os.O_WRONLY|os.O_CREATE, 0o644)
+	// Unlink rather than overwrite: the old image's blocks are not reused,
+	// and a Firecracker that still has it open keeps its own inode.
+	if err := os.Remove(outPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	f, err := os.OpenFile(outPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
 		return err
 	}
-	if err := f.Close(); err != nil {
+	if err := f.Truncate(sizeBytes); err != nil {
+		f.Close()
 		return err
 	}
-	if err := os.Truncate(outPath, sizeBytes); err != nil {
+	if err := f.Close(); err != nil {
 		return err
 	}
 	return r.Run(ctx, "mkfs.ext4", "-F", "-q", "-L", "hvm-root", "-E", "root_owner=0:0", "-d", rootDir, outPath)

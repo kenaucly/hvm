@@ -1,9 +1,11 @@
 package storage
 
 import (
+	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"syscall"
 	"testing"
 
 	"github.com/kenaucly/hvm/internal/run"
@@ -28,6 +30,31 @@ func TestMakeExt4Command(t *testing.T) {
 	fi, err := os.Stat(out)
 	require.NoError(t, err)
 	assert.EqualValues(t, 64<<20, fi.Size())
+}
+
+func TestMakeExt4ReplacesExistingImage(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "r.ext4")
+	require.NoError(t, os.WriteFile(out, bytes.Repeat([]byte("old"), 1<<20), 0o644)) // 3 MiB, all allocated
+	// Hold the old image open, as an orphaned Firecracker would; this also
+	// keeps its inode number from being reused for the new file.
+	old, err := os.Open(out)
+	require.NoError(t, err)
+	defer old.Close()
+	oldInfo, err := old.Stat()
+	require.NoError(t, err)
+
+	f := &run.Fake{}
+	require.NoError(t, MakeExt4(ctx, f, "/tmp/root", out, 64<<20))
+
+	newInfo, err := os.Stat(out)
+	require.NoError(t, err)
+	assert.False(t, os.SameFile(oldInfo, newInfo), "outPath must be a new inode")
+	assert.EqualValues(t, 64<<20, newInfo.Size())
+	assert.EqualValues(t, 0, newInfo.Sys().(*syscall.Stat_t).Blocks, "new image must not keep the old allocated blocks")
+	// The old inode is left as it was for whoever still has it open.
+	stillOld, err := old.Stat()
+	require.NoError(t, err)
+	assert.EqualValues(t, 3<<20, stillOld.Size())
 }
 
 func TestMakeExt4Real(t *testing.T) {

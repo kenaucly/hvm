@@ -224,7 +224,7 @@ func up(args []string) (err error) {
 
 // makeDisk turns the build tarball into the VM's ext4 root disk and removes
 // the intermediate tarball and tree. Leftovers of an interrupted run are
-// replaced; the old disk is unlinked rather than overwritten because a
+// replaced; MakeExt4 unlinks the old disk rather than overwriting it, since a
 // Firecracker that outlived its spike may still have it open.
 func makeDisk(ctx context.Context, r run.Runner, ws *spec.Workspace, plan network.Plan, tarPath, rootDir, diskPath string) error {
 	if err := os.RemoveAll(rootDir); err != nil {
@@ -242,9 +242,6 @@ func makeDisk(ctx context.Context, r run.Runner, ws *spec.Workspace, plan networ
 		Gateway:  plan.Gateway,
 		DNS:      ws.Network.DNS,
 	}); err != nil {
-		return err
-	}
-	if err := os.Remove(diskPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	if err := storage.MakeExt4(ctx, r, rootDir, diskPath, int64(ws.Resources.DiskGiB)<<30); err != nil {
