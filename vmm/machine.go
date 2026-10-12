@@ -15,26 +15,6 @@ import (
 // readyTimeout bounds how long Start waits for the Firecracker API socket.
 const readyTimeout = 5 * time.Second
 
-// MachineConfig describes one microVM: its jail and the VM Firecracker runs.
-type MachineConfig struct {
-	Jail      JailConfig
-	VCPUs     int
-	MemoryMiB int
-	BootArgs  string
-	Tap       string // host tap device backing the guest's eth0
-	MAC       string // guest MAC of eth0
-}
-
-// DefaultBootArgs returns the kernel command line for a guest on goarch.
-// On arm64 the boot console is kept so early output reaches the serial port.
-func DefaultBootArgs(goarch string) string {
-	const args = "console=ttyS0 reboot=k panic=1 pci=off root=/dev/vda rw"
-	if goarch == "arm64" {
-		return "keep_bootcon " + args
-	}
-	return args
-}
-
 // Machine is a running jailed Firecracker process. The jailer execs into
 // Firecracker in the same process, so cmd.Process is the VMM itself.
 type Machine struct {
@@ -75,11 +55,12 @@ func Start(ctx context.Context, cfg MachineConfig, console io.Reader, out io.Wri
 		_ = RemoveJail(cfg.Jail.jail())
 		return nil, err
 	}
-	cmd, err := JailerCommand(cfg.Jail)
+	args, err := JailerArgs(cfg.Jail)
 	if err != nil {
 		_ = RemoveJail(j)
 		return nil, err
 	}
+	cmd := exec.Command(args[0], args[1:]...)
 	// Firecracker makes its stdout non-blocking. On a file that would change
 	// the caller's open file description, which a terminal shares with stdin,
 	// so a file gets its output through a pipe that os/exec copies from.
@@ -146,25 +127,7 @@ func (m *Machine) boot(ctx context.Context, cfg MachineConfig) error {
 			return fmt.Errorf("wait for firecracker API: %w", err)
 		}
 	}
-	return configure(ctx, m.api, cfg)
-}
-
-// configure sets up the machine, boot source, root drive and network
-// interface, then starts the VM.
-func configure(ctx context.Context, api *fcapi.Client, cfg MachineConfig) error {
-	if err := api.PutMachineConfig(ctx, fcapi.MachineConfig{VCPUCount: cfg.VCPUs, MemSizeMiB: cfg.MemoryMiB}); err != nil {
-		return err
-	}
-	if err := api.PutBootSource(ctx, fcapi.BootSource{KernelImagePath: KernelInJail, BootArgs: cfg.BootArgs}); err != nil {
-		return err
-	}
-	if err := api.PutDrive(ctx, fcapi.Drive{DriveID: "rootfs", PathOnHost: RootfsInJail, IsRootDevice: true, IsReadOnly: false}); err != nil {
-		return err
-	}
-	if err := api.PutNetworkInterface(ctx, fcapi.NetworkInterface{IfaceID: "eth0", GuestMAC: cfg.MAC, HostDevName: cfg.Tap}); err != nil {
-		return err
-	}
-	return api.Start(ctx)
+	return Configure(ctx, m.api, cfg)
 }
 
 // Wait blocks until the VMM exits and returns its exit error, nil on a clean

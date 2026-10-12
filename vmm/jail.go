@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -29,6 +28,9 @@ const (
 // socketInJail is the Firecracker API socket path inside the chroot.
 const socketInJail = "/run/firecracker.socket"
 
+// LogInJail is the Firecracker log file inside the chroot, for --log-path.
+const LogInJail = "/firecracker.log"
+
 // JailConfig describes one jailed Firecracker process.
 type JailConfig struct {
 	ID             string // the workspace name; must not be empty, "." or ".." or contain "/"
@@ -45,6 +47,7 @@ type Jail struct {
 	Dir        string // <ChrootBase>/<basename(FirecrackerBin)>/<ID>, removed on cleanup
 	Root       string // Dir + "/root"
 	SocketPath string // Root + "/run/firecracker.socket"
+	LogPath    string // Root + "/firecracker.log"
 
 	id, execName string // the two components Dir ends with; checked by RemoveJail
 }
@@ -79,15 +82,27 @@ func (cfg JailConfig) chrootBase() string {
 func (cfg JailConfig) jail() *Jail {
 	dir := filepath.Join(cfg.chrootBase(), filepath.Base(cfg.FirecrackerBin), cfg.ID)
 	root := filepath.Join(dir, "root")
-	return &Jail{Dir: dir, Root: root, SocketPath: filepath.Join(root, socketInJail),
+	return &Jail{Dir: dir, Root: root,
+		SocketPath: filepath.Join(root, socketInJail), LogPath: filepath.Join(root, LogInJail),
 		id: cfg.ID, execName: filepath.Base(cfg.FirecrackerBin)}
 }
 
+// JailFor returns cfg's jail layout without touching anything on disk; the
+// result is a valid RemoveJail argument. It returns ErrInvalidJail for a cfg
+// PrepareJail would refuse.
+func JailFor(cfg JailConfig) (*Jail, error) {
+	if err := cfg.validate(); err != nil {
+		return nil, err
+	}
+	return cfg.jail(), nil
+}
+
 // PrepareJail lays out a fresh chroot for cfg, replacing any previous one, with
-// the kernel and root disk linked (or copied across filesystems) inside it.
-// When running as root it hands the run directory and the root disk to
-// cfg.UID:cfg.GID. The kernel is never chowned or chmodded: the link shares
-// its inode with the host copy every VM uses.
+// the kernel and root disk linked (or copied across filesystems) inside it
+// and an empty LogPath file, mode 0600. When running as root it hands the run
+// directory, the root disk and the log file to cfg.UID:cfg.GID. The kernel is
+// never chowned or chmodded: the link shares its inode with the host copy
+// every VM uses.
 //
 // The root disk, by contrast, is hard-linked when it can be, so chowning it
 // changes the owner of the caller's cfg.RootfsPath itself. If PrepareJail fails
@@ -95,10 +110,10 @@ func (cfg JailConfig) jail() *Jail {
 // same config removes it. A cfg that fails validation returns ErrInvalidJail
 // before anything on disk is touched.
 func PrepareJail(cfg JailConfig) (*Jail, error) {
-	if err := cfg.validate(); err != nil {
+	j, err := JailFor(cfg)
+	if err != nil {
 		return nil, err
 	}
-	j := cfg.jail()
 	if err := os.RemoveAll(j.Dir); err != nil {
 		return nil, fmt.Errorf("remove stale jail: %w", err)
 	}
@@ -113,8 +128,11 @@ func PrepareJail(cfg JailConfig) (*Jail, error) {
 	if err := linkOrCopy(cfg.RootfsPath, rootfs); err != nil {
 		return nil, fmt.Errorf("place rootfs in jail: %w", err)
 	}
+	if err := createEmpty(j.LogPath, 0o600); err != nil {
+		return nil, fmt.Errorf("create firecracker log: %w", err)
+	}
 	if os.Geteuid() == 0 {
-		for _, p := range []string{run, rootfs} {
+		for _, p := range []string{run, rootfs, j.LogPath} {
 			if err := os.Chown(p, cfg.UID, cfg.GID); err != nil {
 				return nil, fmt.Errorf("chown jail: %w", err)
 			}
@@ -123,13 +141,13 @@ func PrepareJail(cfg JailConfig) (*Jail, error) {
 	return j, nil
 }
 
-// JailerCommand returns the jailer invocation for cfg; the caller starts it.
-// It returns ErrInvalidJail for a cfg PrepareJail would refuse.
-func JailerCommand(cfg JailConfig) (*exec.Cmd, error) {
+// JailerArgs returns the jailer argv for cfg, the jailer binary first; the
+// caller runs it. It returns ErrInvalidJail for a cfg PrepareJail would refuse.
+func JailerArgs(cfg JailConfig) ([]string, error) {
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
-	return exec.Command(cfg.JailerBin,
+	return []string{cfg.JailerBin,
 		"--id", cfg.ID,
 		"--exec-file", cfg.FirecrackerBin,
 		"--uid", strconv.Itoa(cfg.UID),
@@ -137,7 +155,7 @@ func JailerCommand(cfg JailConfig) (*exec.Cmd, error) {
 		"--chroot-base-dir", cfg.chrootBase(),
 		"--cgroup-version", "2",
 		"--", "--api-sock", socketInJail,
-	), nil
+	}, nil
 }
 
 // RemoveJail deletes the jail directory. A missing directory is not an error.
@@ -170,6 +188,20 @@ func linkOrCopy(src, dst string) error {
 		return copyFile(src, dst)
 	}
 	return err
+}
+
+// createEmpty creates path as an empty file with exactly mode perm,
+// truncating it if it exists; the explicit Chmod keeps the umask out of it.
+func createEmpty(path string, perm os.FileMode) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
+	if err != nil {
+		return err
+	}
+	if err := f.Chmod(perm); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 // copyFile copies src to a new file dst with the same permission bits.

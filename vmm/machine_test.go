@@ -88,7 +88,7 @@ func TestDefaultBootArgs(t *testing.T) {
 func TestConfigureOrder(t *testing.T) {
 	srv := fcapitest.NewRecorder(t, 204)
 	cfg := MachineConfig{VCPUs: 2, MemoryMiB: 2048, BootArgs: "x", Tap: "hvm0", MAC: "06:00:AC:10:00:02"}
-	require.NoError(t, configure(ctx, fcapi.New(srv.Socket), cfg))
+	require.NoError(t, Configure(ctx, fcapi.New(srv.Socket), cfg))
 	assert.Equal(t, []string{"PUT /machine-config", "PUT /boot-source", "PUT /drives/rootfs", "PUT /network-interfaces/eth0", "PUT /actions"}, srv.Lines())
 	assert.JSONEq(t, `{"vcpu_count":2,"mem_size_mib":2048}`, srv.At(0).Body)
 	assert.JSONEq(t, `{"kernel_image_path":"/vmlinux","boot_args":"x"}`, srv.At(1).Body)
@@ -99,7 +99,7 @@ func TestConfigureOrder(t *testing.T) {
 
 func TestConfigureStopsAtFirstError(t *testing.T) {
 	srv := fcapitest.NewRecorder(t, 400)
-	err := configure(ctx, fcapi.New(srv.Socket), MachineConfig{VCPUs: 1, MemoryMiB: 128})
+	err := Configure(ctx, fcapi.New(srv.Socket), MachineConfig{VCPUs: 1, MemoryMiB: 128})
 	var apiErr *fcapi.APIError
 	require.ErrorAs(t, err, &apiErr)
 	assert.Equal(t, []string{"PUT /machine-config"}, srv.Lines())

@@ -10,17 +10,47 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestJailerCommandArgs(t *testing.T) {
-	cmd, err := JailerCommand(JailConfig{ID: "demo", JailerBin: "/opt/hvm/jailer", FirecrackerBin: "/opt/hvm/firecracker", ChrootBase: "/srv/jailer", UID: 10000, GID: 10000})
+func TestJailerArgs(t *testing.T) {
+	args, err := JailerArgs(JailConfig{ID: "1a2b3c4d5e6f", JailerBin: "/opt/hvm/bin/jailer", FirecrackerBin: "/opt/hvm/bin/firecracker", ChrootBase: "/srv/jailer", UID: 10003, GID: 10003})
 	require.NoError(t, err)
-	assert.Equal(t, []string{"/opt/hvm/jailer", "--id", "demo", "--exec-file", "/opt/hvm/firecracker", "--uid", "10000", "--gid", "10000",
-		"--chroot-base-dir", "/srv/jailer", "--cgroup-version", "2", "--", "--api-sock", "/run/firecracker.socket"}, cmd.Args)
+	assert.Equal(t, []string{"/opt/hvm/bin/jailer", "--id", "1a2b3c4d5e6f", "--exec-file", "/opt/hvm/bin/firecracker",
+		"--uid", "10003", "--gid", "10003", "--chroot-base-dir", "/srv/jailer", "--cgroup-version", "2",
+		"--", "--api-sock", "/run/firecracker.socket"}, args)
 }
 
-func TestJailerCommandDefaultsChrootBase(t *testing.T) {
-	cmd, err := JailerCommand(JailConfig{ID: "demo", JailerBin: "/opt/hvm/jailer", FirecrackerBin: "/opt/hvm/firecracker", UID: 10000, GID: 10000})
+func TestJailerArgsDefaultsChrootBaseAndValidates(t *testing.T) {
+	args, err := JailerArgs(JailConfig{ID: "demo", JailerBin: "/j", FirecrackerBin: "/f"})
 	require.NoError(t, err)
-	assert.Contains(t, cmd.Args, "/srv/jailer")
+	assert.Contains(t, args, "/srv/jailer")
+	_, err = JailerArgs(JailConfig{ID: "../demo", JailerBin: "/j", FirecrackerBin: "/f"})
+	assert.ErrorIs(t, err, ErrInvalidJail)
+}
+
+func TestJailForLayoutTouchesNothing(t *testing.T) {
+	base := t.TempDir()
+	j, err := JailFor(JailConfig{ID: "demo", FirecrackerBin: "/x/firecracker", ChrootBase: base})
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(base, "firecracker", "demo"), j.Dir)
+	assert.Equal(t, filepath.Join(base, "firecracker", "demo", "root", "firecracker.log"), j.LogPath)
+	assert.NoDirExists(t, j.Dir)
+	_, err = JailFor(JailConfig{ID: "demo", FirecrackerBin: ""})
+	assert.ErrorIs(t, err, ErrInvalidJail)
+	require.NoError(t, RemoveJail(j)) // a JailFor jail is a valid RemoveJail argument
+}
+
+func TestPrepareJailCreatesEmptyLog(t *testing.T) {
+	base := t.TempDir()
+	kernel, rootfs := writeSources(t)
+	cfg := JailConfig{ID: "demo", FirecrackerBin: "/x/firecracker", ChrootBase: base, KernelPath: kernel, RootfsPath: rootfs, UID: 10007, GID: 10007}
+	j, err := PrepareJail(cfg)
+	require.NoError(t, err)
+	info, err := os.Stat(j.LogPath)
+	require.NoError(t, err)
+	assert.Equal(t, int64(0), info.Size())
+	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	if os.Geteuid() == 0 {
+		assert.Equal(t, uint32(10007), info.Sys().(*syscall.Stat_t).Uid)
+	}
 }
 
 // writeSources creates a kernel and a rootfs in a fresh temp dir and returns their paths.
@@ -157,7 +187,7 @@ func TestJailRejectsUnsafeNames(t *testing.T) {
 
 			_, err := PrepareJail(cfg)
 			assert.ErrorIs(t, err, ErrInvalidJail)
-			_, err = JailerCommand(cfg)
+			_, err = JailerArgs(cfg)
 			assert.ErrorIs(t, err, ErrInvalidJail)
 			assert.ErrorIs(t, RemoveJail(cfg.jail()), ErrInvalidJail)
 
