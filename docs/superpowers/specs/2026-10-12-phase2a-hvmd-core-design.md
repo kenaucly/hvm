@@ -27,8 +27,8 @@ Existing packages are unchanged unless listed: `spec`, `image`, `storage`, `netw
 
 | Package | Job | Depends on |
 | --- | --- | --- |
-| `internal/run` | Adds `Output(ctx, name, args...) ([]byte, error)` to `Runner`. `Exec` implements it with `exec.CommandContext(...).Output()` and the same stderr-tail error. `Fake` gains `Outputs map[string]string`, matched by prefix like `Fail`; a call with no match returns empty output. | stdlib |
-| `vmm` | Keeps the jail layout, `DefaultBootArgs`, exported `Configure(ctx, api, cfg)`. `JailerCommand` becomes `JailerArgs(cfg) ([]string, error)` returning the full argv starting with the jailer binary, since `systemd-run` wraps it. `PrepareJail` also creates an empty `firecracker.log` in the jail root owned by the VM uid, mode 0600. The child-process `Machine` (`Start`, `Wait`, `Stop`, reaper, pipes) and its tests are deleted. | `vmm/fcapi` |
+| `internal/run` | Adds `Output(ctx, name, args...) ([]byte, error)` to `Runner`. `Exec` implements it with `exec.CommandContext(...).Output()` and the same stderr-tail error. `Exec` gains `Stderr io.Writer`: the child's stderr is copied there when set (Docker writes build progress to stderr) and its tail still goes into the error. `Fake` gains `Outputs map[string]string`, matched by prefix like `Fail`; a call with no match returns empty output. | stdlib |
+| `vmm` | Keeps the jail layout, `DefaultBootArgs`, exported `Configure(ctx, api, cfg)`. `JailerCommand` becomes `JailerArgs(cfg) ([]string, error)` returning the full argv starting with the jailer binary, since `systemd-run` wraps it. `JailFor(cfg)` returns the jail layout without touching disk, so the manager can clean up a jail it did not prepare in this process. `Jail` gains `LogPath`; `PrepareJail` also creates an empty `firecracker.log` in the jail root owned by the VM uid, mode 0600. The child-process `Machine` (`Start`, `Wait`, `Stop`, reaper, pipes) and its tests are deleted. | `vmm/fcapi` |
 | `vmm/fcapi` | Adds `GetInstanceInfo(ctx) (InstanceInfo, error)` for `GET /` (`state` is `Not started`, `Running` or `Paused`). | stdlib |
 | `api` | Request and response types and path constants shared by daemon and client. No logic. | stdlib |
 | `store` | SQLite open, migrations, typed queries. | `modernc.org/sqlite` |
@@ -98,7 +98,7 @@ Precondition `stopped`, else 409. State becomes `starting`, `last_error` cleared
 3. `vmunit.Launch`, which runs exactly:
 
    ```
-   systemd-run --unit=hvm-vm-<id> --collect --quiet
+   systemd-run --unit=hvm-vm-<id> --quiet
      --property=StandardInput=null
      --property=StandardOutput=append:<data-dir>/vms/<id>/console.log
      --property=StandardError=inherit
@@ -107,12 +107,12 @@ Precondition `stopped`, else 409. State becomes `starting`, `last_error` cleared
      <jailer argv from vmm.JailerArgs> --log-path /firecracker.log --level Warning
    ```
 
-   The jailer argv is phase 1's, ending in `-- --api-sock /run/firecracker.socket`; the two log flags follow it and are relative to the jail root. `console.log` is created by systemd as root 0600 because `--property=UMask=0077` is also set.
+   The jailer argv is phase 1's, ending in `-- --api-sock /run/firecracker.socket`; the two log flags follow it and are relative to the jail root. `console.log` is created by systemd as root 0600 because `--property=UMask=0077` is also set. No `--collect`: a failed unit must stay loaded so its `Result` and exit status can be read; `reset-failed` in the stop cleanup unloads it. `StandardError=inherit` duplicates stdout, so jailer errors also land in `console.log`.
 4. Wait for the API socket at the jail's `SocketPath` with `fcapi.WaitReady` (5 s). While waiting, if `vmunit.GetStatus` reports the unit inactive, fail immediately with the unit's `Result`.
 5. `vmm.Configure` (the five calls from phase 1: machine config, boot source with `DefaultBootArgs`, root drive, `eth0` with the plan's MAC and tap, `InstanceStart`).
 6. State `running`.
 
-Any failure runs the cleanup half of stop (below), sets `stopped` and `last_error` to the failing stage and error, and returns 500 with that message.
+Any failure runs the cleanup half of stop (below), sets `stopped` and `last_error` to the failing stage and error, and returns 500 with that message. A failure at or after step 3 first sends `systemctl kill --signal=KILL` to the unit, since the VM process may still be alive.
 
 ### Stop
 
@@ -136,7 +136,10 @@ Runs at hvmd startup before the socket is opened, for every row whose state is n
 | unit active and `GetInstanceInfo` says `Running` | state `running`; tap, jail and nft are left as they are |
 | unit active but instance `Not started` (hvmd died between launch and configure) | `systemctl kill --signal=KILL`, cleanup, `stopped`, `last_error` "interrupted before configure" |
 | unit active but socket does not answer within 2 s | same as above with `last_error` "api socket unreachable" |
-| unit inactive or unknown | cleanup, `stopped`, `last_error` from the unit's last `Result` if available, else "unit not found after restart" |
+| unit inactive but still loaded | cleanup, `stopped`, `last_error` from the unit's `Result` and exit status as in stop step 4 |
+| unit not loaded (`LoadState=not-found`) | cleanup, `stopped`, `last_error` "unit not found after restart" |
+
+A `starting` row is killed and cleaned up whatever the instance reports (see the resolved questions). A `stopping` row whose VM is still `Running` is adopted as `running`; the user stops it again.
 
 After a host reboot every unit is gone, so every non-stopped row becomes `stopped`. `EnsureNAT` and `ip_forward` are re-applied on the next start.
 
@@ -155,13 +158,13 @@ On SIGTERM or SIGINT hvmd stops accepting connections, waits up to 10 s for in-f
 ```go
 type Spec struct { Unit, Description, ConsoleLog string; Argv []string }
 func Launch(ctx, r run.Runner, s Spec) error                 // systemd-run as above
-type Status struct { Active bool; ActiveState, SubState, Result string; MainPID, ExitStatus int }
-func GetStatus(ctx, r run.Runner, unit string) (Status, error) // systemctl show -p ActiveState -p SubState -p MainPID -p ExecMainStatus -p Result <unit>
+type Status struct { Loaded, Active bool; ActiveState, SubState, Result string; MainPID, ExitStatus int }
+func GetStatus(ctx, r run.Runner, unit string) (Status, error) // systemctl show -p LoadState -p ActiveState -p SubState -p MainPID -p ExecMainStatus -p Result <unit>
 func Kill(ctx, r run.Runner, unit string) error               // systemctl kill --signal=KILL <unit>
 func ResetFailed(ctx, r run.Runner, unit string) error
 ```
 
-`GetStatus` parses `key=value` lines; an unknown unit reports `inactive` and is not an error. `Active` is true for `ActiveState` of `active` or `activating`.
+`GetStatus` parses `key=value` lines; an unknown unit reports `inactive` with `LoadState=not-found` (`Status.Loaded` false) and is not an error. `Active` is true for `ActiveState` of `active` or `activating`.
 
 ### `buildctx`
 
@@ -190,9 +193,10 @@ Not found returns `store.ErrNotFound`; a duplicate name returns `store.ErrExists
 ```go
 type Config struct {
     DataDir, Kernel, Firecracker, Jailer, FirecrackerVersion string
+    ChrootBase   string // default vmm.DefaultChrootBase; tests use a temp dir
     MaxContext   int64
     PollInterval time.Duration
-    NewRunner    func(stdout io.Writer) run.Runner // production: run.Exec{Stdout: stdout}; build output is tee'd to the create response
+    NewRunner    func(stdout io.Writer) run.Runner // production: run.Exec{Stdout: w, Stderr: w}; build output is tee'd to the create response
     APISocket    func(j *vmm.Jail) string          // production: j.SocketPath; tests point it at an fcapitest recorder
 }
 func New(cfg Config, st *store.Store) *Manager
@@ -206,7 +210,7 @@ func (m *Manager) Reconcile(ctx) error
 func (m *Manager) Watch(ctx)   // blocks until ctx is done
 ```
 
-Owner resolution: a non-root caller's `ownerUID` is their uid; root passes `?owner=` or defaults to 0. `Logs` streams `console.log` from the start; with `follow` it polls the file every 250 ms and ends when the client disconnects or the workspace is `stopped` and no bytes remain. Errors: `manager.ErrBusy` (another action holds the lock), `manager.ErrState` (wrong state, message names current state), plus store errors.
+Owner resolution: a non-root caller's `ownerUID` is their uid; root passes `?owner=` or defaults to 0. `Logs` streams `console.log` from the start; with `follow` it polls the file every 250 ms and ends when the client disconnects or the workspace is `stopped` and no bytes remain. Errors: `manager.ErrBusy` (another action holds the lock), `manager.ErrState` (wrong state, message names current state), `manager.ErrInvalid` (spec validation or a bad context tar), plus store errors.
 
 ### `daemon`
 
@@ -225,7 +229,7 @@ Owner resolution: a non-root caller's `ownerUID` is their uid; root passes `?own
 
 `api.CreateSpec`: `{"name", "dockerfile": "<path relative to context>", "resources": {"vcpus", "memory_mib", "disk_gib"}, "network": {"dns": [...]}}`, defaults as in `spec`. `api.Workspace`: every column plus `"address": "172.16.x.y/30"`, `"gateway"`, `"unit"`.
 
-Errors are `{"error": "..."}`: 400 bad input, 403 non-root using `owner`, 404 `ErrNotFound`, 409 `ErrExists`, `ErrState`, `ErrBusy`, `ErrNoIndex`, 500 otherwise. A streaming response that fails after headers were sent ends with the NDJSON error line.
+Errors are `{"error": "..."}`: 400 bad input (`ErrInvalid`, bad query values, malformed multipart), 403 non-root using `owner`, 404 `ErrNotFound`, 409 `ErrExists`, `ErrState`, `ErrBusy`, `ErrNoIndex`, 500 otherwise. A streaming response that fails after headers were sent ends with the NDJSON error line.
 
 ### `client` and `cmd/hvm`
 
