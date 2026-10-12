@@ -101,12 +101,12 @@ func up(args []string) (err error) {
 		return err
 	}
 
-	// SIGINT, SIGTERM and Ctrl-] cancel ctx: before the VM is up that aborts
+	// SIGINT, SIGTERM, SIGHUP and Ctrl-] cancel ctx: before the VM is up that aborts
 	// the build or the boot, after it stops the VM (see below).
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	sigs := make(chan os.Signal, 1)
-	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
+	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	defer signal.Stop(sigs)
 	go func() {
 		select {

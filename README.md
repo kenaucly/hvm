@@ -39,9 +39,10 @@ is `172.16.0.2/30` with the host at `172.16.0.1`; it reaches the internet
 through NAT.
 
 **Ctrl-] stops the VM.** Every other key, Ctrl-C included, goes to the guest.
-`reboot` inside the guest, SIGINT or SIGTERM to `hvm-spike` also stop it. On
-exit the spike removes the tap device and the jail, restores the terminal and
-prints the build, disk and boot-to-exit times to stderr.
+`reboot` inside the guest, SIGINT, SIGTERM or SIGHUP (closing the terminal) to
+`hvm-spike` also stop it. On exit the spike removes the tap device and the
+jail, restores the terminal and prints the build, disk and boot-to-exit times
+to stderr.
 
 ## Measured boot time
 
@@ -66,8 +67,6 @@ On the development KVM host (Firecracker v1.17.0, kernel 6.18.51, 2 vCPUs,
   processes as systemd units.
 - Firecracker runs in the cgroup of the shell that started the spike; the
   jailer creates no cgroup of its own and sets no resource limits.
-- Closing the terminal (SIGHUP) kills the spike without cleanup; the next
-  `up` replaces the leftover tap and jail.
 - After a VM exits on its own (`reboot` in the guest), the console reader
   stays blocked in its read and would swallow one keystroke; the spike exits
   right away, so this only matters to callers of the `vmm` package.
