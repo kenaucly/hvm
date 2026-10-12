@@ -99,6 +99,13 @@ func serve(ctx context.Context, c config) error {
 	if err := os.MkdirAll(c.dataDir, 0o755); err != nil {
 		return err
 	}
+	// Before anything touches the store or the host: a second hvmd's
+	// reconcile would kill the first one's starting workspaces.
+	lock, err := lockDataDir(c.dataDir)
+	if err != nil {
+		return err
+	}
+	defer lock.Close() // keeps the lock held until serve returns
 	if err := os.MkdirAll(filepath.Join(c.dataDir, "vms"), 0o700); err != nil {
 		return err
 	}

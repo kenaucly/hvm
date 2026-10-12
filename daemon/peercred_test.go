@@ -105,3 +105,40 @@ func TestPeerCredOverUnixSocket(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, os.Getuid(), uid)
 }
+
+func TestListenRefusesLiveSocket(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hvmd.sock")
+	ln, err := Listen(path)
+	require.NoError(t, err)
+	defer ln.Close()
+	_, err = Listen(path)
+	require.EqualError(t, err, "socket "+path+" is in use by another daemon")
+	// The first listener still owns the socket and accepts connections.
+	accepted := make(chan error, 1)
+	go func() {
+		c, err := ln.Accept()
+		if err == nil {
+			c.Close()
+		}
+		accepted <- err
+	}()
+	c, err := net.Dial("unix", path)
+	require.NoError(t, err)
+	c.Close()
+	require.NoError(t, <-accepted)
+}
+
+func TestListenReplacesStaleSocket(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hvmd.sock")
+	old, err := net.Listen("unix", path)
+	require.NoError(t, err)
+	old.(*net.UnixListener).SetUnlinkOnClose(false)
+	require.NoError(t, old.Close()) // leaves a socket nobody listens on
+	require.FileExists(t, path)
+	ln, err := Listen(path)
+	require.NoError(t, err)
+	defer ln.Close()
+	c, err := net.Dial("unix", path)
+	require.NoError(t, err)
+	c.Close()
+}

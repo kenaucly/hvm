@@ -3,21 +3,38 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
 
+// liveSocketProbe bounds Listen's check for a daemon already serving the socket.
+const liveSocketProbe = 500 * time.Millisecond
+
 // Listen listens on the Unix socket socketPath for hvmd's API. It creates the
 // socket's directory (mode 0755) if needed, removes a stale socket left by an
 // earlier daemon, and makes the socket accessible to every user (mode 0666):
-// requests are authorised per caller from the socket's peer credentials.
+// requests are authorised per caller from the socket's peer credentials. It
+// fails, leaving the socket alone, when another daemon still accepts
+// connections on it or when whether one does cannot be told.
 func Listen(socketPath string) (net.Listener, error) {
 	if err := os.MkdirAll(filepath.Dir(socketPath), 0o755); err != nil {
 		return nil, err
+	}
+	conn, err := net.DialTimeout("unix", socketPath, liveSocketProbe)
+	switch {
+	case err == nil:
+		conn.Close()
+		return nil, fmt.Errorf("socket %s is in use by another daemon", socketPath)
+	case errors.Is(err, unix.ECONNREFUSED) || errors.Is(err, unix.ENOENT):
+		// Stale, or not there: nobody is listening.
+	default:
+		return nil, fmt.Errorf("probe socket %s: %w", socketPath, err)
 	}
 	if err := os.Remove(socketPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
