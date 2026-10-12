@@ -10,8 +10,9 @@ import (
 
 // Remove deletes ownerUID's stopped workspace called name: its directory,
 // its user image and its record. A workspace in any other state fails with
-// ErrState; force is reserved for stopping it first. Failing to remove the
-// image is logged and otherwise ignored.
+// ErrState unless force is set, in which case it is stopped first, as by Stop
+// with the default grace period. Failing to remove the image is logged and
+// otherwise ignored.
 func (m *Manager) Remove(ctx context.Context, ownerUID int, name string, force bool) error {
 	unlock, err := m.lock(ownerUID, name)
 	if err != nil {
@@ -23,7 +24,12 @@ func (m *Manager) Remove(ctx context.Context, ownerUID int, name string, force b
 		return err
 	}
 	if w.State != store.StateStopped {
-		return stateError(w.State)
+		if !force {
+			return stateError(w.State)
+		}
+		if _, err := m.stop(ctx, w, 0); err != nil {
+			return err
+		}
 	}
 	// Directory first: a crash in between leaves a record pointing at
 	// nothing rather than a directory no record accounts for.

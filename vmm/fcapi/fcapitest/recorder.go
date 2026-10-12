@@ -1,6 +1,6 @@
 // Package fcapitest provides a fake Firecracker API server for tests. It
-// listens on a Unix socket, answers every request with a fixed status and
-// body, and records each request it receives.
+// listens on a Unix socket, records each request it receives, and answers
+// with a fixed status and body or through a handler of the test's own.
 package fcapitest
 
 import (
@@ -44,6 +44,18 @@ func NewRecorder(t testing.TB, status int) *Server {
 // body. The server is closed when the test ends.
 func NewRecorderBody(t testing.TB, status int, body string) *Server {
 	t.Helper()
+	return NewRecorderFunc(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, body)
+	})
+}
+
+// NewRecorderFunc starts a Server that records each request, then lets h
+// answer it; a handler that writes nothing answers 200 with an empty body.
+// The request body h sees has already been read. The server is closed when
+// the test ends.
+func NewRecorderFunc(t testing.TB, h http.HandlerFunc) *Server {
+	t.Helper()
 	s := &Server{Socket: filepath.Join(t.TempDir(), "fc.sock"), t: t}
 	ln, err := net.Listen("unix", s.Socket)
 	if err != nil {
@@ -54,8 +66,7 @@ func NewRecorderBody(t testing.TB, status int, body string) *Server {
 		s.mu.Lock()
 		s.reqs = append(s.reqs, Request{Method: r.Method, Path: r.URL.Path, Body: string(b)})
 		s.mu.Unlock()
-		w.WriteHeader(status)
-		_, _ = io.WriteString(w, body)
+		h(w, r)
 	}))
 	srv.Listener = ln
 	srv.Start()

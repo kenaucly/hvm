@@ -1,0 +1,131 @@
+package manager_test
+
+import (
+	"errors"
+	"io"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	. "github.com/kenaucly/hvm/manager"
+	"github.com/kenaucly/hvm/store"
+	"github.com/kenaucly/hvm/vmm"
+	"github.com/kenaucly/hvm/vmm/fcapi/fcapitest"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestStartHappyPath(t *testing.T) {
+	f := newFixture(t)
+	w := f.create(t, 1000, "demo")
+	f.r.show = []string{showActive}
+	got, err := f.m.Start(ctx, 1000, "demo")
+	require.NoError(t, err)
+	assert.Equal(t, "running", got.State)
+	assert.Empty(t, got.LastError)
+	dir := filepath.Join(f.data, "vms", w.ID)
+	jail := filepath.Join(f.chroot, "firecracker", w.ID, "root")
+	assert.FileExists(t, filepath.Join(jail, "rootfs.ext4"))
+	assert.FileExists(t, filepath.Join(jail, "firecracker.log"))
+	calls := f.r.calls()
+	i := len(calls) - 1
+	for ; i >= 0 && !strings.HasPrefix(calls[i], "systemd-run"); i-- {
+	}
+	require.GreaterOrEqual(t, i, 0, "systemd-run was called")
+	assert.Equal(t, "systemd-run --unit=hvm-vm-"+w.ID+" --quiet --property=StandardInput=null --property=StandardOutput=append:"+filepath.Join(dir, "console.log")+
+		" --property=StandardError=inherit --property=UMask=0077 --property=Description=HVM workspace demo ("+w.ID+") "+
+		"/opt/hvm/bin/jailer --id "+w.ID+" --exec-file /opt/hvm/bin/firecracker --uid 10000 --gid 10000 --chroot-base-dir "+f.chroot+
+		" --cgroup-version 2 -- --api-sock /run/firecracker.socket --log-path /firecracker.log --level Warning", calls[i])
+	assert.Contains(t, calls[:i], "ip tuntap add dev hvm0 mode tap user 10000")
+	assert.Contains(t, calls[:i], "nft list table ip hvm")
+	assert.Contains(t, calls[:i], "iptables -n -L DOCKER-USER")
+	lines := f.rec.Lines()
+	assert.Equal(t, []string{"PUT /machine-config", "PUT /boot-source", "PUT /drives/rootfs", "PUT /network-interfaces/eth0", "PUT /actions"}, lines[len(lines)-5:])
+	assert.Contains(t, f.rec.At(len(lines)-1).Body, "InstanceStart")
+	assert.Contains(t, f.rec.At(len(lines)-2).Body, `"guest_mac":"06:00:AC:10:00:02"`)
+	assert.Contains(t, f.rec.At(len(lines)-2).Body, `"host_dev_name":"hvm0"`)
+}
+
+func TestStartRefusesNonStopped(t *testing.T) {
+	f := newFixture(t)
+	w := f.create(t, 1000, "demo")
+	require.NoError(t, f.st.SetState(ctx, w.ID, store.StateRunning, ""))
+	_, err := f.m.Start(ctx, 1000, "demo")
+	assert.ErrorIs(t, err, ErrState)
+	assert.ErrorContains(t, err, "running")
+}
+
+func TestStartFailsAtNetwork(t *testing.T) {
+	f := newFixture(t)
+	w := f.create(t, 1000, "demo")
+	f.r.fail("ip tuntap add", errors.New("RTNETLINK answers: Operation not permitted"))
+	_, err := f.m.Start(ctx, 1000, "demo")
+	require.ErrorContains(t, err, "network: ")
+	row, _ := f.st.GetByID(ctx, w.ID)
+	assert.Equal(t, "stopped", row.State)
+	assert.Contains(t, row.LastError, "Operation not permitted")
+	assert.NoDirExists(t, filepath.Join(f.chroot, "firecracker", w.ID))
+	calls := f.r.calls()
+	assert.NotContains(t, strings.Join(calls, "\n"), "systemd-run")
+	assert.Contains(t, calls, "ip link del hvm0")
+}
+
+func TestStartFailsWhenUnitDiesBeforeReady(t *testing.T) {
+	f := newFixture(t)
+	f.m = New(f.cfgWith(func(c *Config) {
+		c.APISocket = func(*vmm.Jail) string { return filepath.Join(t.TempDir(), "none.sock") }
+	}), f.st)
+	w := f.create(t, 1000, "demo")
+	f.r.show = []string{showFailed1}
+	start := time.Now()
+	_, err := f.m.Start(ctx, 1000, "demo")
+	require.ErrorContains(t, err, "wait for api: unit exited: exit-code, exit status 1")
+	assert.Less(t, time.Since(start), 3*time.Second, "fails fast, not at the 5 s timeout")
+	row, _ := f.st.GetByID(ctx, w.ID)
+	assert.Equal(t, "stopped", row.State)
+	assert.Equal(t, err.Error(), row.LastError)
+	assert.Contains(t, f.r.calls(), "systemctl reset-failed hvm-vm-"+w.ID+".service")
+	assert.NoDirExists(t, filepath.Join(f.chroot, "firecracker", w.ID))
+}
+
+func TestStartFailsWhenConfigureRejected(t *testing.T) {
+	rec := fcapitest.NewRecorderFunc(t, func(w http.ResponseWriter, r *http.Request) { // GET /version must answer 200 for WaitReady
+		if r.Method == http.MethodPut {
+			w.WriteHeader(400)
+			io.WriteString(w, `{"fault_message":"bad vcpu"}`)
+		}
+	})
+	f := newFixtureWithRecorder(t, rec)
+	w := f.create(t, 1000, "demo")
+	f.r.show = []string{showActive}
+	_, err := f.m.Start(ctx, 1000, "demo")
+	require.ErrorContains(t, err, "configure: ")
+	require.ErrorContains(t, err, "bad vcpu")
+	row, _ := f.st.GetByID(ctx, w.ID)
+	assert.Equal(t, "stopped", row.State)
+	assert.Contains(t, f.r.calls(), "systemctl kill --signal=KILL hvm-vm-"+w.ID+".service")
+	assert.Contains(t, f.r.calls(), "ip link del hvm0")
+}
+
+func TestStartWhileStartingIsBusy(t *testing.T) {
+	f := newFixture(t)
+	f.create(t, 1000, "demo")
+	f.r.show = []string{showActive}
+	f.rec = fcapitest.NewRecorderFunc(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut && r.URL.Path == "/actions" {
+			time.Sleep(300 * time.Millisecond)
+		}
+	})
+	f.m = New(f.cfgWith(func(c *Config) { c.APISocket = func(*vmm.Jail) string { return f.rec.Socket } }), f.st)
+	done := make(chan error, 1)
+	go func() { _, err := f.m.Start(ctx, 1000, "demo"); done <- err }()
+	time.Sleep(100 * time.Millisecond)
+	_, err := f.m.Start(ctx, 1000, "demo")
+	assert.ErrorIs(t, err, ErrBusy)
+	_, err = f.m.Stop(ctx, 1000, "demo", time.Second)
+	assert.ErrorIs(t, err, ErrBusy)
+	require.NoError(t, <-done)
+	assert.Equal(t, 1, strings.Count(strings.Join(f.r.calls(), "\n"), "systemd-run"))
+}

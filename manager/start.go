@@ -1,0 +1,173 @@
+package manager
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"runtime"
+	"time"
+
+	"github.com/kenaucly/hvm/api"
+	"github.com/kenaucly/hvm/internal/run"
+	"github.com/kenaucly/hvm/network"
+	"github.com/kenaucly/hvm/store"
+	"github.com/kenaucly/hvm/vmm"
+	"github.com/kenaucly/hvm/vmm/fcapi"
+	"github.com/kenaucly/hvm/vmunit"
+)
+
+const (
+	// apiReadyTimeout bounds the wait for a launched Firecracker's API.
+	apiReadyTimeout = 5 * time.Second
+	// statusPoll is how often a VM's unit is polled while starting or stopping.
+	statusPoll = 200 * time.Millisecond
+)
+
+// Start boots ownerUID's stopped workspace called name as the transient unit
+// hvm-vm-<id> and returns it running. A workspace in any other state fails
+// with ErrState. A failed start is undone, the workspace is left stopped with
+// the error, prefixed by its stage, as its last error, and that error is
+// returned.
+func (m *Manager) Start(ctx context.Context, ownerUID int, name string) (api.Workspace, error) {
+	unlock, err := m.lock(ownerUID, name)
+	if err != nil {
+		return api.Workspace{}, err
+	}
+	defer unlock()
+	w, err := m.st.Get(ctx, ownerUID, name)
+	if err != nil {
+		return api.Workspace{}, err
+	}
+	if w.State != store.StateStopped {
+		return api.Workspace{}, stateError(w.State)
+	}
+	if err := m.st.SetState(ctx, w.ID, store.StateStarting, ""); err != nil {
+		return api.Workspace{}, err
+	}
+
+	r := m.cfg.NewRunner(nil)
+	launched, err := m.boot(ctx, r, w)
+	// Finish even when the request's context is what failed: the row says
+	// starting and only this call can move it on.
+	bg := context.WithoutCancel(ctx)
+	if err != nil {
+		if launched {
+			_ = vmunit.Kill(bg, r, vmunit.UnitName(w.ID))
+		}
+		m.cleanup(bg, w)
+		return api.Workspace{}, errors.Join(err, m.st.SetState(bg, w.ID, store.StateStopped, err.Error()))
+	}
+	if err := m.st.SetState(bg, w.ID, store.StateRunning, ""); err != nil {
+		return api.Workspace{}, err
+	}
+	w, err = m.st.GetByID(bg, w.ID)
+	if err != nil {
+		return api.Workspace{}, err
+	}
+	return toAPI(w), nil
+}
+
+// boot runs w's start stages in order, returning the first error prefixed
+// with its stage, and whether the unit was launched by then.
+func (m *Manager) boot(ctx context.Context, r run.Runner, w store.Workspace) (launched bool, err error) {
+	jc := m.jailConfig(w)
+	jail, err := vmm.PrepareJail(jc)
+	if err != nil {
+		return false, fmt.Errorf("prepare jail: %w", err)
+	}
+	plan, err := network.PlanFor(w.Idx)
+	if err == nil {
+		err = network.Setup(ctx, r, plan, jc.UID)
+	}
+	if err == nil {
+		err = network.EnsureNAT(ctx, r)
+	}
+	if err == nil {
+		err = network.AllowForwardThroughDocker(ctx, r)
+	}
+	if err != nil {
+		return false, fmt.Errorf("network: %w", err)
+	}
+
+	// From the launch stage on, the unit may exist even if a stage fails.
+	argv, err := vmm.JailerArgs(jc)
+	if err != nil {
+		return true, fmt.Errorf("launch: %w", err)
+	}
+	unit := vmunit.UnitName(w.ID)
+	if err := vmunit.Launch(ctx, r, vmunit.Spec{
+		Unit:        unit,
+		Description: fmt.Sprintf("HVM workspace %s (%s)", w.Name, w.ID),
+		ConsoleLog:  filepath.Join(m.dir(w.ID), "console.log"),
+		Argv:        append(argv, "--log-path", vmm.LogInJail, "--level", "Warning"),
+	}); err != nil {
+		return true, fmt.Errorf("launch: %w", err)
+	}
+
+	client := fcapi.New(m.cfg.APISocket(jail))
+	if err := waitForAPI(ctx, r, unit, client); err != nil {
+		return true, fmt.Errorf("wait for api: %w", err)
+	}
+	if err := vmm.Configure(ctx, client, vmm.MachineConfig{
+		VCPUs:     w.VCPUs,
+		MemoryMiB: w.MemoryMiB,
+		BootArgs:  vmm.DefaultBootArgs(runtime.GOARCH),
+		Tap:       plan.Tap,
+		MAC:       plan.MAC,
+	}); err != nil {
+		return true, fmt.Errorf("configure: %w", err)
+	}
+	return true, nil
+}
+
+// waitForAPI waits up to apiReadyTimeout for client's API to answer. Meanwhile
+// it polls unit every statusPoll and gives up as soon as the unit is no
+// longer active, reporting how it exited, or its status cannot be read.
+func waitForAPI(ctx context.Context, r run.Runner, unit string, client *fcapi.Client) error {
+	readyCtx, cancel := context.WithTimeout(ctx, apiReadyTimeout)
+	defer cancel()
+	var (
+		exited    *vmunit.Status // set by the poller before it cancels readyCtx
+		statusErr error
+	)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		tick := time.NewTicker(statusPoll)
+		defer tick.Stop()
+		for {
+			select {
+			case <-readyCtx.Done():
+				return
+			case <-tick.C:
+			}
+			st, err := vmunit.GetStatus(readyCtx, r, unit)
+			if readyCtx.Err() != nil {
+				return
+			}
+			if err != nil {
+				statusErr = err
+				cancel()
+				return
+			}
+			if !st.Active {
+				exited = &st
+				cancel()
+				return
+			}
+		}
+	}()
+	err := client.WaitReady(readyCtx)
+	cancel()
+	<-done // the poller has returned; exited and statusErr are safe to read
+	switch {
+	case err == nil:
+		return nil
+	case exited != nil:
+		return fmt.Errorf("unit exited: %s", exitString(*exited))
+	case statusErr != nil:
+		return fmt.Errorf("unit status: %w", statusErr)
+	}
+	return err
+}
