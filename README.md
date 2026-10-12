@@ -1,16 +1,18 @@
 # HVM
 
-HVM boots a Dockerfile as a Firecracker microVM workspace. Phase 1 is a spike,
-`hvm-spike up`, that builds the Dockerfile, turns it into an ext4 root disk and
-boots it under the Firecracker jailer with the VM's serial console on your
-terminal.
+HVM boots Dockerfiles as jailed Firecracker microVM workspaces on a shared
+multi-user Linux host. `hvmd`, a root daemon under systemd, builds each
+workspace's Dockerfile into an ext4 root disk and runs its Firecracker, under
+the jailer with a uid of its own, as a transient systemd unit. Users drive it
+with the `hvm` CLI over a Unix socket; each user sees only their own
+workspaces.
 
 ## Requirements
 
-A Linux x86_64 host with `/dev/kvm`, cgroup v2, root access, Docker with
-buildx, nftables, iproute2, GNU `tar`, `mke2fs` and Go 1.24, plus `iptables`
-where Docker is installed (guest traffic is let through its DOCKER-USER
-chain). Phase 1 boots Debian and Ubuntu images only.
+A Linux x86_64 host with `/dev/kvm`, systemd, cgroup v2, root access, Docker
+with buildx, nftables, iproute2, GNU `tar`, `mke2fs` and Go 1.24, plus
+`iptables` where Docker is installed (guest traffic is let through its
+DOCKER-USER chain). Workspaces boot Debian and Ubuntu images only.
 
 ## Install Firecracker and the guest kernel
 
@@ -21,52 +23,81 @@ sudo scripts/fetch-kernel.sh        # newest Firecracker CI kernel (>= 6.18) -> 
 
 Both scripts are safe to re-run.
 
-## Build and run
+## Install hvmd
 
 ```sh
-go build -o hvm-spike ./cmd/hvm-spike
-sudo ./hvm-spike up -f examples/ubuntu/hvm.yaml \
-  --kernel /opt/hvm/vmlinux \
-  --firecracker /opt/hvm/bin/firecracker \
-  --jailer /opt/hvm/bin/jailer
+sudo scripts/install.sh
 ```
 
-Optional flags: `--workdir` (default `/var/lib/hvm-spike`) holds the build and
-the root disk; `--index` (default 0) selects the tap device `hvm<index>`, the
-`index`-th /30 of `172.16.0.0/16` and the VM's uid and gid `10000+index`.
+Run it from the repository root. It builds `hvmd` and `hvm` into
+`/opt/hvm/bin` (stamped with `git describe`), links `/usr/local/bin/hvm`,
+installs `contrib/hvmd.service` as `/etc/systemd/system/hvmd.service`, then
+enables and restarts the unit. Re-run it to upgrade. `hvmd`'s log is in the
+journal: `journalctl -u hvmd`.
 
-You land in a root shell on the guest's serial console. At index 0 the guest
-is `172.16.0.2/30` with the host at `172.16.0.1`; it reaches the internet
-through NAT.
+`hvmd` flags, all optional: `--socket` (`/run/hvm/hvmd.sock`), `--data-dir`
+(`/var/lib/hvm`), `--kernel` (`/opt/hvm/vmlinux`), `--firecracker` and
+`--jailer` (under `/opt/hvm/bin`), `--poll-interval` (`2s`, how often running
+VMs are checked) and `--max-context` (1 GiB, the build context limit).
 
-**Ctrl-] stops the VM.** Every other key, Ctrl-C included, goes to the guest.
-`reboot` inside the guest, SIGINT, SIGTERM or SIGHUP (closing the terminal) to
-`hvm-spike` also stop it. On exit the spike removes the tap device and the
-jail, restores the terminal and prints the build, disk and boot-to-exit times
-to stderr.
+## Use the CLI
 
-## What `up` leaves on the host
+```sh
+hvm create -f examples/ubuntu/hvm.yaml   # build; output streams as it runs
+hvm ls                                   # NAME STATE ADDRESS VCPUS MEMORY DISK
+hvm start demo
+hvm logs -f demo                         # the serial console; Ctrl-C to leave
+curl http://172.16.0.2:8080/             # the example's hello.service
+hvm stop demo                            # --grace 10s before it is killed
+hvm rm demo                              # --force stops it first
+hvm inspect demo                         # one workspace as JSON
+hvm version                              # hvm, hvmd, firecracker, kernel
+```
 
-The tap device and the jail go when the spike exits; these stay, and the next
-`up` reuses or replaces them:
+`hvm.yaml` names the workspace and may set `build.context`,
+`build.dockerfile` (default `Dockerfile.hvm`), `resources` (2 vCPUs, 2048 MiB,
+10 GiB disk by default) and `network.dns`. The first workspace gets
+`172.16.0.2/30` with the host at `172.16.0.1`, the next `172.16.0.6/30`, and
+so on; guests reach the internet through NAT. `--socket` or `$HVM_SOCKET`
+picks another daemon. Root may pass `--owner UID` to act on another user's
+workspaces; `hvm ls` as root lists everyone's, with an OWNER column.
 
-- `net.ipv4.ip_forward=1`.
-- The nftables table `ip hvm`, which masquerades `172.16.0.0/16`.
+## What lives on the host
+
+- `/var/lib/hvm/hvm.db`: the SQLite workspace store.
+- `/var/lib/hvm/vms/<id>/` (0700): `rootfs.ext4` and `console.log` (both 0600),
+  `firecracker.log` (copied out of the jail when the VM stops) and `build/`
+  while a create runs.
+- `/run/hvm/hvmd.sock` (0666; every request is authorised by the caller's uid).
+- One transient unit per running VM, `hvm-vm-<id>.service`, outside hvmd's
+  cgroup, with its jail under `/srv/jailer/firecracker/<id>/` and a tap device
+  `hvm<index>`.
+- `net.ipv4.ip_forward=1` and the nftables table `ip hvm`, which masquerades
+  `172.16.0.0/16`.
 - With Docker present, two rules at the top of `DOCKER-USER`:
   `-i hvm+ -j ACCEPT` and
   `-o hvm+ -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT`.
-- The Docker image `hvm-build/<name>:user`.
-- `/var/lib/hvm-spike/<name>/rootfs.ext4` and `/var/lib/hvm-spike/<name>/provision/`
-  (under `--workdir` when given).
+- One Docker image per workspace, `hvm/<uid>/<name>:user`, removed with it.
 
-File capabilities survive the trip into the guest: `security.capability` on
-`/usr/bin/ping` was checked with `debugfs` to survive BuildKit's tar export,
-`tar -x` and `mkfs.ext4 -d`.
+Phase 1 left `/var/lib/hvm-spike` and `hvm-build/*` images behind; nothing
+uses them any more and they can be deleted by hand.
+
+## Restarts and reboots
+
+Stopping or restarting `hvmd` leaves running VMs alone: they are separate
+units. At startup hvmd reconciles every workspace that is not stopped: a VM
+whose unit is active and whose Firecracker reports `Running` is adopted as
+running; anything else is killed if needed, cleaned up and recorded
+`stopped` with the reason in `last_error`. After a host reboot every
+workspace comes back `stopped`; start them again with `hvm start`. While hvmd
+runs, a VM that exits on its own (a guest `reboot` or power-off, a crash) is
+noticed within one poll interval and recorded `stopped`, with the unit's exit
+as `last_error` when it was not clean.
 
 ## Measured boot time
 
-On the development KVM host (Firecracker v1.17.0, kernel 6.18.51, 2 vCPUs,
-2 GiB, `FROM ubuntu:24.04`):
+Measured in phase 1 on the development KVM host (Firecracker v1.17.0, kernel
+6.18.51, 2 vCPUs, 2 GiB, `FROM ubuntu:24.04`):
 
 | Phase | Time |
 | --- | --- |
@@ -78,17 +109,13 @@ On the development KVM host (Firecracker v1.17.0, kernel 6.18.51, 2 vCPUs,
 
 ## Known limitations
 
-- One VM per index, run as root, in the foreground; nothing supervises it. If
-  `hvm-spike` is killed with SIGKILL, its Firecracker keeps running (the
-  jailer execs into Firecracker as the spike's child). The next `up` with the
-  same name and index still boots without manual cleanup, but the old VM
-  lingers until `sudo pkill -x firecracker`. Phase 2's hvmd will own VM
-  processes as systemd units.
-- Firecracker runs in the cgroup of the shell that started the spike; the
-  jailer creates no cgroup of its own and sets no resource limits.
-- After a VM exits on its own (`reboot` in the guest), the console reader
-  stays blocked in its read and would swallow one keystroke; the spike exits
-  right away, so this only matters to callers of the `vmm` package.
-- Every `up` rebuilds the image and the disk; nothing is kept between runs.
+- No shell or exec into a workspace until phase 2b; the console is read-only
+  through `hvm logs`.
+- No port forwarding: guests are reachable from the host at their address
+  only.
+- Every local user may create workspaces; there are no quotas.
+- uids and gids 10000–26383 are reserved for VMs (10000 + network index);
+  do not give them to users.
+- A guest `reboot` stops the workspace; it is not booted again.
 - Debian and Ubuntu images only: other distributions fail the build with
   `hvm: phase 1 supports Debian/Ubuntu images only (found <id>)`.
