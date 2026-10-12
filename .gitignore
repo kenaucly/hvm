@@ -1,0 +1,4 @@
+/hvm-spike
+/bin/
+*.ext4
+*.tar
