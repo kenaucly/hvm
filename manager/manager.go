@@ -1,0 +1,158 @@
+// Package manager is hvmd's orchestration core: it creates, inspects and
+// removes workspaces, keeping the store, the per-workspace directories and
+// the host in step, and serialises actions on each workspace.
+package manager
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"path/filepath"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/kenaucly/hvm/api"
+	"github.com/kenaucly/hvm/internal/run"
+	"github.com/kenaucly/hvm/network"
+	"github.com/kenaucly/hvm/store"
+	"github.com/kenaucly/hvm/vmm"
+	"github.com/kenaucly/hvm/vmunit"
+)
+
+var (
+	// ErrBusy reports that another action on the workspace is in progress.
+	ErrBusy = errors.New("workspace busy")
+	// ErrState reports that the workspace is in the wrong state for the
+	// action; it is wrapped as "wrong workspace state: workspace is <state>".
+	ErrState = errors.New("wrong workspace state")
+	// ErrInvalid wraps spec validation and build context errors: the request
+	// itself is at fault.
+	ErrInvalid = errors.New("invalid request")
+)
+
+// uidBase is added to a workspace's network index to give its jailed
+// Firecracker a uid and gid of its own.
+const uidBase = 10000
+
+// Config is the Manager's host configuration.
+type Config struct {
+	DataDir            string        // holds vms/<id> for each workspace
+	Kernel             string        // guest kernel recorded for new workspaces
+	Firecracker        string        // Firecracker binary
+	Jailer             string        // jailer binary
+	FirecrackerVersion string        // recorded for new workspaces
+	ChrootBase         string        // default vmm.DefaultChrootBase; tests point it at a temp dir
+	MaxContext         int64         // byte limit on an uploaded build context's files
+	PollInterval       time.Duration // how often a VM's unit is polled
+	// NewRunner returns the runner for host commands, sending their output
+	// to stdout. Production uses run.Exec{Stdout: w, Stderr: w}. It is called
+	// with nil for commands whose output nobody reads.
+	NewRunner func(stdout io.Writer) run.Runner
+	// APISocket returns the Firecracker API socket of a jail; production uses
+	// j.SocketPath.
+	APISocket func(j *vmm.Jail) string
+}
+
+// Manager runs workspace actions for hvmd.
+type Manager struct {
+	cfg Config
+	st  *store.Store
+
+	mu   sync.Mutex
+	busy map[string]bool // "<uid>/<name>" of each workspace an action holds
+}
+
+// New returns a Manager over st, defaulting cfg.ChrootBase to
+// vmm.DefaultChrootBase.
+func New(cfg Config, st *store.Store) *Manager {
+	if cfg.ChrootBase == "" {
+		cfg.ChrootBase = vmm.DefaultChrootBase
+	}
+	return &Manager{cfg: cfg, st: st, busy: map[string]bool{}}
+}
+
+// lock claims ownerUID's workspace name for one action, returning ErrBusy at
+// once if another action holds it. The workspace need not exist.
+func (m *Manager) lock(ownerUID int, name string) (unlock func(), err error) {
+	key := strconv.Itoa(ownerUID) + "/" + name
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.busy[key] {
+		return nil, fmt.Errorf("%w: %s", ErrBusy, name)
+	}
+	m.busy[key] = true
+	return func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		delete(m.busy, key)
+	}, nil
+}
+
+// Get returns ownerUID's workspace called name, or store.ErrNotFound.
+func (m *Manager) Get(ctx context.Context, ownerUID int, name string) (api.Workspace, error) {
+	w, err := m.st.Get(ctx, ownerUID, name)
+	if err != nil {
+		return api.Workspace{}, err
+	}
+	return toAPI(w), nil
+}
+
+// List returns ownerUID's workspaces, or every workspace when all is set,
+// ordered by owner and name.
+func (m *Manager) List(ctx context.Context, ownerUID int, all bool) ([]api.Workspace, error) {
+	rows, err := m.st.List(ctx, ownerUID, all)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]api.Workspace, len(rows))
+	for i, w := range rows {
+		out[i] = toAPI(w)
+	}
+	return out, nil
+}
+
+// stateError reports that the workspace is in state.
+func stateError(state string) error {
+	return fmt.Errorf("%w: workspace is %s", ErrState, state)
+}
+
+// toAPI converts a store record to its API form, adding its network
+// addresses and unit name.
+func toAPI(w store.Workspace) api.Workspace {
+	out := api.Workspace{
+		ID: w.ID, Name: w.Name, OwnerUID: w.OwnerUID, Index: w.Idx,
+		State: w.State, LastError: w.LastError,
+		VCPUs: w.VCPUs, MemoryMiB: w.MemoryMiB, DiskGiB: w.DiskGiB, DNS: w.DNS,
+		ImageTag: w.ImageTag, FirecrackerVersion: w.FirecrackerVersion, KernelPath: w.KernelPath,
+		CreatedAt: w.CreatedAt, UpdatedAt: w.UpdatedAt,
+		Unit: vmunit.UnitName(w.ID) + ".service",
+	}
+	// The store only hands out indexes PlanFor accepts.
+	if plan, err := network.PlanFor(w.Idx); err == nil {
+		out.Address = plan.GuestAddr.String()
+		out.Gateway = plan.Gateway.String()
+	}
+	return out
+}
+
+// dir returns the directory holding workspace id's files.
+func (m *Manager) dir(id string) string {
+	return filepath.Join(m.cfg.DataDir, "vms", id)
+}
+
+// jailConfig returns the jail that runs w's Firecracker, as uid and gid
+// 10000+index.
+func (m *Manager) jailConfig(w store.Workspace) vmm.JailConfig {
+	return vmm.JailConfig{
+		ID:             w.ID,
+		JailerBin:      m.cfg.Jailer,
+		FirecrackerBin: m.cfg.Firecracker,
+		ChrootBase:     m.cfg.ChrootBase,
+		UID:            uidBase + w.Idx,
+		GID:            uidBase + w.Idx,
+		KernelPath:     w.KernelPath,
+		RootfsPath:     filepath.Join(m.dir(w.ID), "rootfs.ext4"),
+	}
+}

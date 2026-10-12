@@ -49,3 +49,11 @@ func TestValidateNamesField(t *testing.T) {
 	w.Resources.VCPUs = 33
 	assert.EqualError(t, w.Validate(), "resources.vcpus: must be 1-32, got 33")
 }
+
+func TestApplyDefaults(t *testing.T) {
+	w := Workspace{Name: "demo"}
+	w.ApplyDefaults()
+	assert.Equal(t, Resources{VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10}, w.Resources)
+	assert.Equal(t, []string{"1.1.1.1"}, w.Network.DNS)
+	assert.Equal(t, "Dockerfile.hvm", w.Build.Dockerfile)
+}

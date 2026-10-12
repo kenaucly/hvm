@@ -74,7 +74,7 @@ func Load(path string) (*Workspace, error) {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 
-	w.applyDefaults()
+	w.ApplyDefaults()
 	w.resolvePaths(filepath.Dir(abs))
 
 	if err := w.Validate(); err != nil {
@@ -83,7 +83,10 @@ func Load(path string) (*Workspace, error) {
 	return &w, nil
 }
 
-func (w *Workspace) applyDefaults() {
+// ApplyDefaults fills every unset field with its default: build context ".",
+// Dockerfile "Dockerfile.hvm", 2 vCPUs, 2048 MiB of memory, a 10 GiB disk and
+// DNS 1.1.1.1.
+func (w *Workspace) ApplyDefaults() {
 	if w.Build.Context == "" {
 		w.Build.Context = defaultContext
 	}

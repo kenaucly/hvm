@@ -1,0 +1,75 @@
+// Package api defines the JSON types and paths of hvmd's HTTP API, shared by
+// the daemon and its clients.
+package api
+
+import "time"
+
+// API paths. Per-workspace routes append "/{name}", and "/{name}/start",
+// "/{name}/stop" or "/{name}/logs" for actions, to PathWorkspaces.
+const (
+	PathVersion    = "/v1/version"
+	PathWorkspaces = "/v1/workspaces"
+)
+
+// Resources sizes a workspace microVM.
+type Resources struct {
+	VCPUs     int `json:"vcpus"`
+	MemoryMiB int `json:"memory_mib"`
+	DiskGiB   int `json:"disk_gib"`
+}
+
+// Network configures guest networking.
+type Network struct {
+	DNS []string `json:"dns"`
+}
+
+// CreateSpec is the workspace a create request asks for; zero fields take
+// the spec package's defaults.
+type CreateSpec struct {
+	Name       string    `json:"name"`
+	Dockerfile string    `json:"dockerfile"` // relative to the context; default "Dockerfile.hvm"
+	Resources  Resources `json:"resources"`
+	Network    Network   `json:"network"`
+}
+
+// Workspace is a workspace as the API reports it.
+type Workspace struct {
+	ID                 string    `json:"id"`
+	Name               string    `json:"name"`
+	OwnerUID           int       `json:"owner_uid"`
+	Index              int       `json:"index"`
+	State              string    `json:"state"`
+	LastError          string    `json:"last_error"`
+	VCPUs              int       `json:"vcpus"`
+	MemoryMiB          int       `json:"memory_mib"`
+	DiskGiB            int       `json:"disk_gib"`
+	DNS                []string  `json:"dns"`
+	ImageTag           string    `json:"image_tag"`
+	FirecrackerVersion string    `json:"firecracker_version"`
+	KernelPath         string    `json:"kernel_path"`
+	CreatedAt          time.Time `json:"created_at"`
+	UpdatedAt          time.Time `json:"updated_at"`
+	Address            string    `json:"address"` // the guest's address with prefix, e.g. "172.16.0.2/30"
+	Gateway            string    `json:"gateway"` // the host side of the guest's link, e.g. "172.16.0.1"
+	Unit               string    `json:"unit"`    // the VM's systemd unit, "hvm-vm-<id>.service"
+}
+
+// VersionInfo reports the versions of hvmd and the VM components it runs.
+type VersionInfo struct {
+	HVMD        string `json:"hvmd"`
+	Firecracker string `json:"firecracker"`
+	Kernel      string `json:"kernel"`
+}
+
+// ErrorResponse is the body of every failed request.
+type ErrorResponse struct {
+	Error string `json:"error"`
+}
+
+// CreateEvent is one line of a create response's JSON stream: build output,
+// then either the created workspace or an error.
+type CreateEvent struct {
+	Log       string     `json:"log,omitempty"`
+	Workspace *Workspace `json:"workspace,omitempty"`
+	Error     string     `json:"error,omitempty"`
+}

@@ -1,0 +1,171 @@
+package manager_test
+
+import (
+	"archive/tar"
+	"bytes"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/kenaucly/hvm/api"
+	. "github.com/kenaucly/hvm/manager"
+	"github.com/kenaucly/hvm/store"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestCreateBuildsAndRegisters(t *testing.T) {
+	f := newFixture(t)
+	var log bytes.Buffer
+	w, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo"}, contextTar(t), &log)
+	require.NoError(t, err)
+	assert.Equal(t, "demo", w.Name)
+	assert.Equal(t, 1000, w.OwnerUID)
+	assert.Equal(t, "stopped", w.State)
+	assert.Equal(t, api.Resources{VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10}, api.Resources{VCPUs: w.VCPUs, MemoryMiB: w.MemoryMiB, DiskGiB: w.DiskGiB})
+	assert.Equal(t, []string{"1.1.1.1"}, w.DNS)
+	assert.Equal(t, "hvm/1000/demo", w.ImageTag)
+	assert.Equal(t, "172.16.0.2/30", w.Address)
+	assert.Equal(t, "172.16.0.1", w.Gateway)
+	assert.Equal(t, "hvm-vm-"+w.ID+".service", w.Unit)
+	dir := filepath.Join(f.data, "vms", w.ID)
+	ctxDir := filepath.Join(dir, "build", "context")
+	calls := f.r.calls()
+	assert.Equal(t, "docker buildx build --builder default --load -t hvm/1000/demo:user -f "+filepath.Join(ctxDir, "Dockerfile.hvm")+" "+ctxDir, calls[0])
+	assert.Contains(t, calls[1], "--output type=tar,dest="+filepath.Join(dir, "build", "rootfs.tar"))
+	assert.Contains(t, calls[2], "tar --numeric-owner")
+	assert.Contains(t, calls[3], "mkfs.ext4")
+	assert.Contains(t, calls[3], filepath.Join(dir, "rootfs.ext4"))
+	assert.NoDirExists(t, filepath.Join(dir, "build"))
+	row, err := f.st.Get(ctx, 1000, "demo")
+	require.NoError(t, err)
+	assert.Equal(t, w.ID, row.ID)
+}
+
+func TestCreateCustomSpec(t *testing.T) {
+	f := newFixture(t)
+	w, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "big", Dockerfile: "docker/Dockerfile", Resources: api.Resources{VCPUs: 4, MemoryMiB: 4096, DiskGiB: 20}, Network: api.Network{DNS: []string{"9.9.9.9"}}}, contextTarWith(t, "docker/Dockerfile"), io.Discard)
+	require.NoError(t, err)
+	assert.Equal(t, 4, w.VCPUs)
+	assert.Contains(t, f.r.calls()[0], "-f "+filepath.Join(f.data, "vms", w.ID, "build", "context", "docker", "Dockerfile"))
+	info, err := os.Stat(filepath.Join(f.data, "vms", w.ID, "rootfs.ext4"))
+	require.NoError(t, err)
+	assert.Equal(t, int64(20)<<30, info.Size()) // MakeExt4 truncates the sparse disk to disk_gib
+}
+
+func TestCreateRejectsInvalidSpec(t *testing.T) {
+	f := newFixture(t)
+	for name, cs := range map[string]api.CreateSpec{
+		"bad name":       {Name: "Demo"},
+		"escaping file":  {Name: "demo", Dockerfile: "../Dockerfile"},
+		"absolute file":  {Name: "demo", Dockerfile: "/Dockerfile"},
+		"too many vcpus": {Name: "demo", Resources: api.Resources{VCPUs: 64}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := f.m.Create(ctx, 1000, cs, contextTar(t), io.Discard)
+			assert.ErrorIs(t, err, ErrInvalid)
+		})
+	}
+	assert.Empty(t, f.r.calls())
+	rows, _ := f.st.List(ctx, 0, true)
+	assert.Empty(t, rows)
+}
+
+func TestCreateDuplicateName(t *testing.T) {
+	f := newFixture(t)
+	f.create(t, 1000, "demo")
+	_, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo"}, contextTar(t), io.Discard)
+	assert.ErrorIs(t, err, store.ErrExists)
+	_, err = f.m.Create(ctx, 1001, api.CreateSpec{Name: "demo"}, contextTar(t), io.Discard)
+	assert.NoError(t, err)
+}
+
+func TestCreateFailureLeavesNothing(t *testing.T) {
+	f := newFixture(t)
+	f.r.fail("docker buildx build --builder default --output", errors.New("provisioning failed"))
+	_, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo"}, contextTar(t), io.Discard)
+	require.ErrorContains(t, err, "provisioning failed")
+	_, err = f.st.Get(ctx, 1000, "demo")
+	assert.ErrorIs(t, err, store.ErrNotFound)
+	entries, _ := os.ReadDir(filepath.Join(f.data, "vms"))
+	assert.Empty(t, entries)
+}
+
+func TestCreateBadContextIsInvalid(t *testing.T) {
+	f := newFixture(t)
+	_, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo"}, tarWithEntry(t, "../x"), io.Discard)
+	assert.ErrorIs(t, err, ErrInvalid)
+	_, err = f.st.Get(ctx, 1000, "demo")
+	assert.ErrorIs(t, err, store.ErrNotFound)
+}
+
+func TestCreateRequiresRegularDockerfile(t *testing.T) {
+	f := newFixture(t)
+	for name, entry := range map[string]*tar.Header{
+		"symlink":   {Typeflag: tar.TypeSymlink, Name: "Dockerfile.hvm", Linkname: "/etc/shadow"},
+		"directory": {Typeflag: tar.TypeDir, Name: "Dockerfile.hvm/", Mode: 0o755},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var buf bytes.Buffer
+			tw := tar.NewWriter(&buf)
+			require.NoError(t, tw.WriteHeader(entry))
+			require.NoError(t, tw.Close())
+			_, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo"}, &buf, io.Discard)
+			assert.ErrorIs(t, err, ErrInvalid)
+			assert.ErrorContains(t, err, "dockerfile Dockerfile.hvm: not a regular file in the context")
+		})
+	}
+	_, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo"}, tarWithEntry(t, "other"), io.Discard)
+	assert.ErrorIs(t, err, ErrInvalid, "a missing Dockerfile is invalid too")
+	assert.Empty(t, f.r.calls())
+	rows, _ := f.st.List(ctx, 0, true)
+	assert.Empty(t, rows)
+}
+
+func TestGetListRemove(t *testing.T) {
+	f := newFixture(t)
+	a := f.create(t, 1000, "a")
+	f.create(t, 1001, "a")
+	_, err := f.m.Get(ctx, 1001, "b")
+	assert.ErrorIs(t, err, store.ErrNotFound)
+	mine, err := f.m.List(ctx, 1000, false)
+	require.NoError(t, err)
+	assert.Len(t, mine, 1)
+	all, err := f.m.List(ctx, 0, true)
+	require.NoError(t, err)
+	assert.Len(t, all, 2)
+	require.NoError(t, f.m.Remove(ctx, 1000, "a", false))
+	assert.NoDirExists(t, filepath.Join(f.data, "vms", a.ID))
+	assert.Contains(t, f.r.calls(), "docker rmi hvm/1000/a:user")
+	_, err = f.m.Get(ctx, 1000, "a")
+	assert.ErrorIs(t, err, store.ErrNotFound)
+}
+
+func TestRemoveRefusesRunning(t *testing.T) {
+	f := newFixture(t)
+	w := f.create(t, 1000, "a")
+	require.NoError(t, f.st.SetState(ctx, w.ID, store.StateRunning, ""))
+	err := f.m.Remove(ctx, 1000, "a", false)
+	assert.ErrorIs(t, err, ErrState)
+	assert.ErrorContains(t, err, "running")
+}
+
+func TestConcurrentActionsReturnErrBusy(t *testing.T) {
+	f := newFixture(t)
+	pr, pw := io.Pipe() // Create blocks in Extract until pw is closed
+	done := make(chan error, 1)
+	go func() {
+		_, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo"}, pr, io.Discard)
+		done <- err
+	}()
+	require.Eventually(t, func() bool { _, err := f.st.Get(ctx, 1000, "demo"); return err == nil }, time.Second, 5*time.Millisecond)
+	err := f.m.Remove(ctx, 1000, "demo", false)
+	assert.ErrorIs(t, err, ErrBusy)
+	_, err = f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo"}, contextTar(t), io.Discard)
+	assert.ErrorIs(t, err, ErrBusy)
+	pw.CloseWithError(errors.New("client went away"))
+	assert.Error(t, <-done)
+}
