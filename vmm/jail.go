@@ -9,8 +9,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 )
+
+// ErrInvalidJail reports a jail ID or Firecracker binary that would put the
+// jail directory somewhere other than its own <base>/<exec>/<id>.
+var ErrInvalidJail = errors.New("invalid jail")
 
 // DefaultChrootBase is the jailer's chroot base when JailConfig.ChrootBase is empty.
 const DefaultChrootBase = "/srv/jailer"
@@ -26,13 +31,13 @@ const socketInJail = "/run/firecracker.socket"
 
 // JailConfig describes one jailed Firecracker process.
 type JailConfig struct {
-	ID             string // the workspace name, already validated by spec
+	ID             string // the workspace name; must not be empty, "." or ".." or contain "/"
 	JailerBin      string
-	FirecrackerBin string
+	FirecrackerBin string // must be non-empty; its base name is a path component of the jail
 	ChrootBase     string // default "/srv/jailer"
 	UID, GID       int
 	KernelPath     string // on the host
-	RootfsPath     string // on the host
+	RootfsPath     string // on the host; hard-linked into the jail and, as root, chowned to UID:GID
 }
 
 // Jail is the host-side layout of a jailer chroot.
@@ -40,6 +45,28 @@ type Jail struct {
 	Dir        string // <ChrootBase>/<basename(FirecrackerBin)>/<ID>, removed on cleanup
 	Root       string // Dir + "/root"
 	SocketPath string // Root + "/run/firecracker.socket"
+
+	id, execName string // the two components Dir ends with; checked by RemoveJail
+}
+
+// checkName rejects a value that would not be exactly one path component.
+func checkName(what, name string) error {
+	if name == "" || name == "." || name == ".." || strings.ContainsRune(name, os.PathSeparator) {
+		return fmt.Errorf("%w: %s %q", ErrInvalidJail, what, name)
+	}
+	return nil
+}
+
+// validate checks that cfg's jail directory is <base>/<exec>/<id> with both
+// exec and id single path components, so removing it cannot reach anything else.
+func (cfg JailConfig) validate() error {
+	if err := checkName("ID", cfg.ID); err != nil {
+		return err
+	}
+	if cfg.FirecrackerBin == "" {
+		return fmt.Errorf("%w: empty FirecrackerBin", ErrInvalidJail)
+	}
+	return checkName("FirecrackerBin base name", filepath.Base(cfg.FirecrackerBin))
 }
 
 func (cfg JailConfig) chrootBase() string {
@@ -52,7 +79,8 @@ func (cfg JailConfig) chrootBase() string {
 func (cfg JailConfig) jail() *Jail {
 	dir := filepath.Join(cfg.chrootBase(), filepath.Base(cfg.FirecrackerBin), cfg.ID)
 	root := filepath.Join(dir, "root")
-	return &Jail{Dir: dir, Root: root, SocketPath: filepath.Join(root, socketInJail)}
+	return &Jail{Dir: dir, Root: root, SocketPath: filepath.Join(root, socketInJail),
+		id: cfg.ID, execName: filepath.Base(cfg.FirecrackerBin)}
 }
 
 // PrepareJail lays out a fresh chroot for cfg, replacing any previous one, with
@@ -60,7 +88,16 @@ func (cfg JailConfig) jail() *Jail {
 // When running as root it hands the run directory and the root disk to
 // cfg.UID:cfg.GID. The kernel is never chowned or chmodded: the link shares
 // its inode with the host copy every VM uses.
+//
+// The root disk, by contrast, is hard-linked when it can be, so chowning it
+// changes the owner of the caller's cfg.RootfsPath itself. If PrepareJail fails
+// part way it leaves Dir behind; the next PrepareJail or RemoveJail for the
+// same config removes it. A cfg that fails validation returns ErrInvalidJail
+// before anything on disk is touched.
 func PrepareJail(cfg JailConfig) (*Jail, error) {
+	if err := cfg.validate(); err != nil {
+		return nil, err
+	}
 	j := cfg.jail()
 	if err := os.RemoveAll(j.Dir); err != nil {
 		return nil, fmt.Errorf("remove stale jail: %w", err)
@@ -87,7 +124,11 @@ func PrepareJail(cfg JailConfig) (*Jail, error) {
 }
 
 // JailerCommand returns the jailer invocation for cfg; the caller starts it.
-func JailerCommand(cfg JailConfig) *exec.Cmd {
+// It returns ErrInvalidJail for a cfg PrepareJail would refuse.
+func JailerCommand(cfg JailConfig) (*exec.Cmd, error) {
+	if err := cfg.validate(); err != nil {
+		return nil, err
+	}
 	return exec.Command(cfg.JailerBin,
 		"--id", cfg.ID,
 		"--exec-file", cfg.FirecrackerBin,
@@ -96,11 +137,25 @@ func JailerCommand(cfg JailConfig) *exec.Cmd {
 		"--chroot-base-dir", cfg.chrootBase(),
 		"--cgroup-version", "2",
 		"--", "--api-sock", socketInJail,
-	)
+	), nil
 }
 
 // RemoveJail deletes the jail directory. A missing directory is not an error.
+// It returns ErrInvalidJail, touching nothing, for a Jail that was not built
+// from a valid JailConfig (Dir must end in <exec>/<id>, both single components).
 func RemoveJail(j *Jail) error {
+	if j == nil {
+		return fmt.Errorf("%w: nil jail", ErrInvalidJail)
+	}
+	if err := checkName("ID", j.id); err != nil {
+		return err
+	}
+	if err := checkName("FirecrackerBin base name", j.execName); err != nil {
+		return err
+	}
+	if filepath.Base(j.Dir) != j.id || filepath.Base(filepath.Dir(j.Dir)) != j.execName {
+		return fmt.Errorf("%w: dir %q does not end in %s/%s", ErrInvalidJail, j.Dir, j.execName, j.id)
+	}
 	if err := os.RemoveAll(j.Dir); err != nil {
 		return fmt.Errorf("remove jail: %w", err)
 	}

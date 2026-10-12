@@ -11,13 +11,15 @@ import (
 )
 
 func TestJailerCommandArgs(t *testing.T) {
-	cmd := JailerCommand(JailConfig{ID: "demo", JailerBin: "/opt/hvm/jailer", FirecrackerBin: "/opt/hvm/firecracker", ChrootBase: "/srv/jailer", UID: 10000, GID: 10000})
+	cmd, err := JailerCommand(JailConfig{ID: "demo", JailerBin: "/opt/hvm/jailer", FirecrackerBin: "/opt/hvm/firecracker", ChrootBase: "/srv/jailer", UID: 10000, GID: 10000})
+	require.NoError(t, err)
 	assert.Equal(t, []string{"/opt/hvm/jailer", "--id", "demo", "--exec-file", "/opt/hvm/firecracker", "--uid", "10000", "--gid", "10000",
 		"--chroot-base-dir", "/srv/jailer", "--cgroup-version", "2", "--", "--api-sock", "/run/firecracker.socket"}, cmd.Args)
 }
 
 func TestJailerCommandDefaultsChrootBase(t *testing.T) {
-	cmd := JailerCommand(JailConfig{ID: "demo", JailerBin: "/opt/hvm/jailer", FirecrackerBin: "/opt/hvm/firecracker", UID: 10000, GID: 10000})
+	cmd, err := JailerCommand(JailConfig{ID: "demo", JailerBin: "/opt/hvm/jailer", FirecrackerBin: "/opt/hvm/firecracker", UID: 10000, GID: 10000})
+	require.NoError(t, err)
 	assert.Contains(t, cmd.Args, "/srv/jailer")
 }
 
@@ -127,4 +129,50 @@ func assertMode(t *testing.T, path string, mode os.FileMode) {
 	info, err := os.Stat(path)
 	require.NoError(t, err)
 	assert.Equal(t, mode, info.Mode().Perm(), "mode of %s", path)
+}
+
+func TestJailRejectsUnsafeNames(t *testing.T) {
+	for name, cfg := range map[string]JailConfig{
+		"empty ID":             {ID: "", FirecrackerBin: "/x/firecracker"},
+		"dot ID":               {ID: ".", FirecrackerBin: "/x/firecracker"},
+		"dotdot ID":            {ID: "..", FirecrackerBin: "/x/firecracker"},
+		"ID with separator":    {ID: "a/b", FirecrackerBin: "/x/firecracker"},
+		"ID climbing out":      {ID: "../../victim", FirecrackerBin: "/x/firecracker"},
+		"empty FirecrackerBin": {ID: "demo", FirecrackerBin: ""},
+		"FirecrackerBin is /":  {ID: "demo", FirecrackerBin: "/"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			base := t.TempDir()
+			kernel, rootfs := writeSources(t)
+			// Something every bad path above would delete: a sibling jail,
+			// the exec-name dir, and the base itself.
+			sibling := filepath.Join(base, "firecracker", "other", "root", "keep")
+			require.NoError(t, os.MkdirAll(filepath.Dir(sibling), 0o755))
+			require.NoError(t, os.WriteFile(sibling, []byte("keep"), 0o644))
+			victim := filepath.Join(base, "victim")
+			require.NoError(t, os.WriteFile(victim, []byte("keep"), 0o644))
+			cfg.ChrootBase = base
+			cfg.JailerBin = "/x/jailer"
+			cfg.KernelPath, cfg.RootfsPath = kernel, rootfs
+
+			_, err := PrepareJail(cfg)
+			assert.ErrorIs(t, err, ErrInvalidJail)
+			_, err = JailerCommand(cfg)
+			assert.ErrorIs(t, err, ErrInvalidJail)
+			assert.ErrorIs(t, RemoveJail(cfg.jail()), ErrInvalidJail)
+
+			assert.FileExists(t, sibling)
+			assert.FileExists(t, victim)
+			entries, err := os.ReadDir(base)
+			require.NoError(t, err)
+			assert.Len(t, entries, 2, "nothing created or removed under the base")
+		})
+	}
+}
+
+func TestRemoveJailRejectsHandBuiltJail(t *testing.T) {
+	base := t.TempDir()
+	assert.ErrorIs(t, RemoveJail(&Jail{Dir: base}), ErrInvalidJail)
+	assert.ErrorIs(t, RemoveJail(nil), ErrInvalidJail)
+	assert.DirExists(t, base)
 }
