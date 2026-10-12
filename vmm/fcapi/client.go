@@ -58,6 +58,13 @@ type NetworkInterface struct {
 	HostDevName string `json:"host_dev_name"`
 }
 
+// InstanceInfo is the body of GET /.
+type InstanceInfo struct {
+	ID         string `json:"id"`
+	State      string `json:"state"` // "Not started", "Running" or "Paused"
+	VMMVersion string `json:"vmm_version"`
+}
+
 // APIError is a non-2xx answer from the Firecracker API.
 type APIError struct {
 	Status       int
@@ -106,6 +113,22 @@ func (c *Client) PutDrive(ctx context.Context, d Drive) error {
 // PutNetworkInterface attaches a network interface backed by a host tap.
 func (c *Client) PutNetworkInterface(ctx context.Context, n NetworkInterface) error {
 	return c.put(ctx, "/network-interfaces/"+url.PathEscape(n.IfaceID), n)
+}
+
+// GetInstanceInfo returns the instance's ID, state and Firecracker version.
+func (c *Client) GetInstanceInfo(ctx context.Context) (InstanceInfo, error) {
+	var info InstanceInfo
+	status, resp, err := c.send(ctx, http.MethodGet, "/", nil)
+	if err != nil {
+		return info, fmt.Errorf("GET /: %w", err)
+	}
+	if status < 200 || status > 299 {
+		return info, fmt.Errorf("GET /: %w", newAPIError(status, resp))
+	}
+	if err := json.Unmarshal(resp, &info); err != nil {
+		return info, fmt.Errorf("GET /: %w", err)
+	}
+	return info, nil
 }
 
 type action struct {

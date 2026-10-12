@@ -72,3 +72,20 @@ func TestWaitReadyTimesOutWithoutSocket(t *testing.T) {
 	defer cancel()
 	require.Error(t, New(filepath.Join(t.TempDir(), "missing.sock")).WaitReady(ctx))
 }
+
+func TestGetInstanceInfo(t *testing.T) {
+	srv := fcapitest.NewRecorderBody(t, 200, `{"id":"demo","state":"Running","vmm_version":"1.17.0","app_name":"Firecracker"}`)
+	info, err := New(srv.Socket).GetInstanceInfo(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, InstanceInfo{ID: "demo", State: "Running", VMMVersion: "1.17.0"}, info)
+	assert.Equal(t, "GET /", srv.Last().Line())
+}
+
+func TestGetInstanceInfoError(t *testing.T) {
+	srv := fcapitest.NewRecorderBody(t, 500, `{"fault_message":"nope"}`)
+	_, err := New(srv.Socket).GetInstanceInfo(ctx)
+	var apiErr *APIError
+	require.ErrorAs(t, err, &apiErr)
+	assert.Equal(t, 500, apiErr.Status)
+	assert.Equal(t, "nope", apiErr.FaultMessage)
+}

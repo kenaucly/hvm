@@ -2,6 +2,7 @@
 package run
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -14,21 +15,46 @@ const stderrTailBytes = 4096
 
 // Runner executes a host command.
 type Runner interface {
+	// Run executes name with args and waits for it to finish.
 	Run(ctx context.Context, name string, args ...string) error
+	// Output executes name with args and returns its stdout.
+	Output(ctx context.Context, name string, args ...string) ([]byte, error)
 }
 
-// Exec runs commands on the host. Stdout receives the child's stdout; nil
-// discards it. A failed command's error includes the last 4 KiB of stderr.
-type Exec struct{ Stdout io.Writer }
+// Exec runs commands on the host. Run sends the child's stdout to Stdout;
+// nil discards it. Stderr, when set, receives a copy of the child's stderr.
+// A failed command's error includes the last 4 KiB of stderr.
+type Exec struct{ Stdout, Stderr io.Writer }
 
 // Run executes name with args and waits for it to finish.
 func (e Exec) Run(ctx context.Context, name string, args ...string) error {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Stdout = e.Stdout
-	stderr := &tailBuffer{max: stderrTailBytes}
-	cmd.Stderr = stderr
+	return e.wait(cmd, join(name, args))
+}
+
+// Output executes name with args and returns its stdout; Stdout is not used.
+func (e Exec) Output(ctx context.Context, name string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	err := e.wait(cmd, join(name, args))
+	return out.Bytes(), err
+}
+
+// wait runs cmd, copying its stderr to e.Stderr, and wraps a failure as
+// "<call>: <err>: <stderr tail>", leaving the tail out when it is empty.
+func (e Exec) wait(cmd *exec.Cmd, call string) error {
+	tail := &tailBuffer{max: stderrTailBytes}
+	cmd.Stderr = tail
+	if e.Stderr != nil {
+		cmd.Stderr = io.MultiWriter(e.Stderr, tail)
+	}
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("%s: %w: %s", join(name, args), err, strings.TrimSpace(string(stderr.buf)))
+		if msg := strings.TrimSpace(string(tail.buf)); msg != "" {
+			return fmt.Errorf("%s: %w: %s", call, err, msg)
+		}
+		return fmt.Errorf("%s: %w", call, err)
 	}
 	return nil
 }
@@ -49,20 +75,41 @@ func (t *tailBuffer) Write(p []byte) (int, error) {
 
 // Fake records calls instead of executing them.
 type Fake struct {
-	Calls []string         // each entry: name and args joined by single spaces
-	Fail  map[string]error // a call fails if its joined string has this key as a prefix
+	Calls   []string          // each entry: name and args joined by single spaces
+	Fail    map[string]error  // a call fails if its joined string has this key as a prefix
+	Outputs map[string]string // Output returns the value whose key prefixes the joined call
 }
 
 // Run records the call and returns the error of the first matching Fail prefix.
 func (f *Fake) Run(_ context.Context, name string, args ...string) error {
 	call := join(name, args)
 	f.Calls = append(f.Calls, call)
-	for prefix, err := range f.Fail {
+	err, _ := matchPrefix(f.Fail, call)
+	return err
+}
+
+// Output records the call and returns the error of the first matching Fail
+// prefix, else the value of the first matching Outputs prefix. No match
+// returns empty output and a nil error.
+func (f *Fake) Output(_ context.Context, name string, args ...string) ([]byte, error) {
+	call := join(name, args)
+	f.Calls = append(f.Calls, call)
+	if err, ok := matchPrefix(f.Fail, call); ok {
+		return nil, err
+	}
+	out, _ := matchPrefix(f.Outputs, call)
+	return []byte(out), nil
+}
+
+// matchPrefix returns the value of the first key in m that prefixes call.
+func matchPrefix[V any](m map[string]V, call string) (V, bool) {
+	for prefix, v := range m {
 		if strings.HasPrefix(call, prefix) {
-			return err
+			return v, true
 		}
 	}
-	return nil
+	var zero V
+	return zero, false
 }
 
 func join(name string, args []string) string {

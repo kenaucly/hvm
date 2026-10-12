@@ -42,3 +42,41 @@ func TestExecErrorIncludesStderrTail(t *testing.T) {
 	assert.Contains(t, err.Error(), "sh -c")
 	assert.Less(t, strings.Count(err.Error(), "a"), 4096+100)
 }
+
+func TestExecOutputCapturesStdout(t *testing.T) {
+	out, err := run.Exec{}.Output(ctx, "sh", "-c", "echo hi; echo noise >&2")
+	require.NoError(t, err)
+	assert.Equal(t, "hi\n", string(out))
+}
+
+func TestExecOutputErrorCarriesStderrTail(t *testing.T) {
+	_, err := run.Exec{}.Output(ctx, "sh", "-c", "echo bad >&2; exit 3")
+	require.EqualError(t, err, "sh -c echo bad >&2; exit 3: exit status 3: bad")
+}
+
+func TestExecCopiesStderr(t *testing.T) {
+	var buf bytes.Buffer
+	require.NoError(t, run.Exec{Stderr: &buf}.Run(ctx, "sh", "-c", "echo progress >&2"))
+	assert.Equal(t, "progress\n", buf.String())
+}
+
+func TestExecErrorWithoutStderrHasNoTrailingColon(t *testing.T) {
+	err := run.Exec{}.Run(ctx, "sh", "-c", "exit 2")
+	require.EqualError(t, err, "sh -c exit 2: exit status 2")
+}
+
+func TestFakeOutputs(t *testing.T) {
+	f := &run.Fake{
+		Outputs: map[string]string{"systemctl show": "ActiveState=active\n"},
+		Fail:    map[string]error{"systemctl kill": errors.New("boom")},
+	}
+	out, err := f.Output(ctx, "systemctl", "show", "-p", "ActiveState", "x.service")
+	require.NoError(t, err)
+	assert.Equal(t, "ActiveState=active\n", string(out))
+	out, err = f.Output(ctx, "nft", "list")
+	require.NoError(t, err)
+	assert.Empty(t, out)
+	_, err = f.Output(ctx, "systemctl", "kill", "x")
+	assert.EqualError(t, err, "boom")
+	assert.Equal(t, []string{"systemctl show -p ActiveState x.service", "nft list", "systemctl kill x"}, f.Calls)
+}
