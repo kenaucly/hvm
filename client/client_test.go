@@ -1,0 +1,288 @@
+package client
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/kenaucly/hvm/api"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+var ctx = context.Background()
+
+// stub starts an http.Server on a Unix socket under t.TempDir() with h and
+// returns New(socket).
+func stub(t *testing.T, h http.Handler) *Client {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "hvmd.sock")
+	ln, err := net.Listen("unix", path)
+	require.NoError(t, err)
+	srv := &http.Server{Handler: h}
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(ln) }()
+	t.Cleanup(func() {
+		assert.NoError(t, srv.Close())
+		assert.ErrorIs(t, <-done, http.ErrServerClosed)
+	})
+	return New(path)
+}
+
+func TestVersionAndOwnerQuery(t *testing.T) {
+	mux := http.NewServeMux()
+	var gotOwner string
+	var listHasOwner bool
+	mux.HandleFunc("GET /v1/version", func(w http.ResponseWriter, r *http.Request) {
+		listHasOwner = r.URL.Query().Has("owner")
+		json.NewEncoder(w).Encode(api.VersionInfo{HVMD: "dev"})
+	})
+	mux.HandleFunc("GET /v1/workspaces", func(w http.ResponseWriter, r *http.Request) {
+		gotOwner = r.URL.Query().Get("owner")
+		w.Write([]byte("[]"))
+	})
+	c := stub(t, mux)
+	v, err := c.Version(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, "dev", v.HVMD)
+	assert.False(t, listHasOwner, "no owner query without Owner")
+	c.Owner = "1000"
+	l, err := c.List(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, l)
+	assert.Equal(t, "1000", gotOwner)
+}
+
+func TestGetEscapesName(t *testing.T) {
+	mux := http.NewServeMux()
+	var gotPath string
+	mux.HandleFunc("GET /v1/workspaces/{name}", func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.EscapedPath()
+		json.NewEncoder(w).Encode(api.Workspace{Name: r.PathValue("name")})
+	})
+	w, err := stub(t, mux).Get(ctx, "a/b c")
+	require.NoError(t, err)
+	assert.Equal(t, "/v1/workspaces/a%2Fb%20c", gotPath)
+	assert.Equal(t, "a/b c", w.Name)
+}
+
+func TestErrorResponse(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/workspaces/{name}/start", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(409)
+		json.NewEncoder(w).Encode(api.ErrorResponse{Error: "wrong workspace state: workspace is running"})
+	})
+	_, err := stub(t, mux).Start(ctx, "demo")
+	var e *Error
+	require.ErrorAs(t, err, &e)
+	assert.Equal(t, 409, e.Status)
+	assert.EqualError(t, err, "wrong workspace state: workspace is running")
+}
+
+func TestErrorResponseNotJSON(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/workspaces/{name}", func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "upstream exploded", http.StatusBadGateway)
+	})
+	_, err := stub(t, mux).Get(ctx, "demo")
+	var e *Error
+	require.ErrorAs(t, err, &e)
+	assert.Equal(t, 502, e.Status)
+	assert.EqualError(t, err, "Bad Gateway")
+}
+
+func TestCreateStreams(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/workspaces", func(w http.ResponseWriter, r *http.Request) {
+		mr, err := r.MultipartReader()
+		require.NoError(t, err)
+		p, _ := mr.NextPart()
+		assert.Equal(t, "spec", p.FormName())
+		assert.Equal(t, "application/json", p.Header.Get("Content-Type"))
+		var cs api.CreateSpec
+		require.NoError(t, json.NewDecoder(p).Decode(&cs))
+		assert.Equal(t, "demo", cs.Name)
+		p, _ = mr.NextPart()
+		assert.Equal(t, "context", p.FormName())
+		assert.Equal(t, "application/x-tar", p.Header.Get("Content-Type"))
+		b, _ := io.ReadAll(p)
+		assert.Equal(t, "TAR", string(b))
+		_, err = mr.NextPart()
+		assert.ErrorIs(t, err, io.EOF)
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		io.WriteString(w, "{\"log\":\"step 1\"}\n{\"log\":\"step 2\"}\n{\"workspace\":{\"name\":\"demo\",\"id\":\"1a2b3c4d5e6f\"}}\n")
+	})
+	var log bytes.Buffer
+	w, err := stub(t, mux).Create(ctx, api.CreateSpec{Name: "demo"}, strings.NewReader("TAR"), &log)
+	require.NoError(t, err)
+	assert.Equal(t, "1a2b3c4d5e6f", w.ID)
+	assert.Equal(t, "step 1\nstep 2\n", log.String())
+}
+
+func TestCreateErrorLine(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/workspaces", func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		io.WriteString(w, "{\"log\":\"x\"}\n{\"error\":\"build user image: exit status 1\"}\n")
+	})
+	var log bytes.Buffer
+	_, err := stub(t, mux).Create(ctx, api.CreateSpec{Name: "demo"}, strings.NewReader("TAR"), &log)
+	var e *Error
+	require.ErrorAs(t, err, &e)
+	assert.Equal(t, 200, e.Status)
+	assert.EqualError(t, err, "build user image: exit status 1")
+	assert.Equal(t, "x\n", log.String())
+}
+
+func TestCreateStreamWithoutResult(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/workspaces", func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		io.WriteString(w, "{\"log\":\"x\"}\n")
+	})
+	var log bytes.Buffer
+	_, err := stub(t, mux).Create(ctx, api.CreateSpec{Name: "demo"}, strings.NewReader("TAR"), &log)
+	assert.EqualError(t, err, "create: stream ended without a result")
+	assert.Equal(t, "x\n", log.String())
+}
+
+// endless is a build context that never ends. It counts its reads.
+type endless struct{ reads atomic.Int64 }
+
+func (e *endless) Read(p []byte) (int, error) {
+	e.reads.Add(1)
+	clear(p)
+	return len(p), nil
+}
+
+func TestCreateRejectedBeforeBody(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/workspaces", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusRequestEntityTooLarge)
+		json.NewEncoder(w).Encode(api.ErrorResponse{Error: "request body too large"})
+	})
+	c := stub(t, mux)
+	buildCtx := &endless{}
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.Create(ctx, api.CreateSpec{Name: "demo"}, buildCtx, io.Discard)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		var e *Error
+		require.ErrorAs(t, err, &e)
+		assert.Equal(t, 413, e.Status)
+		assert.EqualError(t, err, "request body too large")
+		// The body writer stops reading the build context.
+		last := int64(-1)
+		assert.Eventually(t, func() bool {
+			n := buildCtx.reads.Load()
+			stopped := n == last
+			last = n
+			return stopped
+		}, 5*time.Second, 50*time.Millisecond)
+	case <-time.After(10 * time.Second):
+		t.Fatal("Create did not return after the server rejected the request")
+	}
+}
+
+func TestCreateContextReadError(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/workspaces", func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+	})
+	boom := errors.New("tar: boom")
+	_, err := stub(t, mux).Create(ctx, api.CreateSpec{Name: "demo"}, io.MultiReader(strings.NewReader("TAR"), &failReader{boom}), io.Discard)
+	assert.ErrorIs(t, err, boom)
+}
+
+type failReader struct{ err error }
+
+func (f *failReader) Read([]byte) (int, error) { return 0, f.err }
+
+func TestStopRemoveLogs(t *testing.T) {
+	mux := http.NewServeMux()
+	var gotGrace, gotForce, gotFollow string
+	var stopHasGrace bool
+	mux.HandleFunc("POST /v1/workspaces/{name}/stop", func(w http.ResponseWriter, r *http.Request) {
+		gotGrace = r.URL.Query().Get("grace")
+		stopHasGrace = r.URL.Query().Has("grace")
+		json.NewEncoder(w).Encode(api.Workspace{State: "stopped"})
+	})
+	mux.HandleFunc("DELETE /v1/workspaces/{name}", func(w http.ResponseWriter, r *http.Request) {
+		gotForce = r.URL.Query().Get("force")
+		w.WriteHeader(204)
+	})
+	mux.HandleFunc("GET /v1/workspaces/{name}/logs", func(w http.ResponseWriter, r *http.Request) {
+		gotFollow = r.URL.Query().Get("follow")
+		io.WriteString(w, "boot\n")
+	})
+	c := stub(t, mux)
+	w, err := c.Stop(ctx, "demo", 3*time.Second)
+	require.NoError(t, err)
+	assert.Equal(t, "stopped", w.State)
+	assert.Equal(t, "3s", gotGrace)
+	_, err = c.Stop(ctx, "demo", 0)
+	require.NoError(t, err)
+	assert.False(t, stopHasGrace, "no grace query for a zero grace")
+	require.NoError(t, c.Remove(ctx, "demo", true))
+	assert.Equal(t, "1", gotForce)
+	require.NoError(t, c.Remove(ctx, "demo", false))
+	assert.Equal(t, "", gotForce)
+	var buf bytes.Buffer
+	require.NoError(t, c.Logs(ctx, "demo", true, &buf))
+	assert.Equal(t, "1", gotFollow)
+	assert.Equal(t, "boot\n", buf.String())
+}
+
+func TestLogsStreams(t *testing.T) {
+	mux := http.NewServeMux()
+	release := make(chan struct{})
+	mux.HandleFunc("GET /v1/workspaces/{name}/logs", func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, "boot\n")
+		w.(http.Flusher).Flush()
+		<-release
+		io.WriteString(w, "login:\n")
+	})
+	c := stub(t, mux)
+	pr, pw := io.Pipe()
+	done := make(chan error, 1)
+	go func() { done <- c.Logs(ctx, "demo", true, pw); pw.Close() }()
+	line := make([]byte, len("boot\n"))
+	_, err := io.ReadFull(pr, line)
+	require.NoError(t, err)
+	assert.Equal(t, "boot\n", string(line), "output arrives before the response ends")
+	close(release)
+	rest, err := io.ReadAll(pr)
+	require.NoError(t, err)
+	assert.Equal(t, "login:\n", string(rest))
+	require.NoError(t, <-done)
+}
+
+func TestLogsError(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/workspaces/{name}/logs", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(404)
+		json.NewEncoder(w).Encode(api.ErrorResponse{Error: "workspace not found"})
+	})
+	var buf bytes.Buffer
+	err := stub(t, mux).Logs(ctx, "demo", false, &buf)
+	var e *Error
+	require.ErrorAs(t, err, &e)
+	assert.Equal(t, 404, e.Status)
+	assert.EqualError(t, err, "workspace not found")
+	assert.Empty(t, buf.String())
+}

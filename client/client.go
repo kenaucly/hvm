@@ -1,0 +1,273 @@
+// Package client is a Go client for hvmd's HTTP API on its Unix socket: one
+// method per route of package api.
+package client
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime/multipart"
+	"net"
+	"net/http"
+	"net/textproto"
+	"net/url"
+	"time"
+
+	"github.com/kenaucly/hvm/api"
+)
+
+// baseURL is the dummy origin of every request; the transport dials the
+// socket whatever the host.
+const baseURL = "http://hvmd"
+
+// maxEvent caps one line of a create response's event stream in bytes.
+const maxEvent = 1 << 20
+
+// maxErrorBody caps how much of an error response body is read.
+const maxErrorBody = 1 << 20
+
+// Client talks to hvmd through its API socket.
+type Client struct {
+	// Owner, when not empty, is the uid whose workspaces every request acts
+	// on, sent as ?owner=; only root may set it. Empty means the caller.
+	Owner string
+
+	http *http.Client
+}
+
+// New returns a Client for the hvmd socket at socketPath.
+func New(socketPath string) *Client {
+	return &Client{http: &http.Client{Transport: &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, "unix", socketPath)
+		},
+	}}}
+}
+
+// Error is a failure hvmd reported: a non-2xx response, or the error line
+// that ends a create stream.
+type Error struct {
+	Status  int    // the HTTP status
+	Message string // the "error" of the api.ErrorResponse, or the status text
+}
+
+// Error returns the message hvmd gave.
+func (e *Error) Error() string {
+	return e.Message
+}
+
+// Version returns the versions hvmd reports.
+func (c *Client) Version(ctx context.Context) (api.VersionInfo, error) {
+	var v api.VersionInfo
+	err := c.call(ctx, http.MethodGet, api.PathVersion, nil, &v)
+	return v, err
+}
+
+// List returns the workspaces the caller may see: its own, or Owner's, or
+// for root without Owner every owner's.
+func (c *Client) List(ctx context.Context) ([]api.Workspace, error) {
+	var ws []api.Workspace
+	err := c.call(ctx, http.MethodGet, api.PathWorkspaces, nil, &ws)
+	return ws, err
+}
+
+// Get returns the workspace name.
+func (c *Client) Get(ctx context.Context, name string) (api.Workspace, error) {
+	var w api.Workspace
+	err := c.call(ctx, http.MethodGet, workspacePath(name, ""), nil, &w)
+	return w, err
+}
+
+// Create builds the workspace cs from the build context tar stream buildCtx,
+// which it streams to hvmd as it reads it. Each line of build output is
+// written to log with a trailing newline. A build that fails after output
+// began is reported as an *Error with the response's status, 200.
+func (c *Client) Create(ctx context.Context, cs api.CreateSpec, buildCtx io.Reader, log io.Writer) (api.Workspace, error) {
+	pr, pw := io.Pipe()
+	// Closing the read side when Create returns makes a write still under
+	// way fail, so the goroutine below ends even if the request does not
+	// consume the whole body.
+	defer pr.Close()
+	mw := multipart.NewWriter(pw)
+	go func() { pw.CloseWithError(writeCreateBody(mw, cs, buildCtx)) }()
+
+	resp, err := c.do(ctx, http.MethodPost, api.PathWorkspaces, nil, pr, mw.FormDataContentType())
+	if err != nil {
+		return api.Workspace{}, err
+	}
+	defer resp.Body.Close()
+	sc := bufio.NewScanner(resp.Body)
+	sc.Buffer(make([]byte, 0, 64<<10), maxEvent)
+	for sc.Scan() {
+		var ev api.CreateEvent
+		if err := json.Unmarshal(sc.Bytes(), &ev); err != nil {
+			return api.Workspace{}, fmt.Errorf("create: decode event: %w", err)
+		}
+		switch {
+		case ev.Workspace != nil:
+			return *ev.Workspace, nil
+		case ev.Error != "":
+			return api.Workspace{}, &Error{Status: resp.StatusCode, Message: ev.Error}
+		}
+		if _, err := io.WriteString(log, ev.Log+"\n"); err != nil {
+			return api.Workspace{}, fmt.Errorf("create: write log: %w", err)
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return api.Workspace{}, fmt.Errorf("create: read stream: %w", err)
+	}
+	return api.Workspace{}, errors.New("create: stream ended without a result")
+}
+
+// writeCreateBody writes a create request body to mw: the "spec" part, cs as
+// JSON, then the "context" part, buildCtx.
+func writeCreateBody(mw *multipart.Writer, cs api.CreateSpec, buildCtx io.Reader) error {
+	p, err := mw.CreatePart(partHeader("spec", "application/json"))
+	if err != nil {
+		return err
+	}
+	if err := json.NewEncoder(p).Encode(cs); err != nil {
+		return err
+	}
+	p, err = mw.CreatePart(partHeader("context", "application/x-tar"))
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(p, buildCtx); err != nil {
+		return fmt.Errorf("build context: %w", err)
+	}
+	return mw.Close()
+}
+
+// partHeader returns the header of the form part name of type contentType.
+func partHeader(name, contentType string) textproto.MIMEHeader {
+	h := textproto.MIMEHeader{}
+	h.Set("Content-Disposition", fmt.Sprintf(`form-data; name=%q`, name))
+	h.Set("Content-Type", contentType)
+	return h
+}
+
+// Start boots the workspace name and returns it.
+func (c *Client) Start(ctx context.Context, name string) (api.Workspace, error) {
+	var w api.Workspace
+	err := c.call(ctx, http.MethodPost, workspacePath(name, "start"), nil, &w)
+	return w, err
+}
+
+// Stop shuts down the workspace name and returns it. A grace above zero is
+// how long the guest gets to power off before it is killed; zero leaves it
+// to hvmd.
+func (c *Client) Stop(ctx context.Context, name string, grace time.Duration) (api.Workspace, error) {
+	q := url.Values{}
+	if grace > 0 {
+		q.Set("grace", grace.String())
+	}
+	var w api.Workspace
+	err := c.call(ctx, http.MethodPost, workspacePath(name, "stop"), q, &w)
+	return w, err
+}
+
+// Remove deletes the workspace name; force removes it even when running.
+func (c *Client) Remove(ctx context.Context, name string, force bool) error {
+	q := url.Values{}
+	if force {
+		q.Set("force", "1")
+	}
+	return c.call(ctx, http.MethodDelete, workspacePath(name, ""), q, nil)
+}
+
+// Logs copies the console log of the workspace name to w as it arrives. With
+// follow it keeps copying new output until hvmd ends the stream or ctx is
+// done.
+func (c *Client) Logs(ctx context.Context, name string, follow bool, w io.Writer) error {
+	q := url.Values{}
+	if follow {
+		q.Set("follow", "1")
+	}
+	resp, err := c.do(ctx, http.MethodGet, workspacePath(name, "logs"), q, nil, "")
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	_, err = io.Copy(w, resp.Body)
+	return err
+}
+
+// workspacePath returns the path of the workspace name, followed by
+// "/"+action when action is not empty.
+func workspacePath(name, action string) string {
+	p := api.PathWorkspaces + "/" + url.PathEscape(name)
+	if action != "" {
+		p += "/" + action
+	}
+	return p
+}
+
+// call sends a request without a body and decodes a JSON answer into out,
+// unless out is nil.
+func (c *Client) call(ctx context.Context, method, path string, q url.Values, out any) error {
+	resp, err := c.do(ctx, method, path, q, nil, "")
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if out == nil {
+		return nil
+	}
+	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+		return fmt.Errorf("%s %s: decode response: %w", method, path, err)
+	}
+	return nil
+}
+
+// do sends a request with query q, plus ?owner= when Owner is set, and
+// returns a 2xx response for the caller to close. Any other status is
+// returned as an *Error.
+func (c *Client) do(ctx context.Context, method, path string, q url.Values, body io.Reader, contentType string) (*http.Response, error) {
+	if q == nil {
+		q = url.Values{}
+	}
+	if c.Owner != "" {
+		q.Set("owner", c.Owner)
+	}
+	u := baseURL + path
+	if len(q) > 0 {
+		u += "?" + q.Encode()
+	}
+	req, err := http.NewRequestWithContext(ctx, method, u, body)
+	if err != nil {
+		return nil, err
+	}
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		defer resp.Body.Close()
+		return nil, readError(resp)
+	}
+	return resp, nil
+}
+
+// readError returns the *Error that the non-2xx resp reports.
+func readError(resp *http.Response) *Error {
+	e := &Error{Status: resp.StatusCode}
+	var er api.ErrorResponse
+	b, err := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody))
+	if err == nil && json.Unmarshal(b, &er) == nil && er.Error != "" {
+		e.Message = er.Error
+		return e
+	}
+	e.Message = http.StatusText(resp.StatusCode)
+	if e.Message == "" {
+		e.Message = fmt.Sprintf("status %d", resp.StatusCode)
+	}
+	return e
+}
