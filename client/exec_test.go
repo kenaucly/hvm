@@ -194,7 +194,8 @@ func TestExecMalformedExitIsError(t *testing.T) {
 	})
 	_, err := c.Exec(ctx, "demo", wire.ExecRequest{Argv: []string{"true"}}, nil, io.Discard, io.Discard)
 	require.Error(t, err)
-	assert.ErrorContains(t, err, "exec: malformed exit frame")
+	assert.ErrorIs(t, err, ErrProtocol)
+	assert.ErrorContains(t, err, "exec: protocol error: malformed exit frame: ")
 	assert.NotErrorIs(t, err, ErrConnectionLost)
 }
 
@@ -204,7 +205,8 @@ func TestExecMalformedErrorFrame(t *testing.T) {
 		wire.NewEncoder(conn).Write(wire.Frame{Type: wire.TypeError, Payload: []byte("{")})
 	})
 	_, err := c.Exec(ctx, "demo", wire.ExecRequest{Argv: []string{"true"}}, nil, io.Discard, io.Discard)
-	assert.ErrorContains(t, err, "exec: malformed error frame")
+	assert.ErrorIs(t, err, ErrProtocol)
+	assert.ErrorContains(t, err, "exec: protocol error: malformed error frame: ")
 	var e *ExecError
 	assert.False(t, errors.As(err, &e))
 }
@@ -215,7 +217,8 @@ func TestExecUnexpectedFrame(t *testing.T) {
 		wire.NewEncoder(conn).WriteJSON(wire.TypeHello, wire.Hello{Protocol: 1})
 	})
 	_, err := c.Exec(ctx, "demo", wire.ExecRequest{Argv: []string{"true"}}, nil, io.Discard, io.Discard)
-	assert.EqualError(t, err, "exec: unexpected frame hello")
+	assert.ErrorIs(t, err, ErrProtocol)
+	assert.EqualError(t, err, "exec: protocol error: unexpected frame hello")
 }
 
 // failWriter fails every write.

@@ -27,11 +27,17 @@ func (e *ExecError) Error() string {
 // ErrConnectionLost reports a stream that ended with neither Exit nor Error.
 var ErrConnectionLost = errors.New("connection to guest lost")
 
+// ErrProtocol reports a stream that broke the wire protocol after the
+// upgrade: a malformed Exit or Error frame, or a frame the host never
+// receives.
+var ErrProtocol = errors.New("exec: protocol error")
+
 // Exec runs req in the workspace name, feeding stdin (nil: none) to the
 // command and its output to stdout and stderr, and returns the exit code. A
 // non-101 answer is an *Error as for every other call. An Error frame is an
 // *ExecError; a stream that ends without Exit or Error is ErrConnectionLost,
-// or ctx.Err() when ctx is done, which closes the stream. Exec does not wait
+// or ctx.Err() when ctx is done, which closes the stream; a stream that breaks
+// the protocol is ErrProtocol. Exec does not wait
 // for a stdin read under way when it returns: the goroutine feeding stdin ends
 // at its next write, which fails on the closed stream.
 func (c *Client) Exec(ctx context.Context, name string, req wire.ExecRequest, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
@@ -106,7 +112,8 @@ func sendStdin(enc *wire.Encoder, stdin io.Reader) {
 // payloads to stdout and stderr, until Exit, whose code it returns, or Error,
 // returned as an *ExecError. A stream that ends otherwise is
 // ErrConnectionLost, wrapped with the cause unless it ended at or inside a
-// frame with EOF.
+// frame with EOF; a malformed Exit or Error frame or a frame of another type
+// is ErrProtocol.
 func readSession(dec *wire.Decoder, stdout, stderr io.Writer) (int, error) {
 	for {
 		f, err := dec.Read()
@@ -128,17 +135,17 @@ func readSession(dec *wire.Decoder, stdout, stderr io.Writer) (int, error) {
 		case wire.TypeExit:
 			var e wire.Exit
 			if err := f.Unmarshal(&e); err != nil {
-				return 0, fmt.Errorf("exec: malformed exit frame: %w", err)
+				return 0, fmt.Errorf("%w: malformed exit frame: %w", ErrProtocol, err)
 			}
 			return e.Code, nil
 		case wire.TypeError:
 			var e wire.Error
 			if err := f.Unmarshal(&e); err != nil {
-				return 0, fmt.Errorf("exec: malformed error frame: %w", err)
+				return 0, fmt.Errorf("%w: malformed error frame: %w", ErrProtocol, err)
 			}
 			return 0, &ExecError{Message: e.Message}
 		default:
-			return 0, fmt.Errorf("exec: unexpected frame %s", f.Type)
+			return 0, fmt.Errorf("%w: unexpected frame %s", ErrProtocol, f.Type)
 		}
 	}
 }
