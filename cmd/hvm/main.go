@@ -108,11 +108,16 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, getenv fu
 			fmt.Fprint(stderr, usage)
 			return 2
 		}
-		if err := dialStdio(*socket, os.Stdin, stdout); err != nil {
+		err := dialStdio(ctx, *socket, os.Stdin, stdout)
+		switch {
+		case err == nil:
+			return 0
+		case ctx.Err() != nil:
+			return 130 // interrupted
+		default:
 			fmt.Fprintf(stderr, "hvm: %v\n", err)
 			return 1
 		}
-		return 0
 	}
 	cmd, ok := commands[fs.Arg(0)]
 	if !ok {

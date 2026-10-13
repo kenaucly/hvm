@@ -2,8 +2,10 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"net"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -96,7 +98,7 @@ func TestRelayWriteFailure(t *testing.T) {
 
 func TestDialStdioUnreachable(t *testing.T) {
 	absent := filepath.Join(t.TempDir(), "absent.sock")
-	err := dialStdio(absent, strings.NewReader(""), io.Discard)
+	err := dialStdio(ctx, absent, strings.NewReader(""), io.Discard)
 	require.Error(t, err)
 	assert.True(t, strings.HasPrefix(err.Error(), "dial unix "), err.Error())
 	assert.Contains(t, err.Error(), "absent.sock")
@@ -148,4 +150,76 @@ func TestDialStdioExtraArgs(t *testing.T) {
 	assert.Equal(t, 2, run(ctx, []string{"dial-stdio", "extra"}, &out, &errb, noEnv))
 	assert.Contains(t, errb.String(), usage)
 	assert.Empty(t, out.String())
+}
+
+// silentServer listens on a Unix socket under t.TempDir(), accepts one
+// connection and reads it to EOF without writing; it returns the socket's
+// path, and cleanup waits for the reader to finish.
+func silentServer(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "s.sock")
+	ln, err := net.Listen("unix", path)
+	require.NoError(t, err)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		io.Copy(io.Discard, c)
+	}()
+	t.Cleanup(func() {
+		ln.Close()
+		<-done
+	})
+	return path
+}
+
+func TestDialStdioInterrupted(t *testing.T) {
+	sock := silentServer(t)
+	pr, pw := io.Pipe()
+	t.Cleanup(func() { pw.Close() })
+	cctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- dialStdio(cctx, sock, pr, io.Discard) }()
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	select {
+	case err := <-done:
+		assert.Error(t, err)
+		assert.Error(t, cctx.Err())
+	case <-time.After(2 * time.Second):
+		t.Fatal("dialStdio did not return after ctx was cancelled")
+	}
+}
+
+func TestRunDialStdioInterrupted(t *testing.T) {
+	sock := silentServer(t)
+	r, w, err := os.Pipe()
+	require.NoError(t, err)
+	orig := os.Stdin
+	os.Stdin = r
+	t.Cleanup(func() {
+		os.Stdin = orig
+		w.Close()
+		r.Close()
+	})
+	cctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var out, errb bytes.Buffer
+	done := make(chan int, 1)
+	go func() { done <- run(cctx, []string{"--socket", sock, "dial-stdio"}, &out, &errb, noEnv) }()
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	select {
+	case code := <-done:
+		assert.Equal(t, 130, code)
+		assert.Empty(t, errb.String())
+		assert.Empty(t, out.String())
+	case <-time.After(2 * time.Second):
+		t.Fatal("run did not return after ctx was cancelled")
+	}
 }
