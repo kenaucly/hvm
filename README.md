@@ -60,6 +60,7 @@ hvm logs -f demo                         # the serial console; Ctrl-C to leave
 hvm exec demo -- id                      # run a command in the guest; exit code is the command's
 hvm exec --user nobody demo -- id        # as another guest user
 hvm exec demo -- cat < file              # stdin is forwarded when it is not a terminal (--stdin forces it)
+hvm exec -t demo -- bash                 # an interactive shell; -t gives the command a terminal
 curl http://172.16.0.2:8080/             # the example's hello.service
 hvm stop demo                            # --grace 10s before it is killed
 hvm rm demo                              # --force stops it first
@@ -90,11 +91,13 @@ user the context logs in as.
 
 `hvm start` returns once the guest agent has answered, which is as soon as
 systemd has mounted the root disk; a command run right after it may find the
-network still coming up. `exec` has no PTY: the command's flags are never
-parsed by `hvm` because `--` is required; `hvm` exits with the command's
-code, 125 when the agent refuses the command, the connection to the guest is
-lost or the stream breaks the protocol, 1 for any error before the stream
-starts, 2 for a usage error, 130 silently when interrupted.
+network still coming up. `exec` runs the command without a terminal unless
+`-t` is given, which needs a terminal on `hvm`'s stdin and stdout. The
+command's flags are never parsed by `hvm` because `--` is required; `hvm`
+exits with the command's code, 125 when the agent refuses the command, the
+connection to the guest is lost or the stream breaks the protocol, 1 for any
+error before the stream starts, 2 for a usage error, 130 silently when
+interrupted.
 
 ## Use from a laptop
 
@@ -116,10 +119,11 @@ That is the whole setup: every `hvm` command above then runs against `box`'s
 hvmd through the system `ssh`, with your `~/.ssh/config`, keys, agent and
 `known_hosts`; the `curl` to a guest address works on the host only. You see
 and manage the workspaces of the account the URL logs in as; hvmd checks that
-user exactly as it checks a local one. Contexts live in
-`~/.config/hvm/contexts.yaml` (`$XDG_CONFIG_HOME/hvm/` when set). The URL
-may carry a port (`ssh://me@box:2222`); identities, jump hosts and anything
-else belong in `~/.ssh/config` under a host alias.
+user exactly as it checks a local one. `hvm exec -t` works through a context
+too: the terminal, its size and Ctrl-C reach the command as they do locally.
+Contexts live in `~/.config/hvm/contexts.yaml` (`$XDG_CONFIG_HOME/hvm/` when
+set). The URL may carry a port (`ssh://me@box:2222`); identities, jump hosts
+and anything else belong in `~/.ssh/config` under a host alias.
 
 Each command opens one ssh session, which runs `hvm dial-stdio` on the host to
 reach `/run/hvm/hvmd.sock` (`context add --socket PATH` names another). To pay
@@ -177,7 +181,8 @@ noticed within one poll interval and recorded `stopped`, with the unit's exit
 as `last_error` when it was not clean. An `hvm exec` in flight when hvmd
 restarts ends with `connection to guest lost`; the VM keeps running, and so
 does the command until the agent sees the dropped connection and terminates
-it.
+it. On `hvm stop` the agent closes its sessions before the commands end, so an
+`hvm exec` in flight always ends with `connection to guest lost`.
 
 ## Smoke checks
 
@@ -202,7 +207,7 @@ repository root:
 10. Open 32 execs,
     `for i in $(seq 32); do hvm exec demo -- sleep 300 & done; sleep 2`; a
     33rd, `hvm exec demo -- id`, fails with
-    `hvm: quota exceeded: execs: 32 open` and exit 1; `kill $(jobs -p)`, and
+    `hvm: quota exceeded: sessions: 32 open` and exit 1; `kill $(jobs -p)`, and
     after a few seconds `hvm exec demo -- id` works again.
 11. `hvm stop demo; hvm start demo & sleep 0.5; hvm exec demo -- id` fails
     with `hvm: wrong workspace state: workspace is starting` and exit 1;
@@ -223,6 +228,13 @@ repository root:
     check 12) exits 130 silently; `hvm --socket /run/hvm/hvmd.sock ls` shows
     `demo` owned by hvmtest's uid. `hvm rm --force demo`,
     `hvm context rm here` and `userdel -r hvmtest` undo it.
+14. `hvm exec -t demo -- bash` gives a prompt; `stty size` matches the window
+    and follows a resize; Ctrl-C at `sleep 100` returns to the prompt;
+    `exit 3` exits `hvm` with 3.
+15. `hvm stop demo` during `hvm exec demo -- sleep 300` prints
+    `connection to guest lost`, exit 125, in 10 of 10 runs.
+
+Phase 4a-2 will add checks 15 to 17 and renumber the stop check to 18.
 
 ## Measured boot time
 
@@ -239,14 +251,11 @@ Measured in phase 1 on the development KVM host (Firecracker v1.17.0, kernel
 
 ## Known limitations
 
-- No interactive shell until phase 4; `hvm exec` runs one command without a
-  PTY.
 - A workspace keeps the agent it was built with; rebuilding (phase 4) is how
   an agent upgrade reaches it.
-- Workspaces created before phase 2b have images without the agent, so
-  `hvm start` fails after 30 s with
-  `agent: guest agent did not answer within 30s`; remove and re-create them
-  (rebuild arrives in phase 4).
+- Workspaces created before phase 4a have agents speaking protocol 1, so
+  `hvm start` fails with `agent: protocol 1 not supported`; remove and
+  re-create them (rebuild arrives in 4b).
 - No port forwarding: guests are reachable from the host at their address
   only.
 - Quotas are host-wide per user; there is no per-user override.
@@ -256,6 +265,3 @@ Measured in phase 1 on the development KVM host (Firecracker v1.17.0, kernel
 - A guest `reboot` stops the workspace; it is not booted again.
 - Debian and Ubuntu images only: other distributions fail the build with
   `hvm: phase 1 supports Debian/Ubuntu images only (found <id>)`.
-- Input piped into a command that never reads it is buffered in the guest
-  until the command exits or the connection drops; flow control arrives with
-  the PTY work (phase 4a).

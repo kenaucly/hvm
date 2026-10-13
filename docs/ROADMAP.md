@@ -14,7 +14,7 @@ earlier phases parked. Update it when a phase starts or ends.
 | 2b | vsock guest agent, `agent` readiness stage, `hvm exec` | Done 2026-10-13 |
 | 2c | Consolidation of the follow-ups parked by the 2b review | Done 2026-10-13 |
 | 3 | Remote contexts | Done 2026-10-13 |
-| 4a | Interactive shell: PTY exec, `hvm ssh`, guest user convention | Not started |
+| 4a | Interactive shell: PTY exec, `hvm ssh`, guest user convention | In progress: 4a-1 (PTY exec) done 2026-10-13, 4a-2 (hvm ssh) next |
 | 4b | Durable workspaces: data disk, rebuild, resize, secrets, port forwarding | Not started |
 | 5 | Later: snapshots, egress policies, `devcontainer.json`, prebuilt bases, multi-host | Not started |
 
@@ -27,9 +27,8 @@ under `docs/superpowers/plans/` before implementation.
 
 Done; spec at
 `docs/superpowers/specs/2026-10-13-phase2c-consolidation-design.md`. Every
-item below was fixed with a unit test except the stdin queue, which stays
-unbounded until the PTY work and is listed under Known limitations in the
-README.
+item below was fixed with a unit test except the stdin queue, which stayed
+unbounded until 4a-1 bounded it with the credit window.
 
 Follow-ups the phase 2b final review parked as minor; worth closing before
 anything builds on exec:
@@ -77,18 +76,21 @@ Deferred to later (section 5):
 
 ### 4a: interactive shell
 
+In progress; spec at
+`docs/superpowers/specs/2026-10-13-phase4a-interactive-shell-design.md`, in
+two plans. 4a-1, PTY exec, is done
+(`docs/superpowers/plans/2026-10-13-phase4a1-pty-exec.md`); 4a-2, `hvm ssh`,
+is next.
+
 PTY exec in the agent (resize, signal forwarding), `hvm ssh` through a
 `ProxyCommand` stream to the guest's sshd, and the guest user convention that
 phase 2b deferred (what `--user` defaults to, how the data disk is owned).
 Nothing in 4a depends on phase 3, which shipped first.
 
-The agent's shutdown ordering is a 4a design item. On guest shutdown systemd
-SIGTERMs the agent and the command together, so `hvm stop` during an exec
-sometimes yields the command's own exit (143) instead of `connection to guest
-lost` (README smoke check 9). The options are `KillMode=mixed` in
-`hvm-agent.service`, the agent dropping its sessions without `Exit` once its
-context is cancelled, or rewording check 9 and the phase 2b spec's row to
-accept the command's own signal exit.
+4a-1 fixed the agent's shutdown ordering: with `KillMode=mixed` in
+`hvm-agent.service` systemd SIGTERMs only the agent, which closes its sessions
+without `Exit` before the commands end, so `hvm stop` during an exec always
+gives `connection to guest lost` (README smoke checks 9 and 15).
 
 ### 4b: durable workspaces
 

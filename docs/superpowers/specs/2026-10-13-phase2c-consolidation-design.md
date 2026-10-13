@@ -10,7 +10,7 @@ Every item parked by the 2b review is either fixed with a unit test or written d
 
 Decided during design on 2026-10-13:
 
-- **Flow control for stdin waits for phase 4a.** The agent keeps queuing stdin without limit when the command does not read it; the queue lives inside the owner's own VM. Credit-based flow control needs a new frame type and a protocol bump, and 4a's PTY work bumps the protocol anyway, so one bump covers both. 2c documents the limit.
+- **Flow control for stdin waits for phase 4a.** The agent keeps queuing stdin without limit when the command does not read it; the queue lives inside the owner's own VM. Credit-based flow control needs a new frame type and a protocol bump, and 4a's PTY work bumps the protocol anyway, so one bump covers both. 2c documents the limit. Shipped in 4a-1 as the credit window.
 - **A per-owner cap on open execs, default 32.** Shape of the existing quotas (`hvmd --max-*`, `manager.Quota`, `ErrQuota` as 403), but with a built-in default, because the point of the cap is protection without operator action. 0 means unlimited.
 - **`Exec` during a start reports the state**, not the lock. The spec table's `409 workspace is starting` stands; the code meets it.
 - **An escaped child is reaped, not documented.** On the disconnect path the agent stops waiting for the output pipes after the kill and reaps the leader; `os/exec`'s `Wait` then closes the agent's ends of the pipes, so a child that left the process group and kept stdout gets SIGPIPE on its next write.
@@ -49,7 +49,7 @@ The relay's guest-to-client copier records when it has forwarded an `Exit` frame
 
 ### `cmd/hvmd` and docs
 
-Flag `--max-execs` (default 32, "exec sessions one user may have open (0: unlimited)"), validated non-negative with the other quotas, passed as `Quota.Execs`. README: the flag in the hvmd flags list; a Known limitations bullet for the unbounded stdin queue ("input piped into a command that never reads it is buffered in the guest until the command exits or the connection drops; flow control arrives with the PTY work"); the smoke checks gain the cap, the 409-during-start and the escaped-child checks from the Goal.
+Flag `--max-execs` (default 32, "exec sessions one user may have open (0: unlimited)"), validated non-negative with the other quotas, passed as `Quota.Execs`. README: the flag in the hvmd flags list; a Known limitations bullet for the unbounded stdin queue ("input piped into a command that never reads it is buffered in the guest until the command exits or the connection drops; flow control arrives with the PTY work"); the smoke checks gain the cap, the 409-during-start and the escaped-child checks from the Goal. Renamed `--max-sessions` in 4a-1.
 
 ## Error handling
 
