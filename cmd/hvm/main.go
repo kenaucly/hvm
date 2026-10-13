@@ -1,5 +1,6 @@
 // Command hvm is the command-line client of hvmd: it creates, lists, starts,
-// stops and removes workspaces through the daemon's API socket.
+// stops and removes workspaces through the daemon's API socket, locally or on
+// a remote host over ssh.
 package main
 
 import (
@@ -19,9 +20,10 @@ import (
 // version is the CLI's version, set at link time with -X main.version=.
 var version = "dev"
 
-// defaultSocket is hvmd's API socket when neither --socket nor $HVM_SOCKET
-// names one.
-const defaultSocket = "/run/hvm/hvmd.sock"
+// defaultSocket is the local hvmd's API socket: the default context's, and
+// dial-stdio's when neither --socket nor $HVM_SOCKET names one. A var so tests
+// can point it at a stub.
+var defaultSocket = "/run/hvm/hvmd.sock"
 
 // usage is printed on a usage error.
 const usage = `usage: hvm [--socket PATH | --context NAME] [--owner UID] <command> [args]
@@ -90,10 +92,8 @@ func main() {
 // *exitError carries. getenv reads the environment.
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string) int {
 	fs := newFlagSet("hvm", stderr)
-	socket := fs.String("socket", "", "hvmd API socket (default $HVM_SOCKET, then "+defaultSocket+")")
-	// --context is accepted but not acted on yet: every command still reaches
-	// the local socket, and dial-stdio ignores it for good.
-	fs.String("context", "", "context to use (default $HVM_CONTEXT, then the current context)")
+	socket := fs.String("socket", "", "hvmd API socket on this machine (default $HVM_SOCKET; with neither, the context decides)")
+	ctxName := fs.String("context", "", "context to use (default $HVM_CONTEXT, then the current context)")
 	owner := fs.String("owner", "", "act on the workspaces of this uid (root only)")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -102,16 +102,19 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, getenv fu
 		fmt.Fprint(stderr, usage)
 		return 2
 	}
-	if *socket == "" {
-		*socket = getenv("HVM_SOCKET")
-	}
-	if *socket == "" {
-		*socket = defaultSocket
-	}
+	// dial-stdio and context come before any context resolution: dial-stdio
+	// runs on the remote host and ignores --context, and context must work
+	// when $HVM_CONTEXT names a bad context.
 	if fs.Arg(0) == "dial-stdio" {
 		if fs.NArg() > 1 {
 			fmt.Fprint(stderr, usage)
 			return 2
+		}
+		if *socket == "" {
+			*socket = getenv("HVM_SOCKET")
+		}
+		if *socket == "" {
+			*socket = defaultSocket
 		}
 		err := dialStdio(ctx, *socket, os.Stdin, stdout)
 		switch {
@@ -136,9 +139,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, getenv fu
 		fmt.Fprint(stderr, usage)
 		return 2
 	}
-	c := client.New(*socket)
+	c, err := endpoint(*socket, *ctxName, getenv, stderr)
+	if err != nil {
+		return exitCode(err, stderr)
+	}
+	defer c.Close()
 	c.Owner = *owner
-	return exitCode(cmd(ctx, c, fs.Args()[1:], stdout, stderr), stderr)
+	return exitCode(sshError(cmd(ctx, c, fs.Args()[1:], stdout, stderr)), stderr)
 }
 
 // exitCode returns the exit status for a command's error, printing it to
