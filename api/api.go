@@ -14,9 +14,12 @@ const (
 
 // ExecUpgrade is the Upgrade token of POST /v1/workspaces/{name}/exec, whose
 // body is a wire.ExecRequest. The request carries "Connection: Upgrade" and
-// "Upgrade: hvm-exec/1"; a 101 response switches the connection to a stream
-// of wire frames in both directions.
-const ExecUpgrade = "hvm-exec/1"
+// "Upgrade: hvm-exec/2"; a 101 response switches the connection to a stream
+// of wire frames in both directions. The version moves with the stream:
+// /2 carries agent protocol 2, with Credit frames and pty sessions, so a CLI
+// and an hvmd of different versions refuse each other at the upgrade rather
+// than fail inside the stream.
+const ExecUpgrade = "hvm-exec/2"
 
 // Resources sizes a workspace microVM. A nil field takes the spec package's
 // default; a field given as 0 is invalid, like any other out-of-range value.

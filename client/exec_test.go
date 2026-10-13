@@ -283,7 +283,7 @@ func TestExecWrongUpgradeToken(t *testing.T) {
 		rw.Flush()
 	})
 	_, err := stub(t, mux).Exec(ctx, "demo", wire.ExecRequest{Argv: []string{"true"}}, nil, io.Discard, io.Discard)
-	assert.EqualError(t, err, `exec: upgraded to "websocket", want "hvm-exec/1"`)
+	assert.EqualError(t, err, `exec: upgraded to "websocket", want "hvm-exec/2"`)
 }
 
 func TestExecSendsUpgradeHeadersAndOwner(t *testing.T) {

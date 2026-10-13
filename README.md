@@ -121,6 +121,8 @@ hvmd through the system `ssh`, with your `~/.ssh/config`, keys, agent and
 and manage the workspaces of the account the URL logs in as; hvmd checks that
 user exactly as it checks a local one. `hvm exec -t` works through a context
 too: the terminal, its size and Ctrl-C reach the command as they do locally.
+Rebuild the laptop's `hvm` whenever the host is upgraded: hvmd refuses an
+older one at the exec upgrade.
 Contexts live in `~/.config/hvm/contexts.yaml` (`$XDG_CONFIG_HOME/hvm/` when
 set). The URL may carry a port (`ssh://me@box:2222`); identities, jump hosts
 and anything else belong in `~/.ssh/config` under a host alias.
@@ -258,7 +260,10 @@ Measured in phase 1 on the development KVM host (Firecracker v1.17.0, kernel
   an agent upgrade reaches it.
 - Workspaces created before phase 4a have agents speaking protocol 1, so
   `hvm start` fails with `agent: protocol 1 not supported`; remove and
-  re-create them (rebuild arrives in 4b).
+  re-create them (rebuild arrives in 4b). One that was running when hvmd was
+  upgraded stays `running` and every exec fails with
+  `guest unreachable: protocol 1 not supported` until `hvm stop`; then remove
+  and re-create it.
 - No port forwarding: guests are reachable from the host at their address
   only.
 - Quotas are host-wide per user; there is no per-user override.

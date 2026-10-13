@@ -34,7 +34,7 @@ func postExec(t *testing.T, c *http.Client, target string, body io.Reader, heade
 	require.NoError(t, err)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Connection", "Upgrade")
-	req.Header.Set("Upgrade", "hvm-exec/1")
+	req.Header.Set("Upgrade", "hvm-exec/2")
 	for k, v := range headers {
 		if v == "" {
 			req.Header.Del(k)
@@ -110,7 +110,7 @@ func TestExecRoundTrip(t *testing.T) {
 	fm, guestCh, rec := pipeExec(t)
 	resp := upgradeExec(t, serve(t, fm), "demo", wire.ExecRequest{Argv: []string{"cat"}, User: "nobody"}, nil)
 	require.Equal(t, http.StatusSwitchingProtocols, resp.StatusCode)
-	assert.Equal(t, "hvm-exec/1", resp.Header.Get("Upgrade"))
+	assert.Equal(t, "hvm-exec/2", resp.Header.Get("Upgrade"))
 	stream, ok := resp.Body.(io.ReadWriteCloser)
 	require.True(t, ok)
 	guest := <-guestCh
@@ -218,8 +218,8 @@ func TestExecErrorsBeforeUpgrade(t *testing.T) {
 		status  int
 		msg     string // a substring of the error message
 	}{
-		{name: "missing upgrade", headers: map[string]string{"Upgrade": ""}, status: 400, msg: "want Upgrade: hvm-exec/1"},
-		{name: "wrong upgrade", headers: map[string]string{"Upgrade": "websocket"}, status: 400, msg: "want Upgrade: hvm-exec/1"},
+		{name: "missing upgrade", headers: map[string]string{"Upgrade": ""}, status: 400, msg: "want Upgrade: hvm-exec/2"},
+		{name: "wrong upgrade", headers: map[string]string{"Upgrade": "websocket"}, status: 400, msg: "want Upgrade: hvm-exec/2"},
 		{name: "bad json", body: "{", status: 400, msg: "exec request: "},
 		{name: "body over limit", body: `{"argv":["` + strings.Repeat("a", maxExecRequest) + `"]}`, status: 400, msg: "exec request: "},
 		{
@@ -282,7 +282,7 @@ func TestExecFrameSentWithRequestReachesGuest(t *testing.T) {
 	require.NoError(t, wire.NewEncoder(&frame).Write(wire.Frame{Type: wire.TypeStdin, Payload: []byte("early")}))
 	// The request and a first frame in one write, so the frame may arrive in
 	// the server's read buffer along with the request.
-	_, err = fmt.Fprintf(conn, "POST /v1/workspaces/demo/exec HTTP/1.1\r\nHost: hvmd\r\nConnection: Upgrade\r\nUpgrade: hvm-exec/1\r\n"+
+	_, err = fmt.Fprintf(conn, "POST /v1/workspaces/demo/exec HTTP/1.1\r\nHost: hvmd\r\nConnection: Upgrade\r\nUpgrade: hvm-exec/2\r\n"+
 		"Content-Type: application/json\r\nContent-Length: %d\r\n\r\n%s%s", len(body), body, frame.Bytes())
 	require.NoError(t, err)
 	guest := <-guestCh

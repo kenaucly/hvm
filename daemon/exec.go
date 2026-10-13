@@ -24,7 +24,7 @@ var errDst = errors.New("write")
 
 // exec starts a command in a running workspace and relays its session. The
 // body is a wire.ExecRequest and the request must ask for "Upgrade:
-// hvm-exec/1". Errors before the upgrade are plain error responses; once the
+// hvm-exec/2". Errors before the upgrade are plain error responses; once the
 // manager has returned the guest stream, the connection is hijacked, answered
 // with 101 Switching Protocols, and wire frames are copied both ways until
 // either side ends, after which both are closed. A hijacked connection is
