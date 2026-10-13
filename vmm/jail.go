@@ -28,6 +28,9 @@ const (
 // socketInJail is the Firecracker API socket path inside the chroot.
 const socketInJail = "/run/firecracker.socket"
 
+// VsockInJail is the vsock Unix socket Firecracker creates inside the chroot.
+const VsockInJail = "/run/vsock.socket"
+
 // LogInJail is the Firecracker log file inside the chroot, for --log-path.
 const LogInJail = "/firecracker.log"
 
@@ -48,6 +51,7 @@ type Jail struct {
 	Root       string // Dir + "/root"
 	SocketPath string // Root + "/run/firecracker.socket"
 	LogPath    string // Root + "/firecracker.log"
+	VsockPath  string // Root + "/run/vsock.socket"
 
 	id, execName string // the two components Dir ends with; checked by RemoveJail
 }
@@ -89,9 +93,15 @@ func (cfg JailConfig) chrootBase() string {
 func (cfg JailConfig) jail() *Jail {
 	dir := filepath.Join(cfg.chrootBase(), filepath.Base(cfg.FirecrackerBin), cfg.ID)
 	root := filepath.Join(dir, "root")
-	return &Jail{Dir: dir, Root: root,
-		SocketPath: filepath.Join(root, socketInJail), LogPath: filepath.Join(root, LogInJail),
-		id: cfg.ID, execName: filepath.Base(cfg.FirecrackerBin)}
+	return &Jail{
+		Dir:        dir,
+		Root:       root,
+		SocketPath: filepath.Join(root, socketInJail),
+		LogPath:    filepath.Join(root, LogInJail),
+		VsockPath:  filepath.Join(root, VsockInJail),
+		id:         cfg.ID,
+		execName:   filepath.Base(cfg.FirecrackerBin),
+	}
 }
 
 // JailFor returns cfg's jail layout without touching anything on disk; the

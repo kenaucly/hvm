@@ -13,7 +13,12 @@ type MachineConfig struct {
 	BootArgs  string
 	Tap       string // host tap device backing the guest's eth0
 	MAC       string // guest MAC of eth0
+	VsockPath string // uds_path of the vsock device as Firecracker sees it; empty means no device
 }
+
+// GuestCID is the vsock context ID of every guest; each VM has its own
+// device, so the CID need not be unique across VMs.
+const GuestCID = 3
 
 // DefaultBootArgs returns the kernel command line for a guest on goarch.
 // On arm64 the boot console is kept so early output reaches the serial port.
@@ -25,8 +30,9 @@ func DefaultBootArgs(goarch string) string {
 	return args
 }
 
-// Configure sets up the machine, boot source, root drive and network
-// interface (eth0), then starts the VM. The API must be ready.
+// Configure sets up the machine, boot source, root drive, network interface
+// (eth0) and, when cfg.VsockPath is set, the vsock device, then starts the
+// VM. The API must be ready.
 func Configure(ctx context.Context, api *fcapi.Client, cfg MachineConfig) error {
 	if err := api.PutMachineConfig(ctx, fcapi.MachineConfig{VCPUCount: cfg.VCPUs, MemSizeMiB: cfg.MemoryMiB}); err != nil {
 		return err
@@ -39,6 +45,11 @@ func Configure(ctx context.Context, api *fcapi.Client, cfg MachineConfig) error 
 	}
 	if err := api.PutNetworkInterface(ctx, fcapi.NetworkInterface{IfaceID: "eth0", GuestMAC: cfg.MAC, HostDevName: cfg.Tap}); err != nil {
 		return err
+	}
+	if cfg.VsockPath != "" {
+		if err := api.PutVsock(ctx, fcapi.Vsock{GuestCID: GuestCID, UDSPath: cfg.VsockPath}); err != nil {
+			return err
+		}
 	}
 	return api.Start(ctx)
 }

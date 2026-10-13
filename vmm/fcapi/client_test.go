@@ -34,6 +34,13 @@ func TestPutMachineConfigBootSourceAndNetworkInterface(t *testing.T) {
 	assert.JSONEq(t, `{"iface_id":"eth0","guest_mac":"06:00:AC:10:00:02","host_dev_name":"hvm0"}`, srv.At(2).Body)
 }
 
+func TestPutVsock(t *testing.T) {
+	srv := fcapitest.NewRecorder(t, 204)
+	require.NoError(t, New(srv.Socket).PutVsock(ctx, Vsock{GuestCID: 3, UDSPath: "/run/vsock.socket"}))
+	assert.Equal(t, []string{"PUT /vsock"}, srv.Lines())
+	assert.JSONEq(t, `{"guest_cid":3,"uds_path":"/run/vsock.socket"}`, srv.At(0).Body)
+}
+
 func TestStartAndCtrlAltDel(t *testing.T) {
 	srv := fcapitest.NewRecorder(t, 204)
 	c := New(srv.Socket)

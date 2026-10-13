@@ -69,6 +69,13 @@ type NetworkInterface struct {
 	HostDevName string `json:"host_dev_name"`
 }
 
+// Vsock is the body of PUT /vsock: the guest's context ID and the Unix
+// socket Firecracker creates for the device, as Firecracker sees it.
+type Vsock struct {
+	GuestCID uint32 `json:"guest_cid"`
+	UDSPath  string `json:"uds_path"`
+}
+
 // InstanceInfo is the body of GET /.
 type InstanceInfo struct {
 	ID         string `json:"id"`
@@ -124,6 +131,11 @@ func (c *Client) PutDrive(ctx context.Context, d Drive) error {
 // PutNetworkInterface attaches a network interface backed by a host tap.
 func (c *Client) PutNetworkInterface(ctx context.Context, n NetworkInterface) error {
 	return c.put(ctx, "/network-interfaces/"+url.PathEscape(n.IfaceID), n)
+}
+
+// PutVsock attaches a vsock device backed by a Unix socket on the host.
+func (c *Client) PutVsock(ctx context.Context, v Vsock) error {
+	return c.put(ctx, "/vsock", v)
 }
 
 // GetInstanceInfo returns the instance's ID, state and Firecracker version.

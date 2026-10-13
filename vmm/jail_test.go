@@ -38,6 +38,12 @@ func TestJailForLayoutTouchesNothing(t *testing.T) {
 	require.NoError(t, RemoveJail(j)) // a JailFor jail is a valid RemoveJail argument
 }
 
+func TestJailVsockPath(t *testing.T) {
+	j, err := JailFor(JailConfig{ID: "abc", FirecrackerBin: "/opt/hvm/bin/firecracker", ChrootBase: "/srv/jailer"})
+	require.NoError(t, err)
+	assert.Equal(t, "/srv/jailer/firecracker/abc/root/run/vsock.socket", j.VsockPath)
+}
+
 func TestJailForRejectsBadChrootBase(t *testing.T) {
 	for _, base := range []string{"/", "//", "/./", "relative", "./srv"} {
 		_, err := JailFor(JailConfig{ID: "demo", FirecrackerBin: "/x/firecracker", ChrootBase: base})
