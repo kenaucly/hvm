@@ -516,6 +516,23 @@ func TestExecServerErrorExitsOne(t *testing.T) {
 	assert.Empty(t, out.String())
 }
 
+// TestExecInterruptAfterLostStreamExits130 is Ctrl-C through a context:
+// the interrupt reaches ssh too, which may exit, ending the stream, before
+// hvm's own signal handling cancels ctx. The interrupt still wins.
+func TestExecInterruptAfterLostStreamExits130(t *testing.T) {
+	fakeStdin(t, strings.NewReader(""), true)
+	cctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	sock := execStub(t, func(req wire.ExecRequest, conn net.Conn) {
+		conn.Close()
+		time.AfterFunc(50*time.Millisecond, cancel)
+	})
+	var out, errb bytes.Buffer
+	assert.Equal(t, 130, run(cctx, []string{"--socket", sock, "exec", "demo", "--", "sleep", "60"}, &out, &errb, noEnv))
+	assert.Empty(t, errb.String())
+	assert.Empty(t, out.String())
+}
+
 func TestExecInterruptedExits130(t *testing.T) {
 	fakeStdin(t, strings.NewReader(""), true)
 	sock := execStub(t, func(req wire.ExecRequest, conn net.Conn) {

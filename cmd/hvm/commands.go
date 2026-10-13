@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"time"
 
 	"github.com/kenaucly/hvm/agent/wire"
 	"github.com/kenaucly/hvm/api"
@@ -218,20 +219,34 @@ func exec(ctx context.Context, c *client.Client, args []string, stdout, stderr i
 		stdin = src
 	}
 	code, err := c.Exec(ctx, pos[0], wire.ExecRequest{Argv: argv, User: *user, Dir: *workdir}, stdin, stdout, stderr)
+	if errors.Is(err, client.ErrConnectionLost) {
+		// Ctrl-C reaches a context's ssh too, which may exit and end the
+		// stream before ctx is cancelled: give the interrupt a moment.
+		timer := time.NewTimer(interruptGrace)
+		select {
+		case <-ctx.Done():
+		case <-timer.C:
+		}
+		timer.Stop()
+	}
 	var execErr *client.ExecError
 	switch {
 	case err == nil && code != 0:
 		return &exitError{Code: code}
 	case err == nil:
 		return nil
-	case errors.As(err, &execErr), errors.Is(err, client.ErrConnectionLost), errors.Is(err, client.ErrProtocol):
-		return &exitError{Code: 125, Err: err}
 	case ctx.Err() != nil:
 		return &exitError{Code: 130} // interrupted
+	case errors.As(err, &execErr), errors.Is(err, client.ErrConnectionLost), errors.Is(err, client.ErrProtocol):
+		return &exitError{Code: 125, Err: err}
 	default:
 		return err
 	}
 }
+
+// interruptGrace is how long exec waits, once the stream is lost, for an
+// interrupt that arrived with the loss before it reports the loss.
+const interruptGrace = 250 * time.Millisecond
 
 // showVersion prints the CLI's version and those hvmd reports.
 func showVersion(ctx context.Context, c *client.Client, args []string, stdout, stderr io.Writer) error {
