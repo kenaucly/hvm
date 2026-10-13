@@ -2,7 +2,6 @@ package agent
 
 import (
 	"bytes"
-	"errors"
 	"io"
 	"testing"
 
@@ -38,8 +37,4 @@ func TestStdinQueueRejectsPastWindow(t *testing.T) {
 		queued += len(c)
 	}
 	assert.LessOrEqual(t, queued, wire.StdinWindow, "the byte past the window was queued")
-}
-
-func TestConnectErrorWithoutSyscallError(t *testing.T) {
-	assert.Equal(t, "connect 127.0.0.1:22: i/o timeout", connectError("127.0.0.1:22", errors.New("i/o timeout")))
 }

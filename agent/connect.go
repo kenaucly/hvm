@@ -66,13 +66,18 @@ func serveConnect(ctx context.Context, conn io.ReadWriteCloser, enc *wire.Encode
 	return ctx.Err()
 }
 
-// connectError is the Error message for a failed dial of addr: the text of
-// the system call's error when there is one, as in
-// "connect 127.0.0.1:22: connection refused", else err's own text.
+// connectError is the Error message for a failed dial of addr: the cause
+// inside the dial's *net.OpError, and inside that the system call's error
+// when there is one, as in "connect 127.0.0.1:22: connection refused" or
+// "connect 127.0.0.1:22: i/o timeout", else err's own text.
 func connectError(addr string, err error) string {
+	var op *net.OpError
+	if errors.As(err, &op) {
+		err = op.Err
+	}
 	var se *os.SyscallError
 	if errors.As(err, &se) {
-		return fmt.Sprintf("connect %s: %s", addr, se.Err)
+		err = se.Err
 	}
 	return fmt.Sprintf("connect %s: %s", addr, err)
 }
