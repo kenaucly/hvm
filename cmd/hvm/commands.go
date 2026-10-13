@@ -193,9 +193,9 @@ var stdinSource = func() (io.Reader, bool) {
 // exec runs the command after -- in a workspace, streaming its output to
 // stdout and stderr, and exits with its code. Stdin is forwarded unless it is
 // a terminal, which is read only with --stdin. With -t or --tty the command
-// runs on a pseudo-terminal instead: stdin and stdout must be terminals,
-// stdin is put in raw mode until the session ends and window changes follow
-// the command. An agent refusal, a lost connection or a protocol error after
+// runs on a pseudo-terminal instead, which implies --stdin: stdin and stdout
+// must be terminals, stdin is put in raw mode until the session ends and
+// window changes follow the command. An agent refusal, a lost connection or a protocol error after
 // the upgrade exits 125; an interrupt exits 130 silently.
 func exec(ctx context.Context, c *client.Client, args []string, stdout, stderr io.Writer) error {
 	i := slices.Index(args, "--")
@@ -206,7 +206,7 @@ func exec(ctx context.Context, c *client.Client, args []string, stdout, stderr i
 	fs := newFlagSet("exec", stderr)
 	user := fs.String("user", "", "run as this user (default root)")
 	workdir := fs.String("workdir", "", "run in this directory (default the user's home)")
-	stdinFlag := fs.Bool("stdin", false, "forward stdin even when it is a terminal")
+	stdinFlag := fs.Bool("stdin", false, "forward stdin even when it is a terminal (implied by -t)")
 	var tty bool
 	fs.BoolVar(&tty, "t", false, "run the command on a terminal")
 	fs.BoolVar(&tty, "tty", false, "run the command on a terminal")
