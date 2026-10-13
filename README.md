@@ -45,9 +45,10 @@ VMs are checked), `--max-context` (1 GiB, the build context limit) and the
 per-user quotas `--max-workspaces`, `--max-vcpus`, `--max-memory-mib` and
 `--max-disk-gib` (all unlimited by default). A workspace quota counts every
 workspace the user has, running or stopped; a create that would pass one fails
-with `quota exceeded`. `--max-execs` (32 by default, 0 for unlimited) caps the
-exec sessions one user may have open at once across their workspaces; an exec
-past the cap fails with `quota exceeded: execs: 32 open`.
+with `quota exceeded`. `--max-sessions` (32 by default, 0 for unlimited) caps
+the exec and connect sessions one user may have open at once across their
+workspaces; a session past the cap fails with
+`quota exceeded: sessions: 32 open`.
 
 ## Use the CLI
 

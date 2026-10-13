@@ -16,9 +16,9 @@ import (
 // Exec starts req in ownerUID's running workspace name and returns the guest
 // side of the session: a stream of wire frames on which the caller sends
 // Stdin/StdinEOF and receives Stdout/Stderr/Exit/Error, and which the caller
-// closes. Closing it also gives back the owner's place under Quota.Execs.
+// closes. Closing it also gives back the owner's place under Quota.Sessions.
 // An empty argv or a request whose JSON exceeds wire.MaxPayload fails with
-// ErrInvalid, before any dial; an owner already at Quota.Execs open sessions
+// ErrInvalid, before any dial; an owner already at Quota.Sessions open sessions
 // with ErrQuota, before any dial; a workspace that is not running with
 // ErrState, even while another action holds it (so an exec during a start
 // reports "workspace is starting"); one whose row says running while another
@@ -39,15 +39,15 @@ func (m *Manager) Exec(ctx context.Context, ownerUID int, name string, req wire.
 	if len(body) > wire.MaxPayload {
 		return nil, fmt.Errorf("%w: exec: request over %d bytes", ErrInvalid, wire.MaxPayload)
 	}
-	if err := m.claimExec(ownerUID); err != nil {
+	if err := m.claimSession(ownerUID); err != nil {
 		return nil, err
 	}
 	conn, err := m.openExec(ctx, ownerUID, name, body)
 	if err != nil {
-		m.releaseExec(ownerUID)
+		m.releaseSession(ownerUID)
 		return nil, err
 	}
-	return &execStream{ReadWriteCloser: conn, release: func() { m.releaseExec(ownerUID) }}, nil
+	return &execStream{ReadWriteCloser: conn, release: func() { m.releaseSession(ownerUID) }}, nil
 }
 
 // openExec dials the agent of ownerUID's running workspace name, says hello
@@ -78,26 +78,26 @@ func (m *Manager) openExec(ctx context.Context, ownerUID int, name string, body 
 	return conn, nil
 }
 
-// claimExec counts one more open exec for ownerUID, failing with
-// "quota exceeded: execs: <n> open" (n = already open) when one more would
-// pass cfg.Quota.Execs; 0 is no limit.
-func (m *Manager) claimExec(ownerUID int) error {
-	m.execMu.Lock()
-	defer m.execMu.Unlock()
-	n := m.execs[ownerUID]
-	if limit := m.cfg.Quota.Execs; limit > 0 && n+1 > limit {
-		return fmt.Errorf("%w: execs: %d open", ErrQuota, n)
+// claimSession counts one more open session for ownerUID, failing with
+// "quota exceeded: sessions: <n> open" (n = already open) when one more
+// would pass cfg.Quota.Sessions; 0 is no limit.
+func (m *Manager) claimSession(ownerUID int) error {
+	m.sessionMu.Lock()
+	defer m.sessionMu.Unlock()
+	n := m.sessions[ownerUID]
+	if limit := m.cfg.Quota.Sessions; limit > 0 && n+1 > limit {
+		return fmt.Errorf("%w: sessions: %d open", ErrQuota, n)
 	}
-	m.execs[ownerUID] = n + 1
+	m.sessions[ownerUID] = n + 1
 	return nil
 }
 
-// releaseExec gives back a slot claimExec took.
-func (m *Manager) releaseExec(ownerUID int) {
-	m.execMu.Lock()
-	defer m.execMu.Unlock()
-	if m.execs[ownerUID]--; m.execs[ownerUID] <= 0 {
-		delete(m.execs, ownerUID)
+// releaseSession gives back a slot claimSession took.
+func (m *Manager) releaseSession(ownerUID int) {
+	m.sessionMu.Lock()
+	defer m.sessionMu.Unlock()
+	if m.sessions[ownerUID]--; m.sessions[ownerUID] <= 0 {
+		delete(m.sessions, ownerUID)
 	}
 }
 

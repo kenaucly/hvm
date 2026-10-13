@@ -39,7 +39,7 @@ var (
 	// ErrQuota reports that creating the workspace would take its owner
 	// past a Quota limit; it is wrapped as "quota exceeded: <limit>: <n> in
 	// use, <m> requested, limit <l>". From Exec it is "quota exceeded:
-	// execs: <n> open", the owner being at Quota.Execs.
+	// sessions: <n> open", the owner being at Quota.Sessions.
 	ErrQuota = errors.New("quota exceeded")
 	// ErrGuest reports that the workspace's agent could not be reached or
 	// did not speak the protocol: "guest unreachable: <detail>".
@@ -48,15 +48,15 @@ var (
 
 // Quota limits what one owner's workspaces may add up to, counted over all
 // of them whatever their state: a stopped workspace keeps its disk and its
-// place. A zero limit is no limit. Execs is the most exec sessions one owner
-// may have open at once across all their workspaces, checked by Exec, not
-// Create.
+// place. A zero limit is no limit. Sessions is the most exec and connect
+// sessions one owner may have open at once across all their workspaces,
+// checked by Exec, not Create.
 type Quota struct {
 	Workspaces int
 	VCPUs      int
 	MemoryMiB  int
 	DiskGiB    int
-	Execs      int
+	Sessions   int
 }
 
 // uidBase is added to a workspace's network index to give its jailed
@@ -73,7 +73,7 @@ type Config struct {
 	ChrootBase         string        // default vmm.DefaultChrootBase; tests point it at a temp dir
 	MaxContext         int64         // byte limit on an uploaded build context's files
 	PollInterval       time.Duration // how often a VM's unit is polled
-	Quota              Quota         // per-owner limits checked by Create, Execs by Exec
+	Quota              Quota         // per-owner limits checked by Create, Sessions by Exec
 	Agent              string        // host path of hvm-agent, handed to image.DockerBuildx
 	// NewRunner returns the runner for host commands, sending their output
 	// to stdout. Production uses run.Exec{Stdout: w, Stderr: w}. It is called
@@ -101,8 +101,8 @@ type Manager struct {
 	// creates by one owner cannot both pass a limit with one place left.
 	createMu sync.Mutex
 
-	execMu sync.Mutex
-	execs  map[int]int // open exec sessions per owner uid
+	sessionMu sync.Mutex
+	sessions  map[int]int // open sessions per owner uid
 }
 
 // New returns a Manager over st, defaulting cfg.ChrootBase to
@@ -114,7 +114,7 @@ func New(cfg Config, st *store.Store) *Manager {
 	if cfg.VsockSocket == nil {
 		cfg.VsockSocket = func(j *vmm.Jail, uid int) (string, int) { return j.VsockPath, uid }
 	}
-	return &Manager{cfg: cfg, st: st, busy: map[string]bool{}, execs: map[int]int{}}
+	return &Manager{cfg: cfg, st: st, busy: map[string]bool{}, sessions: map[int]int{}}
 }
 
 // lock claims ownerUID's workspace name for one action, returning ErrBusy at

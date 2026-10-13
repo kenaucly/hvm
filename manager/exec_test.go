@@ -25,12 +25,12 @@ var holdOpen = func(c net.Conn) { _, _ = io.Copy(io.Discard, c) }
 // idReq is a valid exec request.
 var idReq = wire.ExecRequest{Argv: []string{"id"}}
 
-// capped returns a fixture whose owners may have n execs open at once and
+// capped returns a fixture whose owners may have n sessions open at once and
 // whose agent holds every session open.
 func capped(t *testing.T, n int) *fixture {
 	t.Helper()
 	f := newFixture(t)
-	f.m = New(f.cfgWith(func(c *Config) { c.Quota.Execs = n }), f.st)
+	f.m = New(f.cfgWith(func(c *Config) { c.Quota.Sessions = n }), f.st)
 	f.withAgent(t, guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: wire.Protocol}, holdOpen)))
 	return f
 }
@@ -155,7 +155,7 @@ func TestExecCapRefusesThe33rd(t *testing.T) {
 	before := f.agent.Connections()
 	_, err := f.m.Exec(ctx, 1000, "demo", idReq)
 	assert.ErrorIs(t, err, ErrQuota)
-	assert.EqualError(t, err, "quota exceeded: execs: 32 open")
+	assert.EqualError(t, err, "quota exceeded: sessions: 32 open")
 	assert.Equal(t, before, f.agent.Connections(), "not dialed")
 
 	require.NoError(t, open[0].Close()) // closing one frees a slot
@@ -185,7 +185,7 @@ func TestExecCapIsPerOwnerAcrossWorkspaces(t *testing.T) {
 	for _, name := range []string{"a", "b"} {
 		_, err := f.m.Exec(ctx, 1000, name, idReq)
 		assert.ErrorIs(t, err, ErrQuota, name)
-		assert.EqualError(t, err, "quota exceeded: execs: 2 open", name)
+		assert.EqualError(t, err, "quota exceeded: sessions: 2 open", name)
 	}
 	s, err := f.m.Exec(ctx, 1001, "c", idReq) // owner 1000's count is not 1001's
 	require.NoError(t, err)
@@ -209,7 +209,7 @@ func TestExecStreamCloseTwiceReleasesOnce(t *testing.T) {
 	t.Cleanup(func() { _ = s2.Close() })
 	_, err = f.m.Exec(ctx, 1000, "demo", idReq) // and it was given back once
 	assert.ErrorIs(t, err, ErrQuota)
-	assert.ErrorContains(t, err, "quota exceeded: execs: 2 open")
+	assert.ErrorContains(t, err, "quota exceeded: sessions: 2 open")
 }
 
 func TestExecFailedDialReleasesSlot(t *testing.T) {
