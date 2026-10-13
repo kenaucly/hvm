@@ -40,12 +40,32 @@ type Client struct {
 
 // New returns a Client for the hvmd socket at socketPath.
 func New(socketPath string) *Client {
+	return NewDialer(func(ctx context.Context) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "unix", socketPath)
+	})
+}
+
+// NewDialer returns a Client whose connections come from dial; at most one is
+// open at a time.
+//
+// MaxConnsPerHost: 1 means one ssh process per tunnel. A request waits while
+// another holds the connection, but the CLI makes one request per process, so
+// none ever waits; an upgraded exec stream leaves the pool, freeing the slot,
+// when the transport hands it over.
+func NewDialer(dial func(ctx context.Context) (net.Conn, error)) *Client {
 	return &Client{http: &http.Client{Transport: &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			var d net.Dialer
-			return d.DialContext(ctx, "unix", socketPath)
+			return dial(ctx)
 		},
+		MaxConnsPerHost: 1,
 	}}}
+}
+
+// Close drops idle connections, which ends a tunnel's ssh process before the
+// CLI exits.
+func (c *Client) Close() {
+	c.http.CloseIdleConnections()
 }
 
 // Error is a failure hvmd reported: a non-2xx response, or the error line

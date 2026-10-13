@@ -25,6 +25,13 @@ var ctx = context.Background()
 // returns New(socket).
 func stub(t *testing.T, h http.Handler) *Client {
 	t.Helper()
+	return New(serve(t, h))
+}
+
+// serve starts an http.Server on a Unix socket under t.TempDir() with h and
+// returns the socket's path.
+func serve(t *testing.T, h http.Handler) string {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "hvmd.sock")
 	ln, err := net.Listen("unix", path)
 	require.NoError(t, err)
@@ -35,7 +42,7 @@ func stub(t *testing.T, h http.Handler) *Client {
 		assert.NoError(t, srv.Close())
 		assert.ErrorIs(t, <-done, http.ErrServerClosed)
 	})
-	return New(path)
+	return path
 }
 
 func TestVersionAndOwnerQuery(t *testing.T) {
@@ -60,6 +67,31 @@ func TestVersionAndOwnerQuery(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, l)
 	assert.Equal(t, "1000", gotOwner)
+}
+
+func TestNewDialerCountsDials(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/version", func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(api.VersionInfo{HVMD: "dev"})
+	})
+	path := serve(t, mux)
+	var dials atomic.Int64
+	c := NewDialer(func(ctx context.Context) (net.Conn, error) {
+		dials.Add(1)
+		var d net.Dialer
+		return d.DialContext(ctx, "unix", path)
+	})
+	defer c.Close()
+	for range 2 {
+		v, err := c.Version(ctx)
+		require.NoError(t, err)
+		assert.Equal(t, "dev", v.HVMD)
+	}
+	assert.Equal(t, int64(1), dials.Load(), "the second call reuses the connection")
+	c.Close()
+	_, err := c.Version(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), dials.Load(), "Close dropped the idle connection")
 }
 
 func TestGetEscapesName(t *testing.T) {
