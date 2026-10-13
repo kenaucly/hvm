@@ -29,15 +29,18 @@ Both scripts are safe to re-run.
 sudo scripts/install.sh
 ```
 
-Run it from the repository root. It builds `hvmd` and `hvm` into
-`/opt/hvm/bin` (stamped with `git describe`), links `/usr/local/bin/hvm`,
+Run it from the repository root. It builds `hvmd`, `hvm` and `hvm-agent`
+(static) into `/opt/hvm/bin` (stamped with `git describe`), links
+`/usr/local/bin/hvm`,
 installs `contrib/hvmd.service` as `/etc/systemd/system/hvmd.service`, then
 enables and restarts the unit. Re-run it to upgrade. `hvmd`'s log is in the
 journal: `journalctl -u hvmd`.
 
 `hvmd` flags, all optional: `--socket` (`/run/hvm/hvmd.sock`), `--data-dir`
 (`/var/lib/hvm`), `--kernel` (`/opt/hvm/vmlinux`), `--firecracker` and
-`--jailer` (under `/opt/hvm/bin`), `--poll-interval` (`2s`, how often running
+`--jailer` (under `/opt/hvm/bin`), `--agent` (`/opt/hvm/bin/hvm-agent`, the
+guest agent baked into every image at create; hvmd refuses to start without
+it), `--poll-interval` (`2s`, how often running
 VMs are checked), `--max-context` (1 GiB, the build context limit) and the
 per-user quotas `--max-workspaces`, `--max-vcpus`, `--max-memory-mib` and
 `--max-disk-gib` (all unlimited by default). A quota counts every workspace
@@ -51,6 +54,9 @@ hvm create -f examples/ubuntu/hvm.yaml   # build; output streams as it runs
 hvm ls                                   # NAME STATE ADDRESS VCPUS MEMORY DISK
 hvm start demo
 hvm logs -f demo                         # the serial console; Ctrl-C to leave
+hvm exec demo -- id                      # run a command in the guest; exit code is the command's
+hvm exec --user nobody demo -- id        # as another guest user
+hvm exec demo -- cat < file              # stdin is forwarded when it is not a terminal (--stdin forces it)
 curl http://172.16.0.2:8080/             # the example's hello.service
 hvm stop demo                            # --grace 10s before it is killed
 hvm rm demo                              # --force stops it first
@@ -69,6 +75,13 @@ and cannot open connections to the host itself beyond pinging its gateway.
 picks another daemon. Root may pass `--owner UID` to act on another user's
 workspaces; `hvm ls` as root lists everyone's, with an OWNER column.
 
+`hvm start` returns once the guest agent has answered, which is as soon as
+systemd has mounted the root disk; a command run right after it may find the
+network still coming up. `exec` has no PTY: the command's flags are never
+parsed by `hvm` because `--` is required; `hvm` exits with the command's
+code, 125 when the agent refuses the command or the connection to the guest
+is lost, 1 for any error before the stream starts.
+
 ## What lives on the host
 
 - `/var/lib/hvm/hvm.db`: the SQLite workspace store.
@@ -78,8 +91,8 @@ workspaces; `hvm ls` as root lists everyone's, with an OWNER column.
   while a create runs.
 - `/run/hvm/hvmd.sock` (0666; every request is authorised by the caller's uid).
 - One transient unit per running VM, `hvm-vm-<id>.service`, outside hvmd's
-  cgroup, with its jail under `/srv/jailer/firecracker/<id>/` and a tap device
-  `hvm<index>`.
+  cgroup, with its jail under `/srv/jailer/firecracker/<id>/` and its vsock
+  socket `root/run/vsock.socket`, and a tap device `hvm<index>`.
 - `net.ipv4.ip_forward=1` and the nftables table `ip hvm`: a `postrouting`
   chain masquerading `172.16.0.0/16`, a `forward` chain dropping traffic
   between guests and anything new forwarded into a guest, an `input` chain
@@ -90,7 +103,8 @@ workspaces; `hvm ls` as root lists everyone's, with an OWNER column.
 - With Docker present, two rules at the top of `DOCKER-USER`:
   `-i hvm+ -j ACCEPT` and
   `-o hvm+ -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT`.
-- One Docker image per workspace, `hvm/<uid>/<name>:user`, removed with it.
+- One Docker image per workspace, `hvm/<uid>/<name>:user`, removed with it,
+  each with `/usr/local/sbin/hvm-agent` and `hvm-agent.service` enabled.
 
 Phase 1 left `/var/lib/hvm-spike` and `hvm-build/*` images behind; nothing
 uses them any more and they can be deleted by hand.
@@ -105,7 +119,31 @@ running; anything else is killed if needed, cleaned up and recorded
 workspace comes back `stopped`; start them again with `hvm start`. While hvmd
 runs, a VM that exits on its own (a guest `reboot` or power-off, a crash) is
 noticed within one poll interval and recorded `stopped`, with the unit's exit
-as `last_error` when it was not clean.
+as `last_error` when it was not clean. An `hvm exec` in flight when hvmd
+restarts ends with `connection to guest lost`; the VM and the command's guest
+keep running until the agent sees the dropped connection and terminates the
+command.
+
+## Smoke checks
+
+On a KVM host with Docker, after `sudo scripts/install.sh`, from the
+repository root:
+
+1. `hvm create -f examples/ubuntu/hvm.yaml` bakes the agent in: the build log
+   shows `COPY hvm-agent` and `RUN systemctl enable hvm-agent`.
+2. `hvm start demo` returns once the agent has answered; if it never does,
+   the start fails with the reason in `last_error` (`hvm inspect demo`) and
+   the boot in `console.log`.
+3. `hvm exec demo -- id` prints `uid=0(root) gid=0(root) groups=0(root)`.
+4. `hvm exec demo -- sh -c 'exit 3'` exits 3.
+5. `hvm exec demo -- cat < README.md | cmp - README.md` passes.
+6. `hvm exec --user nobody demo -- id` runs as `uid=65534(nobody)`.
+7. Killing the CLI during `hvm exec demo -- sleep 300` leaves no `sleep` in
+   the guest: `hvm exec demo -- pgrep sleep` exits 1 within 6 s.
+8. After `sudo systemctl restart hvmd`, `hvm exec demo -- id` works again and
+   the workspace is still `running`.
+9. `hvm stop demo` during `hvm exec demo -- sleep 300` ends the exec with
+   `hvm: connection to guest lost` and exit code 125.
 
 ## Measured boot time
 
@@ -122,8 +160,10 @@ Measured in phase 1 on the development KVM host (Firecracker v1.17.0, kernel
 
 ## Known limitations
 
-- No shell or exec into a workspace until phase 2b; the console is read-only
-  through `hvm logs`.
+- No interactive shell until phase 4; `hvm exec` runs one command without a
+  PTY.
+- A workspace keeps the agent it was built with; rebuilding (phase 4) is how
+  an agent upgrade reaches it.
 - No port forwarding: guests are reachable from the host at their address
   only.
 - Quotas are host-wide per user; there is no per-user override.
