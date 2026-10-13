@@ -83,7 +83,9 @@ picks another local daemon socket; `--context NAME` or `$HVM_CONTEXT` picks a
 context, local or remote, over the current one. A socket and a context are
 exclusive, whether from flags or the environment: given together they are a
 usage error. Root may pass `--owner UID` to act on another user's
-workspaces; `hvm ls` as root lists everyone's, with an OWNER column.
+workspaces; `hvm ls` as root lists everyone's, with an OWNER column, which
+is always shown through a context, where the local uid says nothing about the
+user the context logs in as.
 
 `hvm start` returns once the guest agent has answered, which is as soon as
 systemd has mounted the root disk; a command run right after it may find the

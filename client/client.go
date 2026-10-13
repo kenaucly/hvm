@@ -35,6 +35,11 @@ type Client struct {
 	// on, sent as ?owner=; only root may set it. Empty means the caller.
 	Owner string
 
+	// Remote reports that the client reaches hvmd through a tunnel; it is set
+	// by whoever built the Client and read by the CLI, whose own uid says
+	// nothing about the login user's.
+	Remote bool
+
 	http *http.Client
 }
 

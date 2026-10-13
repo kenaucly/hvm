@@ -101,7 +101,8 @@ func create(ctx context.Context, c *client.Client, args []string, stdout, stderr
 	return nil
 }
 
-// ls prints the workspaces as a table, with their owners when run as root.
+// ls prints the workspaces as a table, with their owners when run as root or
+// through a context, where the local uid says nothing about the login user.
 func ls(ctx context.Context, c *client.Client, args []string, stdout, stderr io.Writer) error {
 	if _, err := parseArgs(newFlagSet("ls", stderr), args, 0, stderr); err != nil {
 		return err
@@ -110,7 +111,7 @@ func ls(ctx context.Context, c *client.Client, args []string, stdout, stderr io.
 	if err != nil {
 		return err
 	}
-	return writeTable(stdout, ws, os.Getuid() == 0)
+	return writeTable(stdout, ws, c.Remote || os.Getuid() == 0)
 }
 
 // inspect prints one workspace as indented JSON.

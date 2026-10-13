@@ -17,8 +17,9 @@ import (
 // after printing "hvm: --socket and --context are exclusive".
 //
 // "default" is the local daemon at defaultSocket; any other context is
-// reached through ssh, whose stderr is stderr. Without a config directory
-// there is no contexts file, so no current context: "default" again.
+// reached through ssh, whose stderr is stderr, by a Client marked Remote.
+// Without a config directory there is no contexts file, so no current
+// context: "default" again.
 func endpoint(socket, ctxName string, getenv func(string) string, stderr io.Writer) (*client.Client, error) {
 	if socket == "" {
 		socket = getenv("HVM_SOCKET")
@@ -57,7 +58,9 @@ func endpoint(socket, ctxName string, getenv func(string) string, stderr io.Writ
 	if err != nil {
 		return nil, err
 	}
-	return client.NewDialer(tunnel.Dialer{Dest: c.SSH, Socket: c.Socket, Stderr: stderr}.Dial), nil
+	cl := client.NewDialer(tunnel.Dialer{Dest: c.SSH, Socket: c.Socket, Stderr: stderr}.Dial)
+	cl.Remote = true
+	return cl, nil
 }
 
 // sshError maps an ssh failure under a command's error to exit 1 with a

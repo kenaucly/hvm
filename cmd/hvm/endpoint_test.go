@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/kenaucly/hvm/agent/wire"
+	"github.com/kenaucly/hvm/api"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -122,11 +124,12 @@ func emptyLsStub(t *testing.T) string {
 	return stubServer(t, mux)
 }
 
-// emptyTable is what ls prints for no workspaces.
-func emptyTable(t *testing.T) string {
+// emptyTable is what ls prints for no workspaces, through a context when
+// remote.
+func emptyTable(t *testing.T, remote bool) string {
 	t.Helper()
 	var b bytes.Buffer
-	require.NoError(t, writeTable(&b, nil, os.Getuid() == 0))
+	require.NoError(t, writeTable(&b, nil, remote || os.Getuid() == 0))
 	return b.String()
 }
 
@@ -142,7 +145,7 @@ func TestLsThroughContext(t *testing.T) {
 	fakeSSH(t, "relay", emptyLsStub(t))
 	vars := map[string]string{}
 	getenv, path := remoteEnv(t, vars)
-	want := emptyTable(t)
+	want := emptyTable(t, true)
 
 	writeContexts(t, path, "box")
 	code, out, errb := runHVM(getenv, "ls")
@@ -169,7 +172,7 @@ func TestSelectionPrecedence(t *testing.T) {
 	vars := map[string]string{}
 	getenv, path := remoteEnv(t, vars)
 	writeContexts(t, path, "box")
-	want := emptyTable(t)
+	want := emptyTable(t, false)
 
 	// A socket means the local daemon, whatever the current context.
 	code, out, errb := runHVM(getenv, "--socket", stub, "ls")
@@ -268,6 +271,28 @@ func TestExecThroughTunnelLostConnection(t *testing.T) {
 	assert.Equal(t, "partial\n", out)
 }
 
+// Through a context the OWNER column is always shown: the local uid says
+// nothing about the user the context logs in as.
+func TestLsThroughContextShowsOwner(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/workspaces", func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode([]api.Workspace{
+			{Name: "demo", OwnerUID: 1000, State: "running", Address: "172.16.0.2/30", VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10},
+			{Name: "big", OwnerUID: 1001, State: "stopped", Address: "172.16.0.6/30", VCPUs: 8, MemoryMiB: 16384, DiskGiB: 100},
+		})
+	})
+	fakeSSH(t, "relay", stubServer(t, mux))
+	getenv, path := remoteEnv(t, nil)
+	writeContexts(t, path, "box")
+
+	code, out, errb := runHVM(getenv, "ls")
+	require.Equal(t, 0, code, errb)
+	assert.Equal(t, "NAME  STATE    ADDRESS        VCPUS  MEMORY     DISK     OWNER\n"+
+		"demo  running  172.16.0.2/30  2      2048 MiB   10 GiB   1000\n"+
+		"big   stopped  172.16.0.6/30  8      16384 MiB  100 GiB  1001\n", out)
+	assert.Empty(t, errb)
+}
+
 // TestLogsInterruptAfterLostStreamExits0 is Ctrl-C on logs -f through a
 // context: the interrupt reaches ssh too, which may exit, ending the stream,
 // before hvm's own signal handling cancels ctx. The interrupt still wins.
@@ -304,7 +329,7 @@ func TestContextsFileErrorOnlyWithoutSocket(t *testing.T) {
 
 	code, out, errb = runHVM(getenv, "--socket", emptyLsStub(t), "ls")
 	require.Equal(t, 0, code, errb)
-	assert.Equal(t, emptyTable(t), out)
+	assert.Equal(t, emptyTable(t, false), out)
 }
 
 // hvm context runs before endpoint selection: it works with a bad
