@@ -4,6 +4,7 @@ import (
 	"io"
 	"net"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -271,4 +272,34 @@ func TestExecWhileLockHeldOnRunningRowIsBusy(t *testing.T) {
 	_, err = f.m.Exec(ctx, 1000, "demo", idReq)
 	assert.ErrorIs(t, err, ErrBusy)
 	assert.ErrorContains(t, err, "workspace busy: demo")
+}
+
+func TestExecConcurrentOpensDoNotCollide(t *testing.T) {
+	f := capped(t, 0)
+	f.running(t, 1000, "demo")
+	const n = 32
+	streams := make([]io.ReadWriteCloser, n)
+	errs := make([]error, n)
+	t.Cleanup(func() {
+		for _, s := range streams {
+			if s != nil {
+				_ = s.Close()
+			}
+		}
+	})
+	gate := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-gate // release every exec at once so they race for the state check
+			streams[i], errs[i] = f.m.Exec(ctx, 1000, "demo", idReq)
+		}()
+	}
+	close(gate)
+	wg.Wait()
+	for i, err := range errs {
+		require.NoError(t, err, "exec %d", i+1)
+	}
 }

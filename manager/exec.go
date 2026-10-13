@@ -3,7 +3,6 @@ package manager
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"sync"
@@ -26,8 +25,9 @@ import (
 // action holds it with ErrBusy; dial, hello and protocol failures with
 // ErrGuest.
 //
-// The workspace lock is held only while its state is checked, not for the
-// session, so a Stop can proceed while an exec runs.
+// Exec never takes the workspace lock, it only checks whether an action
+// holds it, so execs cannot collide with each other and a Stop can proceed
+// while an exec runs.
 func (m *Manager) Exec(ctx context.Context, ownerUID int, name string, req wire.ExecRequest) (io.ReadWriteCloser, error) {
 	if len(req.Argv) == 0 {
 		return nil, fmt.Errorf("%w: exec: argv must not be empty", ErrInvalid)
@@ -120,32 +120,22 @@ func (s *execStream) Close() error {
 	return err
 }
 
-// runningWorkspace returns ownerUID's workspace name under the workspace lock,
-// failing with ErrState unless it is running. When another action holds the
-// lock it reads the row without it: a row that is not running fails with
-// ErrState for its state, one that is with the lock's ErrBusy.
+// runningWorkspace returns ownerUID's workspace name, failing with ErrState
+// unless it is running. It does not take the workspace lock: it checks
+// whether an action holds it, then reads the row. A row that is not running
+// fails with ErrState for its state, even while an action holds the lock; a
+// running row an action holds fails with ErrBusy, as lock would.
 func (m *Manager) runningWorkspace(ctx context.Context, ownerUID int, name string) (store.Workspace, error) {
-	unlock, err := m.lock(ownerUID, name)
-	if errors.Is(err, ErrBusy) {
-		w, gerr := m.st.Get(ctx, ownerUID, name)
-		if gerr != nil {
-			return store.Workspace{}, gerr
-		}
-		if w.State != store.StateRunning {
-			return store.Workspace{}, stateError(w.State)
-		}
-		return store.Workspace{}, err
-	}
-	if err != nil {
-		return store.Workspace{}, err
-	}
-	defer unlock()
+	held := m.held(ownerUID, name)
 	w, err := m.st.Get(ctx, ownerUID, name)
 	if err != nil {
 		return store.Workspace{}, err
 	}
 	if w.State != store.StateRunning {
 		return store.Workspace{}, stateError(w.State)
+	}
+	if held {
+		return store.Workspace{}, fmt.Errorf("%w: %s", ErrBusy, name)
 	}
 	return w, nil
 }

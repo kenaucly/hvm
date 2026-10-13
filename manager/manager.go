@@ -134,6 +134,15 @@ func (m *Manager) lock(ownerUID int, name string) (unlock func(), err error) {
 	}, nil
 }
 
+// held reports whether an action holds ownerUID's workspace name, without
+// claiming it.
+func (m *Manager) held(ownerUID int, name string) bool {
+	key := strconv.Itoa(ownerUID) + "/" + name
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.busy[key]
+}
+
 // Get returns ownerUID's workspace called name, or store.ErrNotFound.
 func (m *Manager) Get(ctx context.Context, ownerUID int, name string) (api.Workspace, error) {
 	w, err := m.st.Get(ctx, ownerUID, name)
