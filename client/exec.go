@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sync"
 
 	"github.com/kenaucly/hvm/agent/wire"
 	"github.com/kenaucly/hvm/api"
@@ -28,7 +29,7 @@ func (e *ExecError) Error() string {
 var ErrConnectionLost = errors.New("connection to guest lost")
 
 // ErrProtocol reports a stream that broke the wire protocol after the
-// upgrade: a malformed Exit or Error frame, or a frame the host never
+// upgrade: a malformed Exit, Error or Credit frame, or a frame the host never
 // receives.
 var ErrProtocol = errors.New("exec: protocol error")
 
@@ -37,65 +38,196 @@ var ErrProtocol = errors.New("exec: protocol error")
 // non-101 answer is an *Error as for every other call. An Error frame is an
 // *ExecError; a stream that ends without Exit or Error is ErrConnectionLost,
 // or ctx.Err() when ctx is done, which closes the stream; a stream that breaks
-// the protocol is ErrProtocol. Exec does not wait
-// for a stdin read under way when it returns: the goroutine feeding stdin ends
-// at its next write, which fails on the closed stream.
+// the protocol is ErrProtocol. Stdin is sent only as far as the agent's
+// Credit frames allow. Exec does not wait for a stdin read under way when it
+// returns: the goroutine feeding stdin ends at its next write, which fails on
+// the closed stream.
 func (c *Client) Exec(ctx context.Context, name string, req wire.ExecRequest, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
+	stream, err := c.upgrade(ctx, name, req)
+	if err != nil {
+		return 0, err
+	}
+	return runSession(ctx, stream, stdin, stdout, stderr, nil)
+}
+
+// ExecTTY runs req on a pseudo-terminal in the workspace name: it sets
+// req.Pty, feeds what it reads from tty to the command, writes the command's
+// output to tty, and sends a Resize frame for each size received from resize
+// (nil: none) until the session ends. Errors, ctx and stdin reads are as for
+// Exec.
+func (c *Client) ExecTTY(ctx context.Context, name string, req wire.ExecRequest, tty io.ReadWriter, resize <-chan wire.Size) (int, error) {
+	req.Pty = true
+	stream, err := c.upgrade(ctx, name, req)
+	if err != nil {
+		return 0, err
+	}
+	return runSession(ctx, stream, tty, tty, tty, resize)
+}
+
+// upgrade posts req to the exec endpoint of the workspace name and returns
+// the upgraded stream. A non-101 answer is an *Error, or an error naming the
+// status when it is a 2xx.
+func (c *Client) upgrade(ctx context.Context, name string, req wire.ExecRequest) (io.ReadWriteCloser, error) {
 	body, err := json.Marshal(req)
 	if err != nil {
-		return 0, fmt.Errorf("exec: encode request: %w", err)
+		return nil, fmt.Errorf("exec: encode request: %w", err)
 	}
 	hreq, err := c.newRequest(ctx, http.MethodPost, workspacePath(name, "exec"), nil, bytes.NewReader(body), "application/json")
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	hreq.Header.Set("Connection", "Upgrade")
 	hreq.Header.Set("Upgrade", api.ExecUpgrade)
 	resp, err := c.http.Do(hreq)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	if resp.StatusCode != http.StatusSwitchingProtocols {
 		defer resp.Body.Close()
 		if resp.StatusCode < 200 || resp.StatusCode > 299 {
-			return 0, readError(resp)
+			return nil, readError(resp)
 		}
-		return 0, fmt.Errorf("exec: unexpected status %d", resp.StatusCode)
+		return nil, fmt.Errorf("exec: unexpected status %d", resp.StatusCode)
 	}
 	// On a 101 the transport hands over the connection as the body; closing
 	// it closes the connection, which never returns to the pool.
 	stream, ok := resp.Body.(io.ReadWriteCloser)
 	if !ok {
 		_ = resp.Body.Close()
-		return 0, errors.New("exec: upgraded response body is not writable")
+		return nil, errors.New("exec: upgraded response body is not writable")
 	}
-	defer stream.Close()
 	if up := resp.Header.Get("Upgrade"); up != api.ExecUpgrade {
-		return 0, fmt.Errorf("exec: upgraded to %q, want %q", up, api.ExecUpgrade)
+		_ = stream.Close()
+		return nil, fmt.Errorf("exec: upgraded to %q, want %q", up, api.ExecUpgrade)
 	}
+	return stream, nil
+}
+
+// runSession runs an exec session on stream, which it closes on return, as
+// does ctx being done. It feeds stdin within the agent's credit, sends a
+// Resize frame for each size from resize (nil: none), and reads the guest's
+// frames until Exit or Error as readSession does. A size already waiting on
+// resize is sent before any stdin. A stream lost once ctx is done is
+// ctx.Err().
+func runSession(ctx context.Context, stream io.ReadWriteCloser, stdin io.Reader, stdout, stderr io.Writer, resize <-chan wire.Size) (int, error) {
+	defer stream.Close()
 	stop := context.AfterFunc(ctx, func() { _ = stream.Close() })
 	defer stop()
 
 	enc := wire.NewEncoder(stream)
-	go sendStdin(enc, stdin)
+	win := newWindow()
+	defer win.close()
+	done := make(chan struct{})
+	defer close(done)
+	if resize != nil {
+		select {
+		case s, ok := <-resize:
+			if ok {
+				_ = enc.WriteJSON(wire.TypeResize, s)
+				go sendResizes(enc, resize, done)
+			}
+		default:
+			go sendResizes(enc, resize, done)
+		}
+	}
+	go sendStdin(enc, stdin, win)
 
-	code, err := readSession(wire.NewDecoder(stream), stdout, stderr)
+	code, err := readSession(wire.NewDecoder(stream), stdout, stderr, win)
 	if errors.Is(err, ErrConnectionLost) && ctx.Err() != nil {
 		return 0, ctx.Err()
 	}
 	return code, err
 }
 
-// sendStdin copies stdin, unless nil, to enc as Stdin frames of at most
-// wire.MaxPayload bytes, then sends StdinEOF. A read error other than io.EOF
-// also ends the input with StdinEOF. A write error ends it silently: the
-// session is over and Exec reports why.
-func sendStdin(enc *wire.Encoder, stdin io.Reader) {
+// sendResizes sends each size from resize to enc as a Resize frame until done
+// is closed, resize is closed or a write fails.
+func sendResizes(enc *wire.Encoder, resize <-chan wire.Size, done <-chan struct{}) {
+	for {
+		select {
+		case <-done:
+			return
+		case s, ok := <-resize:
+			if !ok {
+				return
+			}
+			if err := enc.WriteJSON(wire.TypeResize, s); err != nil {
+				return
+			}
+		}
+	}
+}
+
+// window is the count of Stdin bytes the agent has granted and the host not
+// yet sent. Credit frames add to it, the stdin sender spends it, and the end
+// of the session closes it, which releases a sender waiting for credit.
+type window struct {
+	mu     sync.Mutex
+	cond   *sync.Cond
+	n      int
+	closed bool
+}
+
+// newWindow returns an open window holding no credit.
+func newWindow() *window {
+	w := &window{}
+	w.cond = sync.NewCond(&w.mu)
+	return w
+}
+
+// grant adds n bytes of credit.
+func (w *window) grant(n int) {
+	w.mu.Lock()
+	w.n += n
+	w.mu.Unlock()
+	w.cond.Broadcast()
+}
+
+// wait blocks until the window holds credit or is closed, and returns the
+// credit, at most max, or false once the window is closed.
+func (w *window) wait(max int) (int, bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for w.n == 0 && !w.closed {
+		w.cond.Wait()
+	}
+	if w.closed {
+		return 0, false
+	}
+	return min(w.n, max), true
+}
+
+// spend takes n bytes of credit, which a wait has shown to be there.
+func (w *window) spend(n int) {
+	w.mu.Lock()
+	w.n -= n
+	w.mu.Unlock()
+}
+
+// close ends the window: every wait returns false from now on.
+func (w *window) close() {
+	w.mu.Lock()
+	w.closed = true
+	w.mu.Unlock()
+	w.cond.Broadcast()
+}
+
+// sendStdin copies stdin, unless nil, to enc as Stdin frames, each at most
+// wire.MaxPayload bytes and within the credit win holds, then sends
+// StdinEOF. It waits for credit before each read, so a reader is not read
+// further than the agent accepts. A read error other than io.EOF also ends
+// the input with StdinEOF. A write error or the window closing ends it
+// silently: the session is over and Exec reports why.
+func sendStdin(enc *wire.Encoder, stdin io.Reader, win *window) {
 	if stdin != nil {
 		buf := make([]byte, wire.MaxPayload)
 		for {
-			n, err := stdin.Read(buf)
+			k, ok := win.wait(len(buf))
+			if !ok {
+				return
+			}
+			n, err := stdin.Read(buf[:k])
 			if n > 0 {
+				win.spend(n)
 				if werr := enc.Write(wire.Frame{Type: wire.TypeStdin, Payload: buf[:n]}); werr != nil {
 					return
 				}
@@ -109,12 +241,13 @@ func sendStdin(enc *wire.Encoder, stdin io.Reader) {
 }
 
 // readSession decodes the guest's frames from dec, writing Stdout and Stderr
-// payloads to stdout and stderr, until Exit, whose code it returns, or Error,
-// returned as an *ExecError. A stream that ends otherwise is
-// ErrConnectionLost, wrapped with the cause unless it ended at or inside a
-// frame with EOF; a malformed Exit or Error frame or a frame of another type
-// is ErrProtocol.
-func readSession(dec *wire.Decoder, stdout, stderr io.Writer) (int, error) {
+// payloads to stdout and stderr and adding each Credit to win, until Exit,
+// whose code it returns, or Error, returned as an *ExecError. A Credit is
+// never an error in itself, even with stdin nil or at its end. A stream that
+// ends otherwise is ErrConnectionLost, wrapped with the cause unless it ended
+// at or inside a frame with EOF; a malformed Exit, Error or Credit frame, a
+// negative Credit or a frame of another type is ErrProtocol.
+func readSession(dec *wire.Decoder, stdout, stderr io.Writer, win *window) (int, error) {
 	for {
 		f, err := dec.Read()
 		if err != nil {
@@ -132,6 +265,15 @@ func readSession(dec *wire.Decoder, stdout, stderr io.Writer) (int, error) {
 			if _, err := stderr.Write(f.Payload); err != nil {
 				return 0, fmt.Errorf("exec: write stderr: %w", err)
 			}
+		case wire.TypeCredit:
+			var cr wire.Credit
+			if err := f.Unmarshal(&cr); err != nil {
+				return 0, fmt.Errorf("%w: malformed credit frame: %w", ErrProtocol, err)
+			}
+			if cr.Bytes < 0 {
+				return 0, fmt.Errorf("%w: malformed credit frame: negative credit %d", ErrProtocol, cr.Bytes)
+			}
+			win.grant(cr.Bytes)
 		case wire.TypeExit:
 			var e wire.Exit
 			if err := f.Unmarshal(&e); err != nil {

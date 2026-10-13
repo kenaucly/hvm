@@ -441,6 +441,7 @@ func TestExecStdinFlagReadsTerminal(t *testing.T) {
 	fakeStdin(t, strings.NewReader("typed"), true)
 	sock := execStub(t, func(req wire.ExecRequest, conn net.Conn) {
 		dec, enc := wire.NewDecoder(conn), wire.NewEncoder(conn)
+		assert.NoError(t, enc.WriteJSON(wire.TypeCredit, wire.Credit{Bytes: wire.StdinWindow}))
 		f, err := dec.Read()
 		assert.NoError(t, err)
 		assert.Equal(t, wire.Frame{Type: wire.TypeStdin, Payload: []byte("typed")}, f)
@@ -459,6 +460,7 @@ func TestExecPipedStdinIsForwarded(t *testing.T) {
 	fakeStdin(t, strings.NewReader("piped"), false)
 	sock := execStub(t, func(req wire.ExecRequest, conn net.Conn) {
 		dec, enc := wire.NewDecoder(conn), wire.NewEncoder(conn)
+		assert.NoError(t, enc.WriteJSON(wire.TypeCredit, wire.Credit{Bytes: wire.StdinWindow}))
 		f, err := dec.Read()
 		assert.NoError(t, err)
 		assert.Equal(t, wire.Frame{Type: wire.TypeStdin, Payload: []byte("piped")}, f)

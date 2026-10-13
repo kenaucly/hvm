@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -84,6 +85,7 @@ func TestExecRoundTrip(t *testing.T) {
 		assert.Equal(t, "bob", req.User)
 		assert.Equal(t, "/tmp", req.Dir)
 		dec, enc := wire.NewDecoder(conn), wire.NewEncoder(conn)
+		require.NoError(t, enc.WriteJSON(wire.TypeCredit, wire.Credit{Bytes: wire.StdinWindow}))
 		f, _ := dec.Read()
 		assert.Equal(t, wire.TypeStdin, f.Type)
 		assert.Equal(t, "abc", string(f.Payload))
@@ -121,6 +123,7 @@ func TestExecChunksLargeStdin(t *testing.T) {
 	var got bytes.Buffer
 	frames := 0
 	c := execStub(t, func(_ wire.ExecRequest, conn net.Conn) {
+		require.NoError(t, wire.NewEncoder(conn).WriteJSON(wire.TypeCredit, wire.Credit{Bytes: wire.StdinWindow}))
 		dec := wire.NewDecoder(conn)
 		for {
 			f, err := dec.Read()
@@ -355,4 +358,231 @@ func TestExecDoesNotWaitForStdin(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("Exec waited for a stdin read that never returns")
 	}
+}
+
+// readFrames decodes frames from dec in a goroutine and delivers them on the
+// returned channel, which is closed when dec fails.
+func readFrames(dec *wire.Decoder) <-chan wire.Frame {
+	frames := make(chan wire.Frame)
+	go func() {
+		defer close(frames)
+		for {
+			f, err := dec.Read()
+			if err != nil {
+				return
+			}
+			frames <- f
+		}
+	}()
+	return frames
+}
+
+// readStdinBytesUntilQuiet sums the Stdin payloads from frames until none
+// arrives for quiet, and returns the sum.
+func readStdinBytesUntilQuiet(t *testing.T, frames <-chan wire.Frame, quiet time.Duration) int {
+	t.Helper()
+	n := 0
+	for {
+		select {
+		case f, ok := <-frames:
+			if !assert.True(t, ok, "stream ended") {
+				return n
+			}
+			assert.Equal(t, wire.TypeStdin, f.Type)
+			n += len(f.Payload)
+		case <-time.After(quiet):
+			return n
+		}
+	}
+}
+
+func TestExecHonoursCredits(t *testing.T) {
+	// The fake agent grants 256 KiB, reads Stdin frames, then grants 64 KiB
+	// more after a pause.
+	got := make(chan int, 2) // bytes received before and after the second credit
+	c := execStub(t, func(req wire.ExecRequest, conn net.Conn) {
+		enc, frames := wire.NewEncoder(conn), readFrames(wire.NewDecoder(conn))
+		require.NoError(t, enc.WriteJSON(wire.TypeCredit, wire.Credit{Bytes: wire.StdinWindow}))
+		got <- readStdinBytesUntilQuiet(t, frames, 200*time.Millisecond)
+		require.NoError(t, enc.WriteJSON(wire.TypeCredit, wire.Credit{Bytes: wire.CreditStep}))
+		got <- readStdinBytesUntilQuiet(t, frames, 200*time.Millisecond)
+		require.NoError(t, enc.WriteJSON(wire.TypeExit, wire.Exit{Code: 0}))
+	})
+	stdin := bytes.NewReader(make([]byte, wire.StdinWindow+wire.CreditStep+1))
+	code, err := c.Exec(ctx, "ws", wire.ExecRequest{Argv: []string{"cat"}}, stdin, io.Discard, io.Discard)
+	require.NoError(t, err)
+	assert.Equal(t, 0, code)
+	assert.Equal(t, wire.StdinWindow, <-got)
+	assert.Equal(t, wire.CreditStep, <-got)
+}
+
+func TestExecCreditWithNilStdinIsIgnored(t *testing.T) {
+	c := execStub(t, func(req wire.ExecRequest, conn net.Conn) {
+		enc := wire.NewEncoder(conn)
+		require.NoError(t, enc.WriteJSON(wire.TypeCredit, wire.Credit{Bytes: wire.StdinWindow}))
+		assert.Empty(t, readUntilEOF(t, conn)) // StdinEOF at once
+		require.NoError(t, enc.WriteJSON(wire.TypeCredit, wire.Credit{Bytes: wire.CreditStep}))
+		require.NoError(t, enc.WriteJSON(wire.TypeExit, wire.Exit{Code: 0}))
+	})
+	code, err := c.Exec(ctx, "ws", wire.ExecRequest{Argv: []string{"id"}}, nil, io.Discard, io.Discard)
+	require.NoError(t, err)
+	assert.Equal(t, 0, code)
+}
+
+func TestExecMalformedCreditIsProtocolError(t *testing.T) {
+	for _, payload := range []string{"{", `{"bytes":-1}`} {
+		t.Run(payload, func(t *testing.T) {
+			c := execStub(t, func(_ wire.ExecRequest, conn net.Conn) {
+				wire.NewEncoder(conn).Write(wire.Frame{Type: wire.TypeCredit, Payload: []byte(payload)})
+				io.Copy(io.Discard, conn)
+			})
+			_, err := c.Exec(ctx, "demo", wire.ExecRequest{Argv: []string{"true"}}, strings.NewReader("x"), io.Discard, io.Discard)
+			assert.ErrorIs(t, err, ErrProtocol)
+			assert.ErrorContains(t, err, "exec: protocol error: malformed credit frame")
+		})
+	}
+}
+
+// Without credit no Stdin frame is sent, and a session that ends while the
+// stdin sender waits for credit unblocks it: Exec returns and the stub sees
+// the stream close with no Stdin frame.
+func TestExecEndsWhileWaitingForCredit(t *testing.T) {
+	c := execStub(t, func(_ wire.ExecRequest, conn net.Conn) {
+		time.Sleep(100 * time.Millisecond) // time for a Stdin frame to arrive, were one sent
+		wire.NewEncoder(conn).WriteJSON(wire.TypeExit, wire.Exit{Code: 4})
+		f, err := wire.NewDecoder(conn).Read()
+		assert.Error(t, err, "unexpected frame %v", f.Type)
+	})
+	code, err := c.Exec(ctx, "demo", wire.ExecRequest{Argv: []string{"true"}}, strings.NewReader("never sent"), io.Discard, io.Discard)
+	require.NoError(t, err)
+	assert.Equal(t, 4, code)
+}
+
+// fakeTTY is a terminal whose Read yields its input once, then blocks until
+// close; Write collects the output.
+type fakeTTY struct {
+	mu     sync.Mutex
+	in     []byte
+	out    bytes.Buffer
+	closed chan struct{}
+	once   sync.Once
+}
+
+func newFakeTTY(input string) *fakeTTY {
+	return &fakeTTY{in: []byte(input), closed: make(chan struct{})}
+}
+
+func (f *fakeTTY) Read(p []byte) (int, error) {
+	f.mu.Lock()
+	if len(f.in) > 0 {
+		n := copy(p, f.in)
+		f.in = f.in[n:]
+		f.mu.Unlock()
+		return n, nil
+	}
+	f.mu.Unlock()
+	<-f.closed
+	return 0, io.EOF
+}
+
+func (f *fakeTTY) Write(p []byte) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.out.Write(p)
+}
+
+func (f *fakeTTY) written() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.out.String()
+}
+
+func (f *fakeTTY) close() { f.once.Do(func() { close(f.closed) }) }
+
+func TestExecTTYSendsPtyResizeAndOutput(t *testing.T) {
+	var seen wire.ExecRequest
+	c := execStub(t, func(req wire.ExecRequest, conn net.Conn) {
+		seen = req
+		enc, dec := wire.NewEncoder(conn), wire.NewDecoder(conn)
+		require.NoError(t, enc.WriteJSON(wire.TypeCredit, wire.Credit{Bytes: wire.StdinWindow}))
+		f, err := dec.Read()
+		require.NoError(t, err)
+		require.Equal(t, wire.TypeResize, f.Type)
+		var s wire.Size
+		require.NoError(t, f.Unmarshal(&s))
+		assert.Equal(t, wire.Size{Rows: 50, Cols: 132}, s)
+		require.NoError(t, enc.Write(wire.Frame{Type: wire.TypeStdout, Payload: []byte("$ ")}))
+		f, err = dec.Read()
+		require.NoError(t, err)
+		assert.Equal(t, wire.TypeStdin, f.Type)
+		assert.Equal(t, "ls\r", string(f.Payload))
+		require.NoError(t, enc.WriteJSON(wire.TypeExit, wire.Exit{Code: 3}))
+	})
+	tty := newFakeTTY("ls\r")
+	defer tty.close()
+	resize := make(chan wire.Size, 1)
+	resize <- wire.Size{Rows: 50, Cols: 132}
+	code, err := c.ExecTTY(ctx, "ws", wire.ExecRequest{Argv: []string{"sh"}, Term: "xterm", Rows: 24, Cols: 80}, tty, resize)
+	require.NoError(t, err)
+	assert.Equal(t, 3, code)
+	assert.True(t, seen.Pty)
+	assert.Equal(t, "xterm", seen.Term)
+	assert.Equal(t, uint16(24), seen.Rows)
+	assert.Equal(t, "$ ", tty.written())
+}
+
+// A resize sent while the session runs reaches the agent as a Resize frame;
+// a nil resize channel is allowed.
+func TestExecTTYResizeDuringSession(t *testing.T) {
+	c := execStub(t, func(req wire.ExecRequest, conn net.Conn) {
+		enc, dec := wire.NewEncoder(conn), wire.NewDecoder(conn)
+		require.NoError(t, enc.Write(wire.Frame{Type: wire.TypeStdout, Payload: []byte("ready")}))
+		f, err := dec.Read()
+		require.NoError(t, err)
+		require.Equal(t, wire.TypeResize, f.Type)
+		var s wire.Size
+		require.NoError(t, f.Unmarshal(&s))
+		assert.Equal(t, wire.Size{Rows: 10, Cols: 20}, s)
+		require.NoError(t, enc.Write(wire.Frame{Type: wire.TypeStderr, Payload: []byte("!")}))
+		require.NoError(t, enc.WriteJSON(wire.TypeExit, wire.Exit{Code: 0}))
+	})
+	resize := make(chan wire.Size)
+	tty := &signalTTY{fakeTTY: newFakeTTY(""), ready: make(chan struct{})}
+	defer tty.close()
+	go func() {
+		<-tty.ready
+		resize <- wire.Size{Rows: 10, Cols: 20}
+	}()
+	code, err := c.ExecTTY(ctx, "ws", wire.ExecRequest{Argv: []string{"sh"}}, tty, resize)
+	require.NoError(t, err)
+	assert.Equal(t, 0, code)
+	assert.Equal(t, "ready!", tty.written())
+
+	c = execStub(t, func(req wire.ExecRequest, conn net.Conn) {
+		assert.True(t, req.Pty)
+		require.NoError(t, wire.NewEncoder(conn).WriteJSON(wire.TypeExit, wire.Exit{Code: 1}))
+	})
+	code, err = c.ExecTTY(ctx, "ws", wire.ExecRequest{Argv: []string{"sh"}}, tty, nil)
+	require.NoError(t, err)
+	assert.Equal(t, 1, code)
+}
+
+// signalTTY closes ready on its first write.
+type signalTTY struct {
+	*fakeTTY
+	ready chan struct{}
+	once  sync.Once
+}
+
+func (s *signalTTY) Write(p []byte) (int, error) {
+	defer s.once.Do(func() { close(s.ready) })
+	return s.fakeTTY.Write(p)
+}
+
+func TestExecTTYConnectionLost(t *testing.T) {
+	c := execStub(t, func(req wire.ExecRequest, conn net.Conn) {})
+	tty := newFakeTTY("")
+	defer tty.close()
+	_, err := c.ExecTTY(ctx, "ws", wire.ExecRequest{Argv: []string{"sh"}}, tty, nil)
+	assert.ErrorIs(t, err, ErrConnectionLost)
 }
