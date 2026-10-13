@@ -174,7 +174,9 @@ func logs(ctx context.Context, c *client.Client, args []string, stdout, stderr i
 		return err
 	}
 	err = c.Logs(ctx, pos[0], *follow, stdout)
-	if *follow && ctx.Err() != nil {
+	// An error hvmd answered with is no lost stream: no interrupt to wait for.
+	var hvmdErr *client.Error
+	if *follow && err != nil && !errors.As(err, &hvmdErr) && interrupted(ctx) {
 		return nil // interrupted: Ctrl-C is how a follow ends
 	}
 	return err
@@ -219,23 +221,13 @@ func exec(ctx context.Context, c *client.Client, args []string, stdout, stderr i
 		stdin = src
 	}
 	code, err := c.Exec(ctx, pos[0], wire.ExecRequest{Argv: argv, User: *user, Dir: *workdir}, stdin, stdout, stderr)
-	if errors.Is(err, client.ErrConnectionLost) {
-		// Ctrl-C reaches a context's ssh too, which may exit and end the
-		// stream before ctx is cancelled: give the interrupt a moment.
-		timer := time.NewTimer(interruptGrace)
-		select {
-		case <-ctx.Done():
-		case <-timer.C:
-		}
-		timer.Stop()
-	}
 	var execErr *client.ExecError
 	switch {
 	case err == nil && code != 0:
 		return &exitError{Code: code}
 	case err == nil:
 		return nil
-	case ctx.Err() != nil:
+	case ctx.Err() != nil, errors.Is(err, client.ErrConnectionLost) && interrupted(ctx):
 		return &exitError{Code: 130} // interrupted
 	case errors.As(err, &execErr), errors.Is(err, client.ErrConnectionLost), errors.Is(err, client.ErrProtocol):
 		return &exitError{Code: 125, Err: err}
@@ -244,9 +236,27 @@ func exec(ctx context.Context, c *client.Client, args []string, stdout, stderr i
 	}
 }
 
-// interruptGrace is how long exec waits, once the stream is lost, for an
-// interrupt that arrived with the loss before it reports the loss.
+// interruptGrace is how long exec and logs -f wait, once the stream is lost,
+// for an interrupt that arrived with the loss before they report the loss.
 const interruptGrace = 250 * time.Millisecond
+
+// interrupted reports whether ctx is cancelled now or within interruptGrace.
+// Ctrl-C reaches a context's ssh too, which may exit and end a stream before
+// hvm's own signal handling cancels ctx: a stream lost with an interrupt is
+// the interrupt.
+func interrupted(ctx context.Context) bool {
+	if ctx.Err() != nil {
+		return true
+	}
+	timer := time.NewTimer(interruptGrace)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return true
+	case <-timer.C:
+		return false
+	}
+}
 
 // showVersion prints the CLI's version and those hvmd reports.
 func showVersion(ctx context.Context, c *client.Client, args []string, stdout, stderr io.Writer) error {

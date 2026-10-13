@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kenaucly/hvm/agent/wire"
 	"github.com/stretchr/testify/assert"
@@ -265,6 +266,29 @@ func TestExecThroughTunnelLostConnection(t *testing.T) {
 	assert.Equal(t, 125, code)
 	assert.Equal(t, "hvm: connection to guest lost\n", errb)
 	assert.Equal(t, "partial\n", out)
+}
+
+// TestLogsInterruptAfterLostStreamExits0 is Ctrl-C on logs -f through a
+// context: the interrupt reaches ssh too, which may exit, ending the stream,
+// before hvm's own signal handling cancels ctx. The interrupt still wins.
+func TestLogsInterruptAfterLostStreamExits0(t *testing.T) {
+	cctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/workspaces/{name}/logs", func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("login: \n"))
+		w.(http.Flusher).Flush()
+		time.AfterFunc(50*time.Millisecond, cancel)
+		panic(http.ErrAbortHandler) // closes the connection mid-response
+	})
+	fakeSSH(t, "relay", stubServer(t, mux))
+	getenv, path := remoteEnv(t, nil)
+	writeContexts(t, path, "box")
+
+	var out, errb bytes.Buffer
+	assert.Equal(t, 0, run(cctx, []string{"logs", "-f", "demo"}, &out, &errb, getenv))
+	assert.Empty(t, errb.String())
+	assert.Equal(t, "login: \n", out.String())
 }
 
 func TestContextsFileErrorOnlyWithoutSocket(t *testing.T) {
