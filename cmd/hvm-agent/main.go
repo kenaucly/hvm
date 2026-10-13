@@ -13,9 +13,11 @@ import (
 	"os/signal"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/kenaucly/hvm/agent"
 	"github.com/kenaucly/hvm/agent/wire"
+	"golang.org/x/sys/unix"
 )
 
 // version is hvm-agent's version, set at link time with -X main.version=.
@@ -44,29 +46,56 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	// The signal cancels ctx, which ends every session; closing the listener
-	// ends the accept loop.
-	context.AfterFunc(ctx, func() { l.Close() })
 
 	hostname, err := os.Hostname()
 	if err != nil {
 		slog.Warn("hostname", "err", err)
 	}
-	runner := agent.ExecRunner{Hostname: hostname}
 	slog.Info("listening", "port", wire.Port, "version", version)
+	return serve(ctx, l, agent.ExecRunner{Hostname: hostname}, slog.Default())
+}
+
+// acceptor is what serve takes connections from: the vsock listener, or a
+// scripted one in tests.
+type acceptor interface {
+	Accept() (*os.File, error)
+	Close() error
+}
+
+// acceptRetryDelay is the pause after an Accept that failed for want of a
+// descriptor (EMFILE, ENFILE).
+var acceptRetryDelay = 100 * time.Millisecond
+
+// serve accepts connections on l and serves each as one session with r
+// until ctx ends or Accept fails for a reason other than running out of
+// descriptors, which is logged and retried after acceptRetryDelay. It
+// closes l, waits for every session, and returns nil when ctx ended it,
+// else the Accept error.
+func serve(ctx context.Context, l acceptor, r agent.Runner, log *slog.Logger) error {
+	ctx, cancel := context.WithCancel(ctx)
+	// Ending ctx ends every session; closing the listener ends the accept
+	// loop.
+	context.AfterFunc(ctx, func() { l.Close() })
 
 	// Cancelling ctx ends every session after it has terminated its
-	// command; run waits for them so the agent does not exit first.
+	// command; serve waits for them so the agent does not exit first.
 	var sessions sync.WaitGroup
 	for {
 		f, err := l.Accept()
+		if errors.Is(err, unix.EMFILE) || errors.Is(err, unix.ENFILE) {
+			// Out of descriptors: the queued connection stays queued, and
+			// a session ending frees one, so pause and try again.
+			log.Warn("accept", "err", err)
+			time.Sleep(acceptRetryDelay)
+			continue
+		}
 		if err != nil {
 			stopping := ctx.Err() != nil && errors.Is(err, os.ErrClosed)
-			stop()
+			cancel()
 			l.Close()
 			sessions.Wait()
 			if stopping {
-				slog.Info("stopped")
+				log.Info("stopped")
 				return nil
 			}
 			return err
@@ -74,8 +103,8 @@ func run() error {
 		sessions.Add(1)
 		go func() {
 			defer sessions.Done()
-			if err := agent.Serve(ctx, f, runner, version); err != nil {
-				slog.Warn("session", "err", err)
+			if err := agent.Serve(ctx, f, r, version); err != nil {
+				log.Warn("session", "err", err)
 			}
 		}()
 	}
