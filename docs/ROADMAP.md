@@ -1,0 +1,82 @@
+# HVM roadmap
+
+The phase order comes from the architecture spec's "Suggested build order"
+(`docs/superpowers/specs/2026-10-12-hvm-architecture.md`). This file tracks
+where each phase stands, what each one delivers, and the follow-ups that
+earlier phases parked. Update it when a phase starts or ends.
+
+## Status
+
+| Phase | Scope | Status |
+| --- | --- | --- |
+| 1 | Boot a Dockerfile (spike) | Done 2026-10-12 |
+| 2a | hvmd core: SQLite state, systemd units with re-adoption, owner from `SO_PEERCRED`, local CLI | Done 2026-10-13 |
+| 2b | vsock guest agent, `agent` readiness stage, `hvm exec` | Done 2026-10-13 |
+| 2c | Consolidation of the follow-ups parked by the 2b review | Not started |
+| 3 | Remote contexts | Not started |
+| 4a | Interactive shell: PTY exec, `hvm ssh`, guest user convention | Not started |
+| 4b | Durable workspaces: data disk, rebuild, resize, secrets, port forwarding | Not started |
+| 5 | Later: snapshots, egress policies, `devcontainer.json`, prebuilt bases, multi-host | Not started |
+
+Each phase gets its own design spec under `docs/superpowers/specs/` and plan
+under `docs/superpowers/plans/` before implementation.
+
+## Phases
+
+### 2c: consolidation (small)
+
+Follow-ups the phase 2b final review parked as minor; worth closing before
+anything builds on exec:
+
+- A per-owner cap on open exec sessions (the one cheap shared-host denial of
+  service exec opens).
+- The agent's accept loop treats `EMFILE`/`ENFILE` as fatal and kills every
+  live session; sleep and retry instead.
+- `guest.Dial` registers its cancel `AfterFunc` before setting the CONNECT
+  deadline, so a cancel landing in that window waits the full 5 s (two-line
+  reorder).
+- `hvm-agent.service`: `StartLimitIntervalSec=0`, so five quick bind failures
+  do not leave the unit failed for good (spec text change).
+- `Manager.Exec` during a start reports `busy: NAME` (409) rather than the
+  spec's `workspace is starting`; amend the spec table or report the state.
+- Agent `terminate` waits on a descendant that left the process group but
+  holds stdout/stderr; document, as ssh behaves the same.
+- The agent's stdin queue is unbounded (inside the owner's own VM); a
+  flow-control frame would bound it.
+- A clean exit whose guest side ends first with `ECONNRESET` still logs a
+  warning in hvmd.
+
+### 3: remote contexts
+
+`hvmd dial-stdio`, `hvm context add/use`, one multiplexed SSH tunnel per CLI
+invocation (system `ssh` binary, embedded client as opt-in fallback),
+authorization from `SO_PEERCRED` through sshd's per-user child, the OpenAPI
+document once the API has an external audience. Done when the CLI on a laptop
+drives a remote host with no setup beyond SSH. The exec stream already runs
+inside one upgraded HTTP connection, so it should ride the tunnel unchanged.
+
+### 4a: interactive shell
+
+PTY exec in the agent (resize, signal forwarding), `hvm ssh` through a
+`ProxyCommand` stream to the guest's sshd, and the guest user convention that
+phase 2b deferred (what `--user` defaults to, how the data disk is owned).
+Nothing in 4a depends on phase 3; it can be pulled ahead of it if daily work
+stays on the host itself.
+
+### 4b: durable workspaces
+
+The separate data disk, rebuild without losing work (which is also how an
+agent upgrade reaches an existing workspace), offline disk resize, secrets
+delivery, port forwarding. Done when working in a workspace daily is pleasant.
+
+### 5: later
+
+Suspend and resume via same-host snapshots, egress policies,
+`devcontainer.json` import, prebuilt base images, multi-host scheduling if
+ever needed.
+
+## Open ordering decision
+
+The spec's order is 3 before 4a because the CLI is meant to run on a laptop.
+If work keeps happening on the host directly, 4a first gives a usable shell
+sooner. Undecided as of 2026-10-13.
