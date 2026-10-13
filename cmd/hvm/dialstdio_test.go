@@ -145,9 +145,39 @@ func TestDialStdioIgnoresContext(t *testing.T) {
 	assert.Equal(t, want, errb.String())
 }
 
+// TestDialStdioSocketAfterVerb runs the helper as a context's ssh does,
+// `hvm dial-stdio --socket PATH`: the flag after the verb names the socket,
+// over the global --socket and $HVM_SOCKET.
+func TestDialStdioSocketAfterVerb(t *testing.T) {
+	absent := filepath.Join(t.TempDir(), "absent.sock")
+	want := "hvm: dial unix " + absent + ": connect: no such file or directory\n"
+
+	var out, errb bytes.Buffer
+	code := run(ctx, []string{"dial-stdio", "--socket", absent}, &out, &errb, noEnv)
+	assert.Equal(t, 1, code)
+	assert.Equal(t, want, errb.String())
+	assert.Empty(t, out.String())
+
+	errb.Reset()
+	other := filepath.Join(t.TempDir(), "other.sock")
+	code = run(ctx, []string{"--socket", other, "dial-stdio", "--socket", absent}, &out, &errb, func(k string) string {
+		if k == "HVM_SOCKET" {
+			return other
+		}
+		return ""
+	})
+	assert.Equal(t, 1, code)
+	assert.Equal(t, want, errb.String())
+}
+
 func TestDialStdioExtraArgs(t *testing.T) {
 	var out, errb bytes.Buffer
 	assert.Equal(t, 2, run(ctx, []string{"dial-stdio", "extra"}, &out, &errb, noEnv))
+	assert.Contains(t, errb.String(), usage)
+	assert.Empty(t, out.String())
+
+	errb.Reset()
+	assert.Equal(t, 2, run(ctx, []string{"dial-stdio", "--socket", "/x.sock", "extra"}, &out, &errb, noEnv))
 	assert.Contains(t, errb.String(), usage)
 	assert.Empty(t, out.String())
 }

@@ -106,7 +106,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, getenv fu
 	// runs on the remote host and ignores --context, and context must work
 	// when $HVM_CONTEXT names a bad context.
 	if fs.Arg(0) == "dial-stdio" {
-		if fs.NArg() > 1 {
+		// A context's ssh runs `hvm dial-stdio --socket PATH`: --socket after
+		// the verb wins over the global one.
+		dfs := newFlagSet("dial-stdio", stderr)
+		dfs.StringVar(socket, "socket", *socket, "hvmd API socket on this machine")
+		if err := dfs.Parse(fs.Args()[1:]); err != nil {
+			return 2
+		}
+		if dfs.NArg() > 0 {
 			fmt.Fprint(stderr, usage)
 			return 2
 		}

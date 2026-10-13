@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -26,12 +27,22 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// fakeSSHMain is the fake ssh: mode "relay" is `hvm dial-stdio` against
-// $HVM_FAKE_SOCKET, mode "exitN" exits with status N. Its arguments, ssh's,
-// are ignored.
+// fakeSSHMain is the fake ssh: mode "relay" runs the remote command line ssh
+// was given, `hvm dial-stdio --socket PATH` after `-- HOST`, as sshd would,
+// with PATH replaced by $HVM_FAKE_SOCKET; mode "exitN" exits with status N.
 func fakeSSHMain(mode string) int {
 	if mode == "relay" {
-		return run(context.Background(), []string{"--socket", os.Getenv("HVM_FAKE_SOCKET"), "dial-stdio"}, os.Stdout, os.Stderr, os.Getenv)
+		args := os.Args[1:]
+		i := slices.Index(args, "--")
+		if i < 0 || len(args) < i+3 || args[i+2] != "hvm" {
+			fmt.Fprintf(os.Stderr, "fake ssh: no remote hvm command in %q\n", args)
+			return 2
+		}
+		remote := slices.Clone(args[i+3:])
+		if j := slices.Index(remote, "--socket"); j >= 0 && j+1 < len(remote) {
+			remote[j+1] = os.Getenv("HVM_FAKE_SOCKET")
+		}
+		return run(context.Background(), remote, os.Stdout, os.Stderr, os.Getenv)
 	}
 	if n, ok := strings.CutPrefix(mode, "exit"); ok {
 		if code, err := strconv.Atoi(n); err == nil {
