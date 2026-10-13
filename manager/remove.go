@@ -2,6 +2,7 @@ package manager
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"os"
 
@@ -12,8 +13,10 @@ import (
 // its user image and its record. A workspace in any other state fails with
 // ErrState unless force is set, in which case it is stopped first, as by Stop
 // with the default grace period; if that stop fails, for instance with
-// ErrStuck, its error is returned and nothing is removed. Failing to remove
-// the image is logged and otherwise ignored.
+// ErrStuck, its error is returned and nothing is removed. A stopped workspace
+// whose unit outlived its kill (see Stop) fails with ErrStuck while that
+// unit is still active, force or not, since its jail and tap are in use.
+// Failing to remove the image is logged and otherwise ignored.
 func (m *Manager) Remove(ctx context.Context, ownerUID int, name string, force bool) error {
 	unlock, err := m.lock(ownerUID, name)
 	if err != nil {
@@ -31,6 +34,9 @@ func (m *Manager) Remove(ctx context.Context, ownerUID int, name string, force b
 		if _, err := m.stop(ctx, w, 0); err != nil {
 			return err
 		}
+	}
+	if w, err = m.releaseStuck(ctx, w); err != nil {
+		return fmt.Errorf("remove: %w", err)
 	}
 	// Directory first: a crash in between leaves a record pointing at
 	// nothing rather than a directory no record accounts for.

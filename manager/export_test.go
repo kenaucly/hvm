@@ -12,3 +12,11 @@ func ShortenStopTimings(t testing.TB, d time.Duration) {
 	defaultStopGrace, killWait = d, d
 	t.Cleanup(func() { defaultStopGrace, killWait = grace, kill })
 }
+
+// ShortenConfigureTimeout sets the deadline of a boot's configure stage to d
+// until t ends.
+func ShortenConfigureTimeout(t testing.TB, d time.Duration) {
+	was := configureTimeout
+	configureTimeout = d
+	t.Cleanup(func() { configureTimeout = was })
+}

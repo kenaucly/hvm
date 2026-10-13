@@ -191,3 +191,36 @@ func TestRemoveForceKeepsUnitSurvivingKill(t *testing.T) {
 	assert.DirExists(t, filepath.Join(f.data, "vms", w.ID))
 	assert.NotContains(t, strings.Join(f.r.calls(), "\n"), "docker rmi")
 }
+
+func TestRemoveRefusesStuckUnit(t *testing.T) {
+	f := newFixture(t)
+	w := f.stuck(t, 1000, "demo")
+	f.r.show = []string{showActive}
+	before := len(f.r.calls())
+	err := f.m.Remove(ctx, 1000, "demo", false)
+	require.ErrorIs(t, err, ErrStuck)
+	row, err := f.st.GetByID(ctx, w.ID)
+	require.NoError(t, err, "the record is kept")
+	assert.Equal(t, "still active after kill", row.LastError)
+	assert.DirExists(t, filepath.Join(f.data, "vms", w.ID))
+	assert.DirExists(t, filepath.Join(f.chroot, "firecracker", w.ID))
+	calls := strings.Join(f.r.calls()[before:], "\n")
+	assert.NotContains(t, calls, "docker rmi")
+	assert.NotContains(t, calls, "ip link del")
+	err = f.m.Remove(ctx, 1000, "demo", true)
+	require.ErrorIs(t, err, ErrStuck, "force does not override a live unit")
+}
+
+func TestRemoveReleasesStuckUnitOnceGone(t *testing.T) {
+	f := newFixture(t)
+	w := f.stuck(t, 1000, "demo")
+	f.r.show = []string{showKilled}
+	require.NoError(t, f.m.Remove(ctx, 1000, "demo", false))
+	_, err := f.st.GetByID(ctx, w.ID)
+	require.ErrorIs(t, err, store.ErrNotFound)
+	assert.NoDirExists(t, filepath.Join(f.data, "vms", w.ID))
+	assert.NoDirExists(t, filepath.Join(f.chroot, "firecracker", w.ID))
+	calls := strings.Join(f.r.calls(), "\n")
+	assert.Contains(t, calls, "ip link del hvm0")
+	assert.Contains(t, calls, "docker rmi")
+}

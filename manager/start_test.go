@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kenaucly/hvm/api"
 	. "github.com/kenaucly/hvm/manager"
 	"github.com/kenaucly/hvm/store"
 	"github.com/kenaucly/hvm/vmm"
@@ -170,4 +171,94 @@ func TestStartCompletesAfterClientCancel(t *testing.T) {
 	assert.NotContains(t, strings.Join(f.r.calls(), "\n"), "systemctl kill")
 	assert.DirExists(t, filepath.Join(f.chroot, "firecracker", w.ID))
 	assert.Equal(t, "PUT /actions", rec.Last().Line())
+}
+
+func TestStartFailsWhenConfigureHangs(t *testing.T) {
+	ShortenConfigureTimeout(t, 100*time.Millisecond)
+	release := make(chan struct{})
+	rec := fcapitest.NewRecorderFunc(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut && r.URL.Path == "/machine-config" {
+			<-release // the VMM accepts the request and never answers
+		}
+	})
+	t.Cleanup(func() { close(release) }) // runs before the recorder's own Close
+	f := newFixtureWithRecorder(t, rec)
+	w := f.create(t, 1000, "demo")
+	f.r.show = []string{showActive}
+	f.r.afterKill = showKilled
+	done := make(chan error, 1)
+	go func() { _, err := f.m.Start(ctx, 1000, "demo"); done <- err }()
+	var err error
+	select {
+	case err = <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Start did not return: the configure stage has no deadline")
+	}
+	require.ErrorContains(t, err, "configure: ")
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	row, _ := f.st.GetByID(ctx, w.ID)
+	assert.Equal(t, "stopped", row.State)
+	assert.Contains(t, row.LastError, "configure: ")
+	calls := strings.Join(f.r.calls(), "\n")
+	assert.Contains(t, calls, "systemctl kill --signal=KILL hvm-vm-"+w.ID+".service")
+	assert.Contains(t, calls, "ip link del hvm0")
+	_, err = f.m.Stop(ctx, 1000, "demo", time.Second)
+	require.NoError(t, err, "the workspace lock was released")
+}
+
+// stuck creates owner's workspace name, starts it and stops it with a unit
+// that outlives SIGKILL, returning the row recorded "still active after kill".
+func (f *fixture) stuck(t *testing.T, owner int, name string) api.Workspace {
+	t.Helper()
+	ShortenStopTimings(t, 100*time.Millisecond)
+	w := f.running(t, owner, name)
+	f.r.show = []string{showActive}
+	f.r.afterKill = showActive
+	_, err := f.m.Stop(ctx, owner, name, 50*time.Millisecond)
+	require.ErrorIs(t, err, ErrStuck)
+	f.r.afterKill = ""
+	return w
+}
+
+func TestStartRefusesStuckUnit(t *testing.T) {
+	f := newFixture(t)
+	w := f.stuck(t, 1000, "demo")
+	f.r.show = []string{showActive} // the old VM is still alive
+	before := len(f.r.calls())
+	_, err := f.m.Start(ctx, 1000, "demo")
+	require.ErrorIs(t, err, ErrStuck)
+	row, _ := f.st.GetByID(ctx, w.ID)
+	assert.Equal(t, "stopped", row.State)
+	assert.Equal(t, "still active after kill", row.LastError)
+	after := strings.Join(f.r.calls()[before:], "\n")
+	assert.NotContains(t, after, "systemd-run")
+	assert.NotContains(t, after, "ip link del")
+	assert.DirExists(t, filepath.Join(f.chroot, "firecracker", w.ID), "the jail stays under the live VM")
+}
+
+func TestStartRefusesStuckUnitWithUnreadableStatus(t *testing.T) {
+	f := newFixture(t)
+	f.stuck(t, 1000, "demo")
+	f.r.fail("systemctl show", errors.New("Failed to connect to bus"))
+	_, err := f.m.Start(ctx, 1000, "demo")
+	require.ErrorIs(t, err, ErrStuck)
+	assert.ErrorContains(t, err, "Failed to connect to bus")
+	assert.NotContains(t, strings.Join(f.r.calls(), "\n"), "systemd-run hvm")
+}
+
+func TestStartReleasesStuckUnitOnceGone(t *testing.T) {
+	f := newFixture(t)
+	f.stuck(t, 1000, "demo")
+	f.r.show = []string{showKilled, showActive} // the old VM has died; the new one is active
+	before := len(f.r.calls())
+	got, err := f.m.Start(ctx, 1000, "demo")
+	require.NoError(t, err)
+	assert.Equal(t, "running", got.State)
+	assert.Empty(t, got.LastError)
+	calls := f.r.calls()[before:]
+	require.True(t, strings.HasPrefix(calls[0], "systemctl show"), "the old unit is checked before anything is touched: %q", calls[0])
+	del := slices.Index(calls, "ip link del hvm0")
+	run := slices.IndexFunc(calls, func(c string) bool { return strings.HasPrefix(c, "systemd-run") })
+	require.GreaterOrEqual(t, del, 0, "the old tap is released")
+	require.Greater(t, run, del, "before the new VM is launched")
 }

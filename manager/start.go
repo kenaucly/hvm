@@ -24,13 +24,19 @@ const (
 	statusPoll = 200 * time.Millisecond
 )
 
+// configureTimeout bounds a boot's configure stage: five API calls to a
+// Firecracker that already answered /version. A VMM that accepts them and
+// never answers must not hold the workspace lock for good.
+var configureTimeout = 10 * time.Second
+
 // Start boots ownerUID's stopped workspace called name as the transient unit
 // hvm-vm-<id> and returns it running. A workspace in any other state fails
-// with ErrState. Once the workspace is recorded starting, the boot runs to
-// the end even if ctx is cancelled: it is bounded, and the VM outlives the
-// request. A failed start is undone, the workspace is left stopped with the
-// error, prefixed by its stage, as its last error, and that error is
-// returned.
+// with ErrState; one whose previous unit outlived its kill and is still
+// active fails with ErrStuck, and nothing is touched (see Stop). Once the
+// workspace is recorded starting, the boot runs to the end even if ctx is
+// cancelled: it is bounded, and the VM outlives the request. A failed start
+// is undone, the workspace is left stopped with the error, prefixed by its
+// stage, as its last error, and that error is returned.
 func (m *Manager) Start(ctx context.Context, ownerUID int, name string) (api.Workspace, error) {
 	unlock, err := m.lock(ownerUID, name)
 	if err != nil {
@@ -43,6 +49,9 @@ func (m *Manager) Start(ctx context.Context, ownerUID int, name string) (api.Wor
 	}
 	if w.State != store.StateStopped {
 		return api.Workspace{}, stateError(w.State)
+	}
+	if w, err = m.releaseStuck(ctx, w); err != nil {
+		return api.Workspace{}, fmt.Errorf("start: %w", err)
 	}
 	if err := m.st.SetState(ctx, w.ID, store.StateStarting, ""); err != nil {
 		return api.Workspace{}, err
@@ -117,7 +126,9 @@ func (m *Manager) boot(ctx context.Context, r run.Runner, w store.Workspace) (la
 	if err := waitForAPI(ctx, r, unit, client); err != nil {
 		return true, fmt.Errorf("wait for api: %w", err)
 	}
-	if err := vmm.Configure(ctx, client, vmm.MachineConfig{
+	cfgCtx, cancel := context.WithTimeout(ctx, configureTimeout)
+	defer cancel()
+	if err := vmm.Configure(cfgCtx, client, vmm.MachineConfig{
 		VCPUs:     w.VCPUs,
 		MemoryMiB: w.MemoryMiB,
 		BootArgs:  vmm.DefaultBootArgs(runtime.GOARCH),

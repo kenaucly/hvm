@@ -117,6 +117,32 @@ func (m *Manager) keepStuck(ctx context.Context, r run.Runner, w store.Workspace
 	return m.st.SetState(ctx, w.ID, store.StateStopped, stuckLastError)
 }
 
+// releaseStuck handles a stopped workspace whose unit outlived its kill, as
+// recorded by keepStuck; any other workspace is returned unchanged. While
+// that unit is still active, or its status cannot be read, it fails with
+// ErrStuck and touches nothing: the VM may still be using the jail and tap.
+// Once the unit is gone it releases them with cleanup, clears the last
+// error and returns the updated record.
+func (m *Manager) releaseStuck(ctx context.Context, w store.Workspace) (store.Workspace, error) {
+	if w.State != store.StateStopped || w.LastError != stuckLastError {
+		return w, nil
+	}
+	r := m.cfg.NewRunner(nil)
+	unit := vmunit.UnitName(w.ID)
+	status, err := vmunit.GetStatus(ctx, r, unit)
+	if err != nil {
+		return w, fmt.Errorf("%s: %w: unit status: %w", unit, ErrStuck, err)
+	}
+	if status.Active {
+		return w, fmt.Errorf("%s: %w", unit, ErrStuck)
+	}
+	m.cleanup(ctx, w)
+	if err := m.st.SetState(ctx, w.ID, store.StateStopped, ""); err != nil {
+		return w, err
+	}
+	return m.st.GetByID(ctx, w.ID)
+}
+
 // killAndWait sends SIGKILL to unit, logging a failure, and waits up to
 // killWait for it to exit, returning what waitInactive returns.
 func killAndWait(ctx context.Context, r run.Runner, unit string) (vmunit.Status, error) {

@@ -33,7 +33,8 @@ var (
 	// ErrStuck reports that a workspace's unit was still active, or its
 	// status could not be read, after it was killed. The workspace is
 	// recorded stopped with last error "still active after kill", and its
-	// jail and tap are left in place for the operator.
+	// jail and tap are left in place for the operator; Start and Remove
+	// refuse it with ErrStuck until the unit is gone, then release both.
 	ErrStuck = errors.New("unit still active after kill")
 )
 
