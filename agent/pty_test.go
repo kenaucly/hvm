@@ -139,6 +139,38 @@ func TestPtySignalKillsShellWithForegroundJob(t *testing.T) {
 	assert.NotContains(t, string(out), "survived")
 }
 
+// SIGTERM, the disconnect path's first signal, reaches a pty session as a
+// hangup: an interactive shell ignores SIGTERM but ends on SIGHUP at once,
+// taking its foreground job with it.
+func TestPtySigtermHangsUpShellWithForegroundJob(t *testing.T) {
+	needPty(t)
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("bash not found:", err)
+	}
+	p := start(t, wire.ExecRequest{Argv: []string{"bash", "--norc", "-i", "-c", "sleep 30; echo survived"}, User: self(t), Pty: true})
+	var out []byte
+	read := make(chan struct{})
+	go func() { out, _ = io.ReadAll(p.Stdout()); close(read) }()
+	time.Sleep(200 * time.Millisecond)
+	require.NoError(t, p.Signal(syscall.SIGTERM))
+
+	type waited struct {
+		code int
+		err  error
+	}
+	done := make(chan waited, 1)
+	go func() { code, err := p.Wait(); done <- waited{code, err} }()
+	select {
+	case w := <-done:
+		require.NoError(t, w.err)
+		assert.Equal(t, 129, w.code)
+	case <-time.After(2 * time.Second):
+		t.Fatal("bash did not end within 2s of SIGTERM")
+	}
+	<-read
+	assert.NotContains(t, string(out), "survived")
+}
+
 func TestPtyWaitClosesMasterHeldByEscapedChild(t *testing.T) {
 	needPty(t)
 	if _, err := exec.LookPath("setsid"); err != nil {

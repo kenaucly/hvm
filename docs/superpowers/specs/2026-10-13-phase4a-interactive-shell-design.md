@@ -40,7 +40,7 @@ Flow control: the agent sends `Credit{262144}` right after accepting an `Exec`, 
 
 ## The agent (`agent`, `cmd/hvm-agent`)
 
-**PTY sessions.** `ExecRunner.Start` with `Pty` opens a pty pair with `golang.org/x/sys/unix` (`posix_openpt`, grant, unlock, `TIOCSWINSZ` with the request's size), starts the command with the slave as stdin, stdout and stderr, `Setsid` and `Setctty`, and `TERM` from the request (`xterm` when empty). `Process` gains `Resize(rows, cols uint16) error`, a no-op without a pty. Output is read from the master; `EIO` on the master after the child exits is the normal end. The disconnect path is unchanged (SIGTERM, SIGKILL after 5 s, `Wait` closes the master so an escaped child's next write fails). `Signal` with a pty sends to the session leader's process group, as it does for pipes; the disconnect path must end the whole session, including a job-control shell whose foreground job has died. The agent's user lookup accepts a numeric uid as well as a name.
+**PTY sessions.** `ExecRunner.Start` with `Pty` opens a pty pair with `golang.org/x/sys/unix` (`posix_openpt`, grant, unlock, `TIOCSWINSZ` with the request's size), starts the command with the slave as stdin, stdout and stderr, `Setsid` and `Setctty`, and `TERM` from the request (`xterm` when empty). `Process` gains `Resize(rows, cols uint16) error`, a no-op without a pty. Output is read from the master; `EIO` on the master after the child exits is the normal end. The disconnect path sends SIGHUP instead of SIGTERM to a pty session, as a terminal hangup would, then SIGKILL after 5 s as for pipes; `Wait` closes the master so an escaped child's next write fails. `Signal` with a pty sends to the session leader's process group, as it does for pipes; the disconnect path must end the whole session, including a job-control shell whose foreground job has died. The agent's user lookup accepts a numeric uid as well as a name.
 
 **Connect sessions.** After `Hello`, a `Connect` frame makes `Serve` dial `127.0.0.1:port` with a 5 s timeout and answer `Connected`, or `Error` with `connect 127.0.0.1:22: connection refused` (the dial error's text) and end the session. After `Connected` it copies bytes both ways until either side closes, then closes the other. The relay closes both ends when either direction ends, so a host must not rely on a half-close to collect the guest's reply (a note for the 4a-2 `dial-guest` design). Nothing is interpreted. The accept loop, EMFILE handling and session accounting are shared with exec.
 
@@ -131,7 +131,7 @@ Paths are absolute. A re-created workspace changes its host key; `hvm ssh` and `
 | `Connect` for a port other than 22 | 400 `port 22 only` |
 | Guest refuses the connect | 502 `connect 127.0.0.1:22: connection refused`; `dial-guest` prints it, `ssh` exits 255 |
 | `hvm exec -t` off a terminal | `hvm: --tty needs a terminal`, exit 2 |
-| Host closes a pty exec | SIGTERM, SIGKILL after 5 s, as today |
+| Host closes a pty exec | SIGHUP, SIGKILL after 5 s |
 | Stdin beyond the credit window | `Error` `stdin window exceeded`, session ends, `hvm` exits 125 |
 | 33rd open session (exec or connect) for one owner | 403 `quota exceeded: sessions: 32 open` |
 | `hvm stop` during an exec | `hvm: connection to guest lost`, exit 125, every time |

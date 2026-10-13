@@ -233,6 +233,9 @@ repository root:
     `exit 3` exits `hvm` with 3.
 15. `hvm stop demo` during `hvm exec demo -- sleep 300` prints
     `connection to guest lost`, exit 125, in 10 of 10 runs.
+16. Killing the CLI during `hvm exec -t demo -- bash` with `sleep 100` running
+    at its prompt leaves neither `bash` nor `sleep` in the guest:
+    `hvm exec demo -- pgrep -x sleep` exits 1 within 3 s.
 
 Phase 4a-2 will add checks 15 to 17 and renumber the stop check to 18.
 

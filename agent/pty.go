@@ -141,8 +141,13 @@ func (p *ptyProcess) Wait() (int, error) {
 
 // Signal sends sig to the command's process group, which with Setsid is the
 // session leader's own group, the same target pipes use; a group that is
-// already gone is not an error.
+// already gone is not an error. A pty session is ended the way a terminal
+// hangup would end it, so SIGTERM is sent as SIGHUP, which an interactive
+// shell honours and forwards to its jobs; other signals pass through.
 func (p *ptyProcess) Signal(sig syscall.Signal) error {
+	if sig == syscall.SIGTERM {
+		sig = syscall.SIGHUP
+	}
 	return signalGroup(p.cmd.Process.Pid, sig)
 }
 
