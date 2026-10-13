@@ -65,6 +65,7 @@ func parseFlags(args []string) (config, error) {
 	fs.IntVar(&c.quota.VCPUs, "max-vcpus", 0, "vCPUs one user's workspaces may add up to (0: unlimited)")
 	fs.IntVar(&c.quota.MemoryMiB, "max-memory-mib", 0, "MiB of memory one user's workspaces may add up to (0: unlimited)")
 	fs.IntVar(&c.quota.DiskGiB, "max-disk-gib", 0, "GiB of disk one user's workspaces may add up to (0: unlimited)")
+	fs.IntVar(&c.quota.Execs, "max-execs", 32, "exec sessions one user may have open (0: unlimited)")
 	if err := fs.Parse(args); err != nil {
 		return config{}, err
 	}
@@ -78,8 +79,8 @@ func parseFlags(args []string) (config, error) {
 		err = fmt.Errorf("--max-context must be at least 1, got %d", c.maxContext)
 	case c.maxContext > maxContextLimit:
 		err = fmt.Errorf("--max-context must be at most %d (1 TiB), got %d", int64(maxContextLimit), c.maxContext)
-	case c.quota.Workspaces < 0 || c.quota.VCPUs < 0 || c.quota.MemoryMiB < 0 || c.quota.DiskGiB < 0:
-		err = errors.New("--max-workspaces, --max-vcpus, --max-memory-mib and --max-disk-gib must not be negative")
+	case c.quota.Workspaces < 0 || c.quota.VCPUs < 0 || c.quota.MemoryMiB < 0 || c.quota.DiskGiB < 0 || c.quota.Execs < 0:
+		err = errors.New("--max-workspaces, --max-vcpus, --max-memory-mib, --max-disk-gib and --max-execs must not be negative")
 	}
 	if err != nil {
 		fmt.Fprintln(fs.Output(), err)

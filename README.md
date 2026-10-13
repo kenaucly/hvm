@@ -43,9 +43,11 @@ guest agent baked into every image at create; hvmd refuses to start without
 it), `--poll-interval` (`2s`, how often running
 VMs are checked), `--max-context` (1 GiB, the build context limit) and the
 per-user quotas `--max-workspaces`, `--max-vcpus`, `--max-memory-mib` and
-`--max-disk-gib` (all unlimited by default). A quota counts every workspace
-the user has, running or stopped; a create that would pass one fails with
-`quota exceeded`.
+`--max-disk-gib` (all unlimited by default) and `--max-execs` (32, the exec
+sessions one user may have open at once across their workspaces; 0 for
+unlimited). A quota counts every workspace the user has, running or stopped;
+a create that would pass one fails with `quota exceeded`. An exec past the cap
+fails with `quota exceeded: execs: 32 open`.
 
 ## Use the CLI
 
