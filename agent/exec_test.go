@@ -1,0 +1,181 @@
+package agent_test
+
+import (
+	"context"
+	"io"
+	"os"
+	"os/user"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/kenaucly/hvm/agent"
+	"github.com/kenaucly/hvm/agent/wire"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// self is the user the exec tests run commands as: the test's own user, or
+// "" (root) when the test runs as root.
+func self(t *testing.T) string {
+	t.Helper()
+	u, err := user.Current()
+	require.NoError(t, err)
+	if u.Uid == "0" {
+		return ""
+	}
+	return u.Username
+}
+
+// current is the record of the user commands run as.
+func current(t *testing.T) *user.User {
+	t.Helper()
+	u, err := user.Current()
+	require.NoError(t, err)
+	return u
+}
+
+// result is what a finished command produced.
+type result struct {
+	stdout, stderr string
+	code           int
+	err            error
+}
+
+// collect reads p's outputs to their end, then waits for it, as Serve does.
+func collect(t *testing.T, p agent.Process) result {
+	t.Helper()
+	var (
+		wg       sync.WaitGroup
+		out, ebs []byte
+	)
+	wg.Add(2)
+	go func() { defer wg.Done(); out, _ = io.ReadAll(p.Stdout()) }()
+	go func() { defer wg.Done(); ebs, _ = io.ReadAll(p.Stderr()) }()
+	wg.Wait()
+	code, err := p.Wait()
+	return result{stdout: string(out), stderr: string(ebs), code: code, err: err}
+}
+
+func start(t *testing.T, req wire.ExecRequest) agent.Process {
+	t.Helper()
+	p, err := agent.ExecRunner{Hostname: "ws"}.Start(context.Background(), req)
+	require.NoError(t, err)
+	return p
+}
+
+func TestExecRunnerExitCodeAndOutput(t *testing.T) {
+	p := start(t, wire.ExecRequest{Argv: []string{"sh", "-c", "echo out; echo err >&2; exit 3"}, User: self(t)})
+	require.NoError(t, p.Stdin().Close())
+	r := collect(t, p)
+	require.NoError(t, r.err)
+	assert.Equal(t, "out\n", r.stdout)
+	assert.Equal(t, "err\n", r.stderr)
+	assert.Equal(t, 3, r.code)
+}
+
+func TestExecRunnerStdinAndEnv(t *testing.T) {
+	u := current(t)
+	p := start(t, wire.ExecRequest{
+		Argv: []string{"sh", "-c", `cat; echo "$PATH|$HOME|$USER|$LANG|$HVM_WORKSPACE|$PWD"; env`},
+		User: self(t),
+		Dir:  "/",
+	})
+	_, err := p.Stdin().Write([]byte("in\n"))
+	require.NoError(t, err)
+	require.NoError(t, p.Stdin().Close())
+	r := collect(t, p)
+	require.NoError(t, r.err)
+	require.Equal(t, 0, r.code, r.stderr)
+
+	head := "in\n/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin|" + u.HomeDir + "|" + u.Username + "|C.UTF-8|ws|/\n"
+	require.True(t, strings.HasPrefix(r.stdout, head), "stdout %q", r.stdout)
+
+	var keys []string
+	for _, line := range strings.Split(strings.TrimSuffix(strings.TrimPrefix(r.stdout, head), "\n"), "\n") {
+		key, _, _ := strings.Cut(line, "=")
+		switch key {
+		case "PWD", "OLDPWD", "SHLVL", "_":
+			continue
+		}
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	assert.Equal(t, []string{"HOME", "HVM_WORKSPACE", "LANG", "PATH", "USER"}, keys)
+}
+
+func TestExecRunnerSignalIs128Plus(t *testing.T) {
+	p := start(t, wire.ExecRequest{Argv: []string{"sleep", "30"}, User: self(t)})
+	require.NoError(t, p.Signal(syscall.SIGTERM))
+	r := collect(t, p)
+	require.NoError(t, r.err)
+	assert.Equal(t, 143, r.code)
+}
+
+func TestExecRunnerSignalsTheGroup(t *testing.T) {
+	p := start(t, wire.ExecRequest{Argv: []string{"sh", "-c", "sleep 30 & wait"}, User: self(t)})
+	// Let sh start its child before the group is killed.
+	time.Sleep(100 * time.Millisecond)
+	require.NoError(t, p.Signal(syscall.SIGKILL))
+
+	done := make(chan result, 1)
+	go func() { done <- collect(t, p) }()
+	select {
+	case r := <-done:
+		require.NoError(t, r.err)
+		assert.Equal(t, 137, r.code)
+	case <-time.After(2 * time.Second):
+		t.Fatal("the command did not end within 2s of a group SIGKILL")
+	}
+	// The group is gone: signalling it again is not an error.
+	assert.NoError(t, p.Signal(syscall.SIGKILL))
+}
+
+func TestExecRunnerUnknownUser(t *testing.T) {
+	_, err := agent.ExecRunner{}.Start(context.Background(), wire.ExecRequest{Argv: []string{"id"}, User: "no-such-user-hvm"})
+	assert.EqualError(t, err, `unknown user "no-such-user-hvm"`)
+}
+
+func TestExecRunnerMissingDir(t *testing.T) {
+	_, err := agent.ExecRunner{}.Start(context.Background(), wire.ExecRequest{
+		Argv: []string{"pwd"}, User: self(t), Dir: filepath.Join(t.TempDir(), "nope"),
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "no such file")
+}
+
+func TestExecRunnerDirNotADirectory(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "file")
+	require.NoError(t, os.WriteFile(file, nil, 0o644))
+
+	_, err := agent.ExecRunner{}.Start(context.Background(), wire.ExecRequest{Argv: []string{"pwd"}, User: self(t), Dir: file})
+	assert.EqualError(t, err, "dir "+file+": not a directory")
+}
+
+func TestExecRunnerNotFound(t *testing.T) {
+	_, err := agent.ExecRunner{}.Start(context.Background(), wire.ExecRequest{Argv: []string{"definitely-not-a-command"}, User: self(t)})
+	assert.EqualError(t, err, "definitely-not-a-command: not found in PATH")
+}
+
+func TestExecRunnerDefaultDirIsHomeThenRoot(t *testing.T) {
+	want := current(t).HomeDir
+	if fi, err := os.Stat(want); err != nil || !fi.IsDir() {
+		want = "/"
+	}
+	p := start(t, wire.ExecRequest{Argv: []string{"pwd"}, User: self(t)})
+	r := collect(t, p)
+	require.NoError(t, r.err)
+	assert.Equal(t, want+"\n", r.stdout)
+}
+
+func TestExecRunnerIgnoresTheAgentsPath(t *testing.T) {
+	t.Setenv("PATH", "/nonexistent")
+	p := start(t, wire.ExecRequest{Argv: []string{"sh", "-c", "echo $0"}, User: self(t)})
+	r := collect(t, p)
+	require.NoError(t, r.err)
+	assert.Equal(t, "sh\n", r.stdout, "argv[0] stays as the request spelled it")
+}
