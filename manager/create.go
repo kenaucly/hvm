@@ -46,7 +46,7 @@ func (m *Manager) Create(ctx context.Context, ownerUID int, cs api.CreateSpec, b
 	}
 	defer unlock()
 
-	w, err := m.st.Create(ctx, store.Workspace{
+	w, err := m.insert(ctx, store.Workspace{
 		Name:               sp.Name,
 		OwnerUID:           ownerUID,
 		VCPUs:              sp.Resources.VCPUs,
@@ -75,6 +75,51 @@ func (m *Manager) Create(ctx context.Context, ownerUID int, cs api.CreateSpec, b
 		return api.Workspace{}, errors.Join(err, os.RemoveAll(m.dir(w.ID)), m.st.Delete(cleanup, w.ID))
 	}
 	return toAPI(w), nil
+}
+
+// insert records w once its owner's quota allows it, holding createMu
+// across the check and the insert.
+func (m *Manager) insert(ctx context.Context, w store.Workspace) (store.Workspace, error) {
+	m.createMu.Lock()
+	defer m.createMu.Unlock()
+	if err := m.checkQuota(ctx, w); err != nil {
+		return store.Workspace{}, err
+	}
+	return m.st.Create(ctx, w)
+}
+
+// checkQuota fails with ErrQuota if adding w to its owner's workspaces would
+// pass a limit of the Manager's Quota.
+func (m *Manager) checkQuota(ctx context.Context, w store.Workspace) error {
+	q := m.cfg.Quota
+	if q == (Quota{}) {
+		return nil
+	}
+	rows, err := m.st.List(ctx, w.OwnerUID, false)
+	if err != nil {
+		return err
+	}
+	var used Quota
+	for _, r := range rows {
+		used.Workspaces++
+		used.VCPUs += r.VCPUs
+		used.MemoryMiB += r.MemoryMiB
+		used.DiskGiB += r.DiskGiB
+	}
+	for _, l := range []struct {
+		name                 string
+		limit, used, request int
+	}{
+		{"workspaces", q.Workspaces, used.Workspaces, 1},
+		{"vcpus", q.VCPUs, used.VCPUs, w.VCPUs},
+		{"memory_mib", q.MemoryMiB, used.MemoryMiB, w.MemoryMiB},
+		{"disk_gib", q.DiskGiB, used.DiskGiB, w.DiskGiB},
+	} {
+		if l.limit > 0 && l.used+l.request > l.limit {
+			return fmt.Errorf("%w: %s: %d in use, %d requested, limit %d", ErrQuota, l.name, l.used, l.request, l.limit)
+		}
+	}
+	return nil
 }
 
 // build turns the build context into w's root disk at <dir>/rootfs.ext4,

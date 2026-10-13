@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kenaucly/hvm/manager"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -18,10 +19,13 @@ func TestParseFlagsDefaults(t *testing.T) {
 	assert.Equal(t, "/opt/hvm/bin/jailer", c.jailer)
 	assert.Equal(t, 2*time.Second, c.pollInterval)
 	assert.Equal(t, int64(1<<30), c.maxContext)
-	c, err = parseFlags([]string{"--poll-interval", "500ms", "--max-context", "1024"})
+	assert.Equal(t, manager.Quota{}, c.quota, "no quota by default")
+	c, err = parseFlags([]string{"--poll-interval", "500ms", "--max-context", "1024",
+		"--max-workspaces", "3", "--max-vcpus", "8", "--max-memory-mib", "8192", "--max-disk-gib", "100"})
 	require.NoError(t, err)
 	assert.Equal(t, 500*time.Millisecond, c.pollInterval)
 	assert.Equal(t, int64(1024), c.maxContext)
+	assert.Equal(t, manager.Quota{Workspaces: 3, VCPUs: 8, MemoryMiB: 8192, DiskGiB: 100}, c.quota)
 }
 
 func TestParseFlagsRejects(t *testing.T) {
@@ -32,6 +36,10 @@ func TestParseFlagsRejects(t *testing.T) {
 		{"--max-context", "-5"},
 		{"--max-context", "1099511627777"}, // 1<<40 + 1
 		{"--poll-interval", "soon"},
+		{"--max-workspaces", "-1"},
+		{"--max-vcpus", "-1"},
+		{"--max-memory-mib", "-1"},
+		{"--max-disk-gib", "-1"},
 		{"--no-such-flag"},
 		{"extra"},
 	} {

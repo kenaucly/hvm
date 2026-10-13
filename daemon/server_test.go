@@ -154,6 +154,30 @@ func serveCancel(t *testing.T, fm *fakeManager, cfg Config) (*http.Client, func(
 	return c, stop
 }
 
+// serveRaw is serveCancel for tests that speak to the socket themselves; it
+// returns the socket path.
+func serveRaw(t *testing.T, cfg Config) (string, func() error) {
+	t.Helper()
+	fm := &fakeManager{t: t}
+	path := filepath.Join(t.TempDir(), "hvmd.sock")
+	ln, err := Listen(path)
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- New(fm, cfg).Serve(ctx, ln) }()
+	stop := func() error {
+		cancel()
+		select {
+		case err := <-done:
+			return err
+		case <-time.After(15 * time.Second):
+			return errors.New("Serve did not return")
+		}
+	}
+	t.Cleanup(func() { assert.NoError(t, stop()) })
+	return path, stop
+}
+
 // multipartBody builds a create request body from parts given as form name
 // and content.
 func multipartBody(t *testing.T, parts ...[2]string) (*bytes.Buffer, string) {
@@ -294,6 +318,40 @@ func TestErrorMapping(t *testing.T) {
 	defer resp.Body.Close()
 	assert.Equal(t, 409, resp.StatusCode)
 	assert.Equal(t, "wrong workspace state: workspace is running", decodeError(t, resp))
+}
+
+func TestQuotaIsForbidden(t *testing.T) {
+	c := serve(t, &fakeManager{start: func(int, string) (api.Workspace, error) {
+		return api.Workspace{}, fmt.Errorf("%w: vcpus: 4 in use, 2 requested, limit 4", manager.ErrQuota)
+	}})
+	resp, err := c.Post("http://hvmd/v1/workspaces/demo/start", "", nil)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	assert.Equal(t, 403, resp.StatusCode)
+	assert.Equal(t, "quota exceeded: vcpus: 4 in use, 2 requested, limit 4", decodeError(t, resp))
+}
+
+func TestSilentConnectionIsClosedAfterReadHeaderTimeout(t *testing.T) {
+	path, _ := serveRaw(t, Config{Version: testVersion, ReadHeaderTimeout: 200 * time.Millisecond})
+	conn, err := net.Dial("unix", path)
+	require.NoError(t, err)
+	defer conn.Close()
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
+	_, err = conn.Read(make([]byte, 1))
+	require.ErrorIs(t, err, io.EOF, "the daemon closes a connection that sends no request")
+}
+
+func TestIdleConnectionIsClosedAfterIdleTimeout(t *testing.T) {
+	path, _ := serveRaw(t, Config{Version: testVersion, IdleTimeout: 200 * time.Millisecond})
+	conn, err := net.Dial("unix", path)
+	require.NoError(t, err)
+	defer conn.Close()
+	_, err = io.WriteString(conn, "GET /v1/version HTTP/1.1\r\nHost: hvmd\r\n\r\n")
+	require.NoError(t, err)
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
+	buf, err := io.ReadAll(conn) // the response, then EOF once the connection has idled out
+	require.NoError(t, err)
+	assert.Contains(t, string(buf), "HTTP/1.1 200")
 }
 
 func TestStopGraceAndDeleteForce(t *testing.T) {

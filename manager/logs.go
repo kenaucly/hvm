@@ -17,7 +17,8 @@ import (
 const logPoll = 250 * time.Millisecond
 
 // Logs writes the console log of ownerUID's workspace called name to w from
-// the start; a workspace that has never booted has an empty log. With follow
+// the start; the log is the latest boot's, and a workspace that has never
+// booted has an empty log. With follow
 // it then polls the log every 250 ms for new bytes, and returns nil once the
 // workspace is stopped and no bytes remain, or when ctx is done. After each
 // write it flushes w if w is an http.Flusher.

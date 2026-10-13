@@ -1,0 +1,4 @@
+name: demo
+resources:
+  vcpus: 4
+  disk_gib: 20

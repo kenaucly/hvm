@@ -42,11 +42,13 @@ type config struct {
 	jailer       string
 	pollInterval time.Duration
 	maxContext   int64
+	quota        manager.Quota
 }
 
 // parseFlags parses hvmd's command line, reporting errors and the usage to
 // stderr. It rejects positional arguments, a poll interval that is not
-// positive and a context limit below one byte or above 1 TiB.
+// positive, a context limit below one byte or above 1 TiB and a negative
+// quota.
 func parseFlags(args []string) (config, error) {
 	var c config
 	fs := flag.NewFlagSet("hvmd", flag.ContinueOnError)
@@ -57,6 +59,10 @@ func parseFlags(args []string) (config, error) {
 	fs.StringVar(&c.jailer, "jailer", "/opt/hvm/bin/jailer", "jailer binary")
 	fs.DurationVar(&c.pollInterval, "poll-interval", 2*time.Second, "how often running VMs' units are polled")
 	fs.Int64Var(&c.maxContext, "max-context", 1<<30, "byte limit on an uploaded build context")
+	fs.IntVar(&c.quota.Workspaces, "max-workspaces", 0, "workspaces one user may have (0: unlimited)")
+	fs.IntVar(&c.quota.VCPUs, "max-vcpus", 0, "vCPUs one user's workspaces may add up to (0: unlimited)")
+	fs.IntVar(&c.quota.MemoryMiB, "max-memory-mib", 0, "MiB of memory one user's workspaces may add up to (0: unlimited)")
+	fs.IntVar(&c.quota.DiskGiB, "max-disk-gib", 0, "GiB of disk one user's workspaces may add up to (0: unlimited)")
 	if err := fs.Parse(args); err != nil {
 		return config{}, err
 	}
@@ -70,6 +76,8 @@ func parseFlags(args []string) (config, error) {
 		err = fmt.Errorf("--max-context must be at least 1, got %d", c.maxContext)
 	case c.maxContext > maxContextLimit:
 		err = fmt.Errorf("--max-context must be at most %d (1 TiB), got %d", int64(maxContextLimit), c.maxContext)
+	case c.quota.Workspaces < 0 || c.quota.VCPUs < 0 || c.quota.MemoryMiB < 0 || c.quota.DiskGiB < 0:
+		err = errors.New("--max-workspaces, --max-vcpus, --max-memory-mib and --max-disk-gib must not be negative")
 	}
 	if err != nil {
 		fmt.Fprintln(fs.Output(), err)
@@ -135,6 +143,7 @@ func serve(ctx context.Context, c config) error {
 		FirecrackerVersion: fcVersion,
 		MaxContext:         c.maxContext,
 		PollInterval:       c.pollInterval,
+		Quota:              c.quota,
 		NewRunner:          func(w io.Writer) run.Runner { return run.Exec{Stdout: w, Stderr: w} },
 		APISocket:          func(j *vmm.Jail) string { return j.SocketPath },
 	}, st)

@@ -103,6 +103,41 @@ func TestCreateFailureBeforeBuildSkipsImageRemoval(t *testing.T) {
 	assert.NotContains(t, strings.Join(f.r.calls(), "\n"), "docker rmi")
 }
 
+func TestCreateQuota(t *testing.T) {
+	f := newFixture(t)
+	f.m = New(f.cfgWith(func(c *Config) { c.Quota = Quota{Workspaces: 2, VCPUs: 4, MemoryMiB: 6144, DiskGiB: 25} }), f.st)
+	one := api.Resources{VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10}
+	_, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "a", Resources: one}, contextTar(t), io.Discard)
+	require.NoError(t, err)
+	for name, cs := range map[string]api.CreateSpec{
+		"vcpus":      {Name: "b", Resources: api.Resources{VCPUs: 3, MemoryMiB: 256, DiskGiB: 1}},
+		"memory_mib": {Name: "b", Resources: api.Resources{VCPUs: 1, MemoryMiB: 4097, DiskGiB: 1}},
+		"disk_gib":   {Name: "b", Resources: api.Resources{VCPUs: 1, MemoryMiB: 256, DiskGiB: 16}},
+	} {
+		_, err := f.m.Create(ctx, 1000, cs, contextTar(t), io.Discard)
+		require.ErrorIs(t, err, ErrQuota, name)
+		assert.ErrorContains(t, err, name+": ", name)
+	}
+	_, err = f.m.Create(ctx, 1000, api.CreateSpec{Name: "b", Resources: one}, contextTar(t), io.Discard)
+	require.NoError(t, err, "exactly at the limit is allowed")
+	_, err = f.m.Create(ctx, 1000, api.CreateSpec{Name: "c", Resources: api.Resources{VCPUs: 1, MemoryMiB: 256, DiskGiB: 1}}, contextTar(t), io.Discard)
+	require.ErrorIs(t, err, ErrQuota)
+	assert.ErrorContains(t, err, "workspaces: 2 in use, 1 requested, limit 2")
+	_, err = f.st.Get(ctx, 1000, "c")
+	assert.ErrorIs(t, err, store.ErrNotFound, "nothing was recorded")
+	_, err = f.m.Create(ctx, 1001, api.CreateSpec{Name: "a", Resources: one}, contextTar(t), io.Discard)
+	require.NoError(t, err, "the quota is per owner")
+	assert.NotContains(t, strings.Join(f.r.calls(), "\n"), "hvm/1000/c:user", "no build was attempted")
+}
+
+func TestCreateWithoutQuotaIsUnlimited(t *testing.T) {
+	f := newFixture(t)
+	for _, name := range []string{"a", "b", "c"} {
+		_, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: name, Resources: api.Resources{VCPUs: 32, MemoryMiB: 65536, DiskGiB: 1024}}, contextTar(t), io.Discard)
+		require.NoError(t, err)
+	}
+}
+
 func TestCreateBadContextIsInvalid(t *testing.T) {
 	f := newFixture(t)
 	_, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo"}, tarWithEntry(t, "../x"), io.Discard)

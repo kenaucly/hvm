@@ -38,7 +38,11 @@ journal: `journalctl -u hvmd`.
 `hvmd` flags, all optional: `--socket` (`/run/hvm/hvmd.sock`), `--data-dir`
 (`/var/lib/hvm`), `--kernel` (`/opt/hvm/vmlinux`), `--firecracker` and
 `--jailer` (under `/opt/hvm/bin`), `--poll-interval` (`2s`, how often running
-VMs are checked) and `--max-context` (1 GiB, the build context limit).
+VMs are checked), `--max-context` (1 GiB, the build context limit) and the
+per-user quotas `--max-workspaces`, `--max-vcpus`, `--max-memory-mib` and
+`--max-disk-gib` (all unlimited by default). A quota counts every workspace
+the user has, running or stopped; a create that would pass one fails with
+`quota exceeded`.
 
 ## Use the CLI
 
@@ -58,22 +62,31 @@ hvm version                              # hvm, hvmd, firecracker, kernel
 `build.dockerfile` (default `Dockerfile.hvm`), `resources` (2 vCPUs, 2048 MiB,
 10 GiB disk by default) and `network.dns`. The first workspace gets
 `172.16.0.2/30` with the host at `172.16.0.1`, the next `172.16.0.6/30`, and
-so on; guests reach the internet through NAT. `--socket` or `$HVM_SOCKET`
+so on; guests reach the internet through NAT. A guest is reachable from the
+host by root and by the workspace's owner only, cannot reach other guests,
+and cannot open connections to the host itself beyond pinging its gateway.
+`--socket` or `$HVM_SOCKET`
 picks another daemon. Root may pass `--owner UID` to act on another user's
 workspaces; `hvm ls` as root lists everyone's, with an OWNER column.
 
 ## What lives on the host
 
 - `/var/lib/hvm/hvm.db`: the SQLite workspace store.
-- `/var/lib/hvm/vms/<id>/` (0700): `rootfs.ext4` and `console.log` (both 0600),
+- `/var/lib/hvm/vms/<id>/` (0700): `rootfs.ext4` and `console.log` (both 0600,
+  the log holding the latest boot with the previous one in `console.log.1`),
   `firecracker.log` (copied out of the jail when the VM stops) and `build/`
   while a create runs.
 - `/run/hvm/hvmd.sock` (0666; every request is authorised by the caller's uid).
 - One transient unit per running VM, `hvm-vm-<id>.service`, outside hvmd's
   cgroup, with its jail under `/srv/jailer/firecracker/<id>/` and a tap device
   `hvm<index>`.
-- `net.ipv4.ip_forward=1` and the nftables table `ip hvm`, which masquerades
-  `172.16.0.0/16`.
+- `net.ipv4.ip_forward=1` and the nftables table `ip hvm`: a `postrouting`
+  chain masquerading `172.16.0.0/16`, a `forward` chain dropping traffic
+  between guests and anything new forwarded into a guest, an `input` chain
+  dropping connections from guests to the host (ICMP echo excepted), and an
+  `output` chain admitting root and, through the `owners` set of tap and
+  uid pairs, each workspace's owner. All four act on `hvm*` interfaces only
+  and leave other traffic alone. A chain that exists is never rewritten.
 - With Docker present, two rules at the top of `DOCKER-USER`:
   `-i hvm+ -j ACCEPT` and
   `-o hvm+ -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT`.
@@ -113,7 +126,8 @@ Measured in phase 1 on the development KVM host (Firecracker v1.17.0, kernel
   through `hvm logs`.
 - No port forwarding: guests are reachable from the host at their address
   only.
-- Every local user may create workspaces; there are no quotas.
+- Quotas are host-wide per user; there is no per-user override.
+- Guests cannot reach services on the host, even the owner's own.
 - uids and gids 10000–26383 are reserved for VMs (10000 + network index);
   do not give them to users.
 - A guest `reboot` stops the workspace; it is not booted again.

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -43,7 +44,9 @@ func TestStartHappyPath(t *testing.T) {
 		" --cgroup-version 2 -- --api-sock /run/firecracker.socket --log-path /firecracker.log --level Warning", calls[i])
 	assert.Equal(t, "systemctl reset-failed hvm-vm-"+w.ID+".service", calls[i-1], "a leftover failed unit is unloaded before launch")
 	assert.Contains(t, calls[:i], "ip tuntap add dev hvm0 mode tap user 10000")
-	assert.Contains(t, calls[:i], "nft list table ip hvm")
+	assert.Contains(t, calls[:i], "nft add table ip hvm")
+	assert.Contains(t, calls[:i], "nft list chain ip hvm output")
+	assert.Contains(t, calls[:i], `nft add element ip hvm owners { "hvm0" . 1000 }`)
 	assert.Contains(t, calls[:i], "iptables -n -L DOCKER-USER")
 	lines := f.rec.Lines()
 	assert.Equal(t, []string{"PUT /machine-config", "PUT /boot-source", "PUT /drives/rootfs", "PUT /network-interfaces/eth0", "PUT /actions"}, lines[len(lines)-5:])
@@ -171,6 +174,24 @@ func TestStartCompletesAfterClientCancel(t *testing.T) {
 	assert.NotContains(t, strings.Join(f.r.calls(), "\n"), "systemctl kill")
 	assert.DirExists(t, filepath.Join(f.chroot, "firecracker", w.ID))
 	assert.Equal(t, "PUT /actions", rec.Last().Line())
+}
+
+func TestStartRotatesConsoleLog(t *testing.T) {
+	f := newFixture(t)
+	w := f.create(t, 1000, "demo")
+	dir := filepath.Join(f.data, "vms", w.ID)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "console.log"), []byte("boot one\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "console.log.1"), []byte("boot zero\n"), 0o600))
+	f.r.show = []string{showActive}
+	_, err := f.m.Start(ctx, 1000, "demo")
+	require.NoError(t, err)
+	prev, err := os.ReadFile(filepath.Join(dir, "console.log.1"))
+	require.NoError(t, err)
+	assert.Equal(t, "boot one\n", string(prev), "the previous boot's log is kept once")
+	assert.NoFileExists(t, filepath.Join(dir, "console.log"), "the new boot starts a fresh log")
+	var buf strings.Builder
+	require.NoError(t, f.m.Logs(ctx, 1000, "demo", false, &buf))
+	assert.Empty(t, buf.String(), "logs shows the latest boot only")
 }
 
 func TestStartFailsWhenConfigureHangs(t *testing.T) {

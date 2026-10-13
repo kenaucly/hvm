@@ -38,6 +38,15 @@ func TestJailForLayoutTouchesNothing(t *testing.T) {
 	require.NoError(t, RemoveJail(j)) // a JailFor jail is a valid RemoveJail argument
 }
 
+func TestJailForRejectsBadChrootBase(t *testing.T) {
+	for _, base := range []string{"/", "//", "/./", "relative", "./srv"} {
+		_, err := JailFor(JailConfig{ID: "demo", FirecrackerBin: "/x/firecracker", ChrootBase: base})
+		assert.ErrorIs(t, err, ErrInvalidJail, base)
+		_, err = JailerArgs(JailConfig{ID: "demo", FirecrackerBin: "/x/firecracker", ChrootBase: base})
+		assert.ErrorIs(t, err, ErrInvalidJail, base)
+	}
+}
+
 func TestPrepareJailCreatesEmptyLog(t *testing.T) {
 	base := t.TempDir()
 	kernel, rootfs := writeSources(t)

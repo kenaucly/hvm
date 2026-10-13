@@ -34,6 +34,44 @@ type Resources struct {
 	DiskGiB   int `yaml:"disk_gib"`
 }
 
+// UnmarshalYAML decodes a resources mapping, refusing a value given as 0:
+// with int fields a 0 would be indistinguishable from an absent value and
+// take the default silently.
+func (r *Resources) UnmarshalYAML(node *yaml.Node) error {
+	var raw struct {
+		VCPUs     *int `yaml:"vcpus"`
+		MemoryMiB *int `yaml:"memory_mib"`
+		DiskGiB   *int `yaml:"disk_gib"`
+	}
+	if err := node.Decode(&raw); err != nil {
+		return err
+	}
+	// node.Decode does not know the decoder's KnownFields setting.
+	if node.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(node.Content); i += 2 {
+			switch k := node.Content[i].Value; k {
+			case "vcpus", "memory_mib", "disk_gib":
+			default:
+				return fmt.Errorf("line %d: field %s not found in type spec.Resources", node.Content[i].Line, k)
+			}
+		}
+	}
+	for _, f := range []struct {
+		key string
+		p   *int
+		dst *int
+	}{{"vcpus", raw.VCPUs, &r.VCPUs}, {"memory_mib", raw.MemoryMiB, &r.MemoryMiB}, {"disk_gib", raw.DiskGiB, &r.DiskGiB}} {
+		if f.p == nil {
+			continue
+		}
+		if *f.p == 0 {
+			return fmt.Errorf("resources.%s: must not be 0; leave it out for the default", f.key)
+		}
+		*f.dst = *f.p
+	}
+	return nil
+}
+
 // Network configures guest networking.
 type Network struct {
 	DNS []string `yaml:"dns"`

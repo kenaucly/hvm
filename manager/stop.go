@@ -178,8 +178,9 @@ func waitInactive(ctx context.Context, r run.Runner, unit string, timeout time.D
 }
 
 // cleanup releases what a started workspace holds on the host: it copies the
-// jail's firecracker.log to <dir>/firecracker.log, removes the jail and the
-// tap device, and resets the unit's failed state. Every error is logged and
+// jail's firecracker.log to <dir>/firecracker.log, removes the jail, the
+// owner's entry in the network policy and the tap device, and resets the
+// unit's failed state. Every error is logged and
 // none is returned, so it is safe on a workspace that holds none of these.
 func (m *Manager) cleanup(ctx context.Context, w store.Workspace) {
 	r := m.cfg.NewRunner(nil)
@@ -195,8 +196,13 @@ func (m *Manager) cleanup(ctx context.Context, w store.Workspace) {
 	}
 	if plan, err := network.PlanFor(w.Idx); err != nil {
 		slog.Warn("tear down workspace network", "workspace", w.ID, "err", err)
-	} else if err := network.Teardown(ctx, r, plan); err != nil {
-		slog.Warn("tear down workspace network", "workspace", w.ID, "tap", plan.Tap, "err", err)
+	} else {
+		if err := network.RevokeOwner(ctx, r, plan, w.OwnerUID); err != nil {
+			slog.Warn("revoke workspace owner", "workspace", w.ID, "tap", plan.Tap, "err", err)
+		}
+		if err := network.Teardown(ctx, r, plan); err != nil {
+			slog.Warn("tear down workspace network", "workspace", w.ID, "tap", plan.Tap, "err", err)
+		}
 	}
 	unit := vmunit.UnitName(w.ID)
 	// A unit that exited cleanly is already unloaded, so this usually fails

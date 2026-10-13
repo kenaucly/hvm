@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/kenaucly/hvm/internal/run"
+	"github.com/kenaucly/hvm/network"
 	"github.com/kenaucly/hvm/store"
 	"github.com/kenaucly/hvm/vmm"
 	"github.com/kenaucly/hvm/vmm/fcapi"
@@ -65,6 +67,11 @@ func (m *Manager) reconcile(ctx context.Context, w store.Workspace) {
 				slog.Warn("reconcile workspace: adopt", "workspace", w.ID, "err", err)
 				return
 			}
+			// The policy outlives hvmd, but not a host upgraded from an
+			// hvmd without it; re-applying it is idempotent.
+			if err := m.allowOwner(bg, r, w); err != nil {
+				slog.Warn("reconcile workspace: network policy", "workspace", w.ID, "err", err)
+			}
 			slog.Info("reconcile workspace: adopted running", "workspace", w.ID, "name", w.Name, "owner", w.OwnerUID)
 			return
 		case w.State == store.StateStarting:
@@ -100,6 +107,19 @@ func (m *Manager) reconcile(ctx context.Context, w store.Workspace) {
 		return
 	}
 	slog.Info("reconcile workspace: recorded stopped", "workspace", w.ID, "name", w.Name, "owner", w.OwnerUID, "last_error", lastErr)
+}
+
+// allowOwner makes sure the network policy exists and admits w's owner to
+// its VM.
+func (m *Manager) allowOwner(ctx context.Context, r run.Runner, w store.Workspace) error {
+	plan, err := network.PlanFor(w.Idx)
+	if err != nil {
+		return err
+	}
+	if err := network.EnsurePolicy(ctx, r); err != nil {
+		return err
+	}
+	return network.AllowOwner(ctx, r, plan, w.OwnerUID)
 }
 
 // instanceState asks w's Firecracker for its instance state, waiting at most

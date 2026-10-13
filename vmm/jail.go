@@ -61,7 +61,8 @@ func checkName(what, name string) error {
 }
 
 // validate checks that cfg's jail directory is <base>/<exec>/<id> with both
-// exec and id single path components, so removing it cannot reach anything else.
+// exec and id single path components and base an absolute path below /, so
+// removing it cannot reach anything else.
 func (cfg JailConfig) validate() error {
 	if err := checkName("ID", cfg.ID); err != nil {
 		return err
@@ -69,7 +70,13 @@ func (cfg JailConfig) validate() error {
 	if cfg.FirecrackerBin == "" {
 		return fmt.Errorf("%w: empty FirecrackerBin", ErrInvalidJail)
 	}
-	return checkName("FirecrackerBin base name", filepath.Base(cfg.FirecrackerBin))
+	if err := checkName("FirecrackerBin base name", filepath.Base(cfg.FirecrackerBin)); err != nil {
+		return err
+	}
+	if base := cfg.chrootBase(); !filepath.IsAbs(base) || filepath.Clean(base) == "/" {
+		return fmt.Errorf("%w: ChrootBase %q must be an absolute path other than /", ErrInvalidJail, base)
+	}
+	return nil
 }
 
 func (cfg JailConfig) chrootBase() string {

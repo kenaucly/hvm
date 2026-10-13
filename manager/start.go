@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"runtime"
 	"time"
@@ -95,13 +97,19 @@ func (m *Manager) boot(ctx context.Context, r run.Runner, w store.Workspace) (la
 		err = network.Setup(ctx, r, plan, jc.UID)
 	}
 	if err == nil {
-		err = network.EnsureNAT(ctx, r)
+		err = network.EnsurePolicy(ctx, r)
+	}
+	if err == nil {
+		err = network.AllowOwner(ctx, r, plan, w.OwnerUID)
 	}
 	if err == nil {
 		err = network.AllowForwardThroughDocker(ctx, r)
 	}
 	if err != nil {
 		return false, fmt.Errorf("network: %w", err)
+	}
+	if err := rotateConsoleLog(m.dir(w.ID)); err != nil {
+		return false, fmt.Errorf("console log: %w", err)
 	}
 
 	argv, err := vmm.JailerArgs(jc)
@@ -138,6 +146,17 @@ func (m *Manager) boot(ctx context.Context, r run.Runner, w store.Workspace) (la
 		return true, fmt.Errorf("configure: %w", err)
 	}
 	return true, nil
+}
+
+// rotateConsoleLog moves dir's console.log, the previous boot's, to
+// console.log.1, replacing it, so the log holds one boot and the directory
+// at most two. A missing console.log is fine.
+func rotateConsoleLog(dir string) error {
+	err := os.Rename(filepath.Join(dir, "console.log"), filepath.Join(dir, "console.log.1"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
 }
 
 // waitForAPI waits up to apiReadyTimeout for client's API to answer. Meanwhile

@@ -249,6 +249,7 @@ Flags: `--socket`, `--data-dir`, `--kernel` (default `/opt/hvm/vmlinux`), `--fir
 - The uploaded context is untrusted: `buildctx.Extract` never follows symlinks, rejects escaping paths and caps size. The Dockerfile itself runs in Docker as today.
 - `console.log` and `rootfs.ext4` are 0600 root, so other users cannot read a workspace's console or disk.
 - Phase 1's hardening stays: `Finalize` through `os.OpenRoot`, validated jail IDs, jailed Firecracker with a unique uid per VM.
+- Added after the final review (2026-10-13): the `ip hvm` table carries a network policy (no guest-to-guest traffic, nothing new forwarded into a guest, no guest-to-host connections, host-to-guest for root and the owner only via an `owners` set of `ifname . uid`), optional per-user quotas on workspaces, vCPUs, memory and disk checked at create, daemon read-header and idle timeouts, `console.log` rotated to `console.log.1` at each start, a 10 s deadline on the configure stage, and `Start`/`Remove` refusing a workspace whose unit outlived its kill.
 
 ## Testing
 

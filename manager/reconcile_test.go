@@ -50,6 +50,8 @@ func TestReconcileAdoptsRunningVM(t *testing.T) {
 	calls := strings.Join(f.r.calls(), "\n")
 	assert.NotContains(t, calls, "systemctl kill")
 	assert.NotContains(t, calls, "ip link del")
+	assert.Contains(t, calls, "nft add table ip hvm", "the policy is re-applied")
+	assert.Contains(t, calls, `nft add element ip hvm owners { "hvm0" . 1000 }`)
 	assert.Equal(t, "GET /", f.rec.Last().Line())
 }
 

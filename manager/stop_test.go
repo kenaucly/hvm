@@ -59,6 +59,19 @@ func TestStopKillsAfterGrace(t *testing.T) {
 	assert.Contains(t, f.r.calls(), "systemctl kill --signal=KILL hvm-vm-"+w.ID+".service")
 }
 
+func TestStopRevokesOwnerBeforeTap(t *testing.T) {
+	f := newFixture(t)
+	f.running(t, 1000, "demo")
+	f.r.show = []string{showExited0}
+	_, err := f.m.Stop(ctx, 1000, "demo", time.Second)
+	require.NoError(t, err)
+	calls := f.r.calls()
+	revoke := lastIndex(calls, `nft delete element ip hvm owners { "hvm0" . 1000 }`)
+	del := lastIndex(calls, "ip link del hvm0")
+	require.GreaterOrEqual(t, revoke, 0, "the owner's entry is revoked")
+	assert.Greater(t, del, revoke, "before the tap goes")
+}
+
 func TestStopStoppedIsNoop(t *testing.T) {
 	f := newFixture(t)
 	f.create(t, 1000, "demo")

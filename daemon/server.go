@@ -6,6 +6,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -49,7 +50,19 @@ type Config struct {
 	// MaxBody caps the body of a create request in bytes; a larger body is
 	// answered with 413. Zero means no cap.
 	MaxBody int64
+	// ReadHeaderTimeout is how long a connection may take to send a
+	// request's headers, and IdleTimeout how long a connection may sit
+	// between requests, before the daemon closes it. Zero means 10 s and
+	// 2 min. Bodies and responses have no timeout: a build context upload
+	// or a followed log may take as long as it takes.
+	ReadHeaderTimeout, IdleTimeout time.Duration
 }
+
+// Default connection timeouts, for a Config that leaves them zero.
+const (
+	DefaultReadHeaderTimeout = 10 * time.Second
+	DefaultIdleTimeout       = 2 * time.Minute
+)
 
 // Server is hvmd's HTTP API over a Manager. It implements http.Handler;
 // Serve runs it on a listener.
@@ -99,8 +112,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // shutdown.
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	srv := &http.Server{
-		Handler:     s,
-		ConnContext: peerCred,
+		Handler:           s,
+		ConnContext:       peerCred,
+		ReadHeaderTimeout: cmp.Or(s.cfg.ReadHeaderTimeout, DefaultReadHeaderTimeout),
+		IdleTimeout:       cmp.Or(s.cfg.IdleTimeout, DefaultIdleTimeout),
 		BaseContext: func(net.Listener) context.Context {
 			return context.WithValue(ctx, daemonCtxKey{}, ctx)
 		},
@@ -374,7 +389,7 @@ func statusOf(err error) int {
 	switch {
 	case errors.As(err, &tooLarge):
 		return http.StatusRequestEntityTooLarge
-	case errors.Is(err, errForbidden):
+	case errors.Is(err, errForbidden), errors.Is(err, manager.ErrQuota):
 		return http.StatusForbidden
 	case errors.Is(err, errBadRequest), errors.Is(err, errSpecTooLarge), errors.Is(err, manager.ErrInvalid):
 		return http.StatusBadRequest

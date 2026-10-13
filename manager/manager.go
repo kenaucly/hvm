@@ -36,7 +36,21 @@ var (
 	// jail and tap are left in place for the operator; Start and Remove
 	// refuse it with ErrStuck until the unit is gone, then release both.
 	ErrStuck = errors.New("unit still active after kill")
+	// ErrQuota reports that creating the workspace would take its owner
+	// past a Quota limit; it is wrapped as "quota exceeded: <limit>: <n> in
+	// use, <m> requested, limit <l>".
+	ErrQuota = errors.New("quota exceeded")
 )
+
+// Quota limits what one owner's workspaces may add up to, counted over all
+// of them whatever their state: a stopped workspace keeps its disk and its
+// place. A zero limit is no limit.
+type Quota struct {
+	Workspaces int
+	VCPUs      int
+	MemoryMiB  int
+	DiskGiB    int
+}
 
 // uidBase is added to a workspace's network index to give its jailed
 // Firecracker a uid and gid of its own.
@@ -52,6 +66,7 @@ type Config struct {
 	ChrootBase         string        // default vmm.DefaultChrootBase; tests point it at a temp dir
 	MaxContext         int64         // byte limit on an uploaded build context's files
 	PollInterval       time.Duration // how often a VM's unit is polled
+	Quota              Quota         // per-owner limits checked by Create
 	// NewRunner returns the runner for host commands, sending their output
 	// to stdout. Production uses run.Exec{Stdout: w, Stderr: w}. It is called
 	// with nil for commands whose output nobody reads.
@@ -68,6 +83,10 @@ type Manager struct {
 
 	mu   sync.Mutex
 	busy map[string]bool // "<uid>/<name>" of each workspace an action holds
+
+	// createMu serialises Create's quota check with its insert, so two
+	// creates by one owner cannot both pass a limit with one place left.
+	createMu sync.Mutex
 }
 
 // New returns a Manager over st, defaulting cfg.ChrootBase to

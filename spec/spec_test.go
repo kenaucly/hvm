@@ -52,6 +52,17 @@ func TestValidateAcceptsNameBoundaries(t *testing.T) {
 	}
 }
 
+func TestLoadRejectsExplicitZero(t *testing.T) {
+	_, err := Load("testdata/zero-vcpus/hvm.yaml") // resources: {vcpus: 0}
+	require.ErrorContains(t, err, "resources.vcpus: must not be 0")
+}
+
+func TestLoadKeepsSetResourcesAndDefaultsTheRest(t *testing.T) {
+	w, err := Load("testdata/resources/hvm.yaml") // resources: {vcpus: 4, disk_gib: 20}
+	require.NoError(t, err)
+	assert.Equal(t, Resources{VCPUs: 4, MemoryMiB: 2048, DiskGiB: 20}, w.Resources)
+}
+
 func TestLoadRejectsMultipleDocuments(t *testing.T) {
 	_, err := Load("testdata/multi-doc/hvm.yaml") // name: demo, then a second document
 	require.ErrorContains(t, err, "more than one YAML document")
