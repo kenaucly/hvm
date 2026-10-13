@@ -151,11 +151,12 @@ func pump(enc *wire.Encoder, dec *wire.Decoder, p Process, closeConn func()) err
 		disconnected = make(chan struct{}) // closed when the peer went away first
 		code         int
 		waitErr      error
+		input        = newStdinQueue(p.Stdin())
 	)
 	defer all.Wait()
 
 	outputs.Add(2)
-	all.Add(4)
+	all.Add(5)
 	go func() {
 		defer all.Done()
 		defer outputs.Done()
@@ -176,7 +177,16 @@ func pump(enc *wire.Encoder, dec *wire.Decoder, p Process, closeConn func()) err
 	}()
 	go func() {
 		defer all.Done()
-		readInput(dec, p.Stdin())
+		input.write()
+	}()
+	go func() {
+		defer all.Done()
+		readInput(dec, input)
+		// The reader only returns once the connection failed or carried a
+		// frame that has no place here: drop what stdin has not taken yet
+		// and close it, which also ends a write blocked on a command that
+		// does not read.
+		input.abort()
 		select {
 		case <-exited:
 		default:
@@ -208,11 +218,11 @@ func pump(enc *wire.Encoder, dec *wire.Decoder, p Process, closeConn func()) err
 	return nil
 }
 
-// readInput feeds Stdin frames to stdin and closes it on StdinEOF, until the
-// connection fails or a frame of another type arrives. Write errors are
-// ignored: a command that stopped reading its input still runs to its end.
-func readInput(dec *wire.Decoder, stdin io.WriteCloser) {
-	closed := false
+// readInput hands Stdin frames to in and ends it on StdinEOF, until the
+// connection fails or a frame of another type arrives. It never waits on
+// the command, so a command that does not read its input cannot hide a
+// disconnect.
+func readInput(dec *wire.Decoder, in *stdinQueue) {
 	for {
 		f, err := dec.Read()
 		if err != nil {
@@ -220,17 +230,86 @@ func readInput(dec *wire.Decoder, stdin io.WriteCloser) {
 		}
 		switch f.Type {
 		case wire.TypeStdin:
-			if !closed {
-				_, _ = stdin.Write(f.Payload)
-			}
+			in.push(f.Payload)
 		case wire.TypeStdinEOF:
-			if !closed {
-				_ = stdin.Close()
-				closed = true
-			}
+			in.end()
 		default:
 			return
 		}
+	}
+}
+
+// stdinQueue carries Stdin payloads from the frame reader to the command's
+// stdin without ever blocking the reader. It is unbounded: its only writer
+// is hvmd relaying the workspace owner's own bytes into the owner's own VM.
+type stdinQueue struct {
+	stdin     io.WriteCloser
+	closeOnce sync.Once
+
+	mu     sync.Mutex
+	cond   *sync.Cond
+	chunks [][]byte
+	ended  bool // no more chunks: close stdin once the queue is drained
+}
+
+func newStdinQueue(stdin io.WriteCloser) *stdinQueue {
+	q := &stdinQueue{stdin: stdin}
+	q.cond = sync.NewCond(&q.mu)
+	return q
+}
+
+// push queues b for stdin unless the input has already ended.
+func (q *stdinQueue) push(b []byte) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if !q.ended {
+		q.chunks = append(q.chunks, b)
+		q.cond.Signal()
+	}
+}
+
+// end marks the end of the input: stdin is closed after the queued chunks.
+func (q *stdinQueue) end() {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.ended = true
+	q.cond.Signal()
+}
+
+// abort drops the queued chunks and closes stdin now, which makes a pending
+// write return.
+func (q *stdinQueue) abort() {
+	q.mu.Lock()
+	q.chunks, q.ended = nil, true
+	q.cond.Signal()
+	q.mu.Unlock()
+	q.close()
+}
+
+// close closes stdin once.
+func (q *stdinQueue) close() {
+	q.closeOnce.Do(func() { _ = q.stdin.Close() })
+}
+
+// write feeds the queued chunks to stdin in order and closes it when the
+// input ends. Write errors are ignored: a command that stopped reading its
+// input still runs to its end.
+func (q *stdinQueue) write() {
+	for {
+		q.mu.Lock()
+		for len(q.chunks) == 0 && !q.ended {
+			q.cond.Wait()
+		}
+		if len(q.chunks) == 0 {
+			q.mu.Unlock()
+			q.close()
+			return
+		}
+		b := q.chunks[0]
+		q.chunks[0] = nil
+		q.chunks = q.chunks[1:]
+		q.mu.Unlock()
+		_, _ = q.stdin.Write(b)
 	}
 }
 

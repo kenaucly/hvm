@@ -114,9 +114,15 @@ func (r *fakeRunner) wasStarted() bool {
 // result channel.
 func session(t *testing.T, r *fakeRunner) (net.Conn, *wire.Encoder, *wire.Decoder, <-chan error) {
 	t.Helper()
+	return sessionContext(t, context.Background(), r)
+}
+
+// sessionContext is session with Serve running under ctx.
+func sessionContext(t *testing.T, ctx context.Context, r *fakeRunner) (net.Conn, *wire.Encoder, *wire.Decoder, <-chan error) {
+	t.Helper()
 	host, guest := net.Pipe()
 	done := make(chan error, 1)
-	go func() { done <- agent.Serve(context.Background(), guest, r, "test") }()
+	go func() { done <- agent.Serve(ctx, guest, r, "test") }()
 	t.Cleanup(func() { host.Close() })
 
 	enc, dec := wire.NewEncoder(host), wire.NewDecoder(host)
@@ -504,4 +510,80 @@ func TestServeUnexpectedFrameMidSessionIsDisconnect(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "peer closed before the command exited")
 	assert.Equal(t, []syscall.Signal{syscall.SIGTERM}, r.proc.recorded())
+}
+
+func TestServeDisconnectWhileStdinBlockedTerminates(t *testing.T) {
+	agent.SetTimings(t, time.Second, 200*time.Millisecond)
+	r := newFakeRunner()
+	r.proc.onSignal = func(sig syscall.Signal) {
+		if sig == syscall.SIGTERM {
+			r.proc.finish(143)
+		}
+	}
+	host, enc, _, done := session(t, r)
+	sendExec(t, enc, wire.ExecRequest{Argv: []string{"sleep", "300"}})
+	waitStarted(t, r)
+
+	// The command never reads its stdin, so a write to it blocks; the
+	// agent must keep taking frames anyway and still see the disconnect.
+	sent := make(chan error, 1)
+	go func() {
+		chunk := bytes.Repeat([]byte("y\n"), wire.MaxPayload/2)
+		for range 8 {
+			if err := enc.Write(wire.Frame{Type: wire.TypeStdin, Payload: chunk}); err != nil {
+				sent <- err
+				return
+			}
+		}
+		sent <- nil
+	}()
+	select {
+	case err := <-sent:
+		require.NoError(t, err)
+	case <-time.After(time.Second):
+		t.Error("the agent stopped reading frames while stdin was blocked")
+	}
+
+	require.NoError(t, host.Close())
+	waitSignals(t, r.proc, []syscall.Signal{syscall.SIGTERM})
+	err := waitDone(t, done)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "peer closed before the command exited")
+}
+
+func TestServeCancelWhileStdinBlockedTerminates(t *testing.T) {
+	agent.SetTimings(t, time.Second, 200*time.Millisecond)
+	r := newFakeRunner()
+	r.proc.onSignal = func(sig syscall.Signal) {
+		if sig == syscall.SIGTERM {
+			r.proc.finish(143)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	_, enc, _, done := sessionContext(t, ctx, r)
+	sendExec(t, enc, wire.ExecRequest{Argv: []string{"sleep", "300"}})
+	waitStarted(t, r)
+	sent := make(chan error, 1)
+	go func() {
+		err := enc.Write(wire.Frame{Type: wire.TypeStdin, Payload: []byte("never read")})
+		if err == nil {
+			err = enc.Write(wire.Frame{Type: wire.TypeStdin, Payload: []byte("queued")})
+		}
+		sent <- err
+	}()
+	select {
+	case err := <-sent:
+		require.NoError(t, err)
+	case <-time.After(time.Second):
+		t.Error("the agent stopped reading frames while stdin was blocked")
+	}
+
+	// hvm-agent's SIGTERM cancels ctx; the session must end even though
+	// a write to the command's stdin is pending.
+	cancel()
+	waitSignals(t, r.proc, []syscall.Signal{syscall.SIGTERM})
+	err := waitDone(t, done)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "peer closed before the command exited")
 }
