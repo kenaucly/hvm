@@ -64,6 +64,11 @@ hvm stop demo                            # --grace 10s before it is killed
 hvm rm demo                              # --force stops it first
 hvm inspect demo                         # one workspace as JSON
 hvm version                              # hvm, hvmd, firecracker, kernel
+hvm context add box ssh://me@box         # a remote host; see "Use from a laptop"
+hvm context use box                      # make it current; use default goes back to the local socket
+hvm context rm box                       # forget it; the current context falls back to default
+hvm context ls                           # NAME SSH SOCKET, * after the current one
+hvm dial-stdio                           # the helper a context runs on the host over ssh; not meant to be run by hand
 ```
 
 `hvm.yaml` names the workspace and may set `build.context`,
@@ -74,7 +79,10 @@ so on; guests reach the internet through NAT. A guest is reachable from the
 host by root and by the workspace's owner only, cannot reach other guests,
 and cannot open connections to the host itself beyond pinging its gateway.
 `--socket` or `$HVM_SOCKET`
-picks another daemon. Root may pass `--owner UID` to act on another user's
+picks another local daemon socket; `--context NAME` or `$HVM_CONTEXT` picks a
+context, local or remote, over the current one. A socket and a context are
+exclusive, whether from flags or the environment: given together they are a
+usage error. Root may pass `--owner UID` to act on another user's
 workspaces; `hvm ls` as root lists everyone's, with an OWNER column.
 
 `hvm start` returns once the guest agent has answered, which is as soon as
@@ -84,6 +92,45 @@ parsed by `hvm` because `--` is required; `hvm` exits with the command's
 code, 125 when the agent refuses the command, the connection to the guest is
 lost or the stream breaks the protocol, 1 for any error before the stream
 starts, 2 for a usage error, 130 silently when interrupted.
+
+## Use from a laptop
+
+Build `hvm` for the laptop from the repository root,
+
+```sh
+GOOS=darwin GOARCH=arm64 go build -o hvm ./cmd/hvm   # or the laptop's Linux arch
+```
+
+then point it at a host where `scripts/install.sh` has run and sshd lets you
+in:
+
+```sh
+hvm context add box ssh://me@box
+hvm context use box
+```
+
+That is the whole setup: every command above then runs against `box`'s hvmd
+through the system `ssh`, with your `~/.ssh/config`, keys, agent and
+`known_hosts`. You see and manage the workspaces of the account the URL logs in
+as; hvmd checks that user exactly as it checks a local one. Contexts live in
+`~/.config/hvm/contexts.yaml` (`$XDG_CONFIG_HOME/hvm/` when set); ports,
+identities and jump hosts belong in `~/.ssh/config` under a host alias.
+
+Each command opens one ssh session, which runs `hvm dial-stdio` on the host to
+reach `/run/hvm/hvmd.sock` (`context add --socket PATH` names another). To pay
+the handshake once rather than per command, let later commands reuse the first
+session:
+
+```
+Host box
+    ControlMaster auto
+    ControlPath ~/.ssh/cm-%C
+    ControlPersist 10m
+```
+
+If ssh cannot connect, its own message is followed by
+`hvm: connect to box: ssh exited with status 255`; a host without `hvm` on
+sshd's PATH gives `hvm: hvm is not installed on box`.
 
 ## What lives on the host
 
@@ -165,6 +212,15 @@ repository root:
     session ending with `peer closed before the command exited`,
     `hvm exec demo -- id` works, and `hvm exec demo -- pgrep -x sleep` exits
     0: the escaped `sleep` lives, the session does not.
+13. `hvm context add here ssh://USER@HOST && hvm context use here`, then
+    checks 1 to 6 run unchanged through the tunnel and `hvm ls` lists USER's
+    workspaces only. On the host itself, as root: a user `hvmtest`
+    (`useradd -m`) with root's public key in its `~/.ssh/authorized_keys`
+    (0700/0600) and `localhost` in root's `known_hosts`, the context at
+    `ssh://hvmtest@localhost`; check 7 with `kill -INT %1` (job control, as in
+    check 12) exits 130 silently; `hvm --socket /run/hvm/hvmd.sock ls` shows
+    `demo` owned by hvmtest's uid. `hvm rm --force demo`,
+    `hvm context rm here` and `userdel -r hvmtest` undo it.
 
 ## Measured boot time
 

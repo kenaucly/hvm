@@ -13,7 +13,7 @@ earlier phases parked. Update it when a phase starts or ends.
 | 2a | hvmd core: SQLite state, systemd units with re-adoption, owner from `SO_PEERCRED`, local CLI | Done 2026-10-13 |
 | 2b | vsock guest agent, `agent` readiness stage, `hvm exec` | Done 2026-10-13 |
 | 2c | Consolidation of the follow-ups parked by the 2b review | Done 2026-10-13 |
-| 3 | Remote contexts | Not started |
+| 3 | Remote contexts | Done 2026-10-13 |
 | 4a | Interactive shell: PTY exec, `hvm ssh`, guest user convention | Not started |
 | 4b | Durable workspaces: data disk, rebuild, resize, secrets, port forwarding | Not started |
 | 5 | Later: snapshots, egress policies, `devcontainer.json`, prebuilt bases, multi-host | Not started |
@@ -54,20 +54,33 @@ anything builds on exec:
 
 ### 3: remote contexts
 
-`hvmd dial-stdio`, `hvm context add/use`, one multiplexed SSH tunnel per CLI
-invocation (system `ssh` binary, embedded client as opt-in fallback),
-authorization from `SO_PEERCRED` through sshd's per-user child, the OpenAPI
-document once the API has an external audience. Done when the CLI on a laptop
-drives a remote host with no setup beyond SSH. The exec stream already runs
-inside one upgraded HTTP connection, so it should ride the tunnel unchanged.
+Done; spec at
+`docs/superpowers/specs/2026-10-13-phase3-remote-contexts-design.md`. A
+context is a name, an `ssh://` URL and the remote socket path, stored in
+`~/.config/hvm/contexts.yaml` and managed with `hvm context add/use/rm/ls`;
+`--context` and `$HVM_CONTEXT` pick one per command, exclusive with
+`--socket` and `$HVM_SOCKET`. Every command against a remote context runs the
+system `ssh` once, `ssh -T ... -- HOST hvm dial-stdio --socket PATH`, and
+`hvm dial-stdio` on the host relays the session to hvmd's socket. There is no
+multiplexer: every command makes one request, so one ssh session per command
+is enough, and `ControlMaster` in `~/.ssh/config` saves the repeated
+handshake. hvmd did not change: it authorizes the ssh login user from
+`SO_PEERCRED` as it does a local one. The exec stream rides the tunnel
+unchanged, piped stdin and Ctrl-C included (README smoke check 13).
+
+Deferred to later (section 5):
+
+- The embedded Go ssh client of the architecture spec; the system binary
+  already gives `~/.ssh/config`, jump hosts, agents and `known_hosts`.
+- Windows; contexts work from Linux and macOS.
+- The OpenAPI document, once the API has an external audience.
 
 ### 4a: interactive shell
 
 PTY exec in the agent (resize, signal forwarding), `hvm ssh` through a
 `ProxyCommand` stream to the guest's sshd, and the guest user convention that
 phase 2b deferred (what `--user` defaults to, how the data disk is owned).
-Nothing in 4a depends on phase 3; it can be pulled ahead of it if daily work
-stays on the host itself.
+Nothing in 4a depends on phase 3, which shipped first.
 
 The agent's shutdown ordering is a 4a design item. On guest shutdown systemd
 SIGTERMs the agent and the command together, so `hvm stop` during an exec
@@ -83,14 +96,16 @@ The separate data disk, rebuild without losing work (which is also how an
 agent upgrade reaches an existing workspace), offline disk resize, secrets
 delivery, port forwarding. Done when working in a workspace daily is pleasant.
 
+yamux inside `dial-stdio` when port forwarding needs parallel streams: phase 3
+runs one request per ssh session, and a forwarded port needs several at once.
+
 ### 5: later
 
 Suspend and resume via same-host snapshots, egress policies,
 `devcontainer.json` import, prebuilt base images, multi-host scheduling if
-ever needed.
+ever needed. From phase 3: the embedded ssh client, Windows support for
+contexts, and the OpenAPI document.
 
 ## Open ordering decision
 
-The spec's order is 3 before 4a because the CLI is meant to run on a laptop.
-If work keeps happening on the host directly, 4a first gives a usable shell
-sooner. Undecided as of 2026-10-13.
+Decided 2026-10-13: 3 before 4a.
