@@ -256,7 +256,7 @@ Measured in phase 1 on the development KVM host (Firecracker v1.17.0, kernel
 
 ## Known limitations
 
-- A workspace keeps the agent it was built with; rebuilding (phase 4) is how
+- A workspace keeps the agent it was built with; rebuilding (phase 4b) is how
   an agent upgrade reaches it.
 - Workspaces created before phase 4a have agents speaking protocol 1, so
   `hvm start` fails with `agent: protocol 1 not supported`; remove and

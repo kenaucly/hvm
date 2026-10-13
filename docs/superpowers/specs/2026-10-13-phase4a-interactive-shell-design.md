@@ -173,5 +173,5 @@ Manual, on the development host after `scripts/install.sh`: the README smoke che
 
 Two plans, each on its own branch, subagent-driven, with its own final review, e2e and merge:
 
-1. **4a-1, PTY exec:** `agent/wire` protocol 2 with every frame of this spec, the agent's pty and connect sessions, credits, shutdown ordering and the unit changes, `--max-sessions`, `client.Exec` credits, `ExecTTY`, `hvm exec -t`. Done when smoke checks 14 and 18 pass. After this plan `hvm start` of a pre-4a workspace fails with `protocol 1 not supported`, so the README limitation changes here.
+1. **4a-1, PTY exec:** `agent/wire` protocol 2 with every frame of this spec, the agent's pty and connect sessions, credits, shutdown ordering and the unit changes, `--max-sessions`, `client.Exec` credits, `ExecTTY`, `hvm exec -t`. Done when smoke checks 14 and 18 pass, 18 numbered 15 in the README until 4a-2 adds 15 to 17. After this plan `hvm start` of a pre-4a workspace fails with `protocol 1 not supported`, so the README limitation changes here.
 2. **4a-2, `hvm ssh`:** keys, default user and the store migration, image provisioning, `Manager.Connect` and the endpoint, start waiting for sshd, `client.Connect` and `SSHKey`, `dial-guest`, `hvm ssh`, `hvm ssh-config`, contexts `user`. Done when smoke checks 15 to 17 pass.

@@ -82,7 +82,7 @@ two plans. 4a-1, PTY exec, is done
 (`docs/superpowers/plans/2026-10-13-phase4a1-pty-exec.md`); 4a-2, `hvm ssh`,
 is next.
 
-PTY exec in the agent (resize, signal forwarding), `hvm ssh` through a
+PTY exec in the agent (resize, Ctrl-C through the pty), `hvm ssh` through a
 `ProxyCommand` stream to the guest's sshd, and the guest user convention that
 phase 2b deferred (what `--user` defaults to, how the data disk is owned).
 Nothing in 4a depends on phase 3, which shipped first.
