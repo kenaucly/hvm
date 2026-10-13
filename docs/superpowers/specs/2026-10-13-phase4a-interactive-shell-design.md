@@ -46,7 +46,7 @@ Flow control: the agent sends `Credit{262144}` right after accepting an `Exec`, 
 
 **Flow control.** The stdin queue keeps the window described above and is thereby bounded.
 
-**Shutdown ordering.** `hvm-agent.service` gains `KillMode=mixed` and `TimeoutStopSec=10`, so on guest shutdown systemd signals only the agent. On SIGTERM the agent first closes every session's connection without writing `Exit` (with `KillMode=mixed` only the agent is signalled, so an `Exit` that races the cancel can only come from a command that finished on its own, and its real code is the right answer), then terminates the commands as the disconnect path does, and exits. The client therefore always sees `connection to guest lost`.
+**Shutdown ordering.** `hvm-agent.service` gains `KillMode=mixed` and `TimeoutStopSec=10`, so on guest shutdown systemd signals only the agent. The unit also declares `Conflicts=shutdown.target` and `Before=shutdown.target`, because `DefaultDependencies=no` drops the implicit ones and without them systemd never stops the agent as a unit on poweroff. On SIGTERM the agent first closes every session's connection without writing `Exit` (with `KillMode=mixed` only the agent is signalled, so an `Exit` that races the cancel can only come from a command that finished on its own, and its real code is the right answer), then terminates the commands as the disconnect path does, and exits. The client therefore always sees `connection to guest lost`.
 
 ## hvmd (`manager`, `daemon`, `guest`, `api`, `store`)
 

@@ -88,6 +88,8 @@ Description=HVM guest agent
 DefaultDependencies=no
 After=local-fs.target
 Before=network-pre.target
+Conflicts=shutdown.target
+Before=shutdown.target
 StartLimitIntervalSec=0
 
 [Service]
