@@ -8,10 +8,16 @@ import (
 	"io"
 	"os/exec"
 	"strings"
+	"time"
 )
 
 // stderrTailBytes bounds how much of a failed command's stderr is kept for its error.
 const stderrTailBytes = 4096
+
+// waitDelay bounds how long Exec waits, after its context ends or the
+// command exits, for a child that keeps the command's pipes open; see
+// exec.Cmd.WaitDelay.
+var waitDelay = 10 * time.Second
 
 // Runner executes a host command.
 type Runner interface {
@@ -25,7 +31,11 @@ type Runner interface {
 // nil discards it. Stderr, when set, receives a copy of the child's stderr.
 // A failed command's error includes the last 4 KiB of stderr; one that failed
 // because its context ended also wraps the context's error, so errors.Is
-// reports context.Canceled or context.DeadlineExceeded.
+// reports context.Canceled or context.DeadlineExceeded. A command is given
+// 10 s after its context ends to die, and 10 s after it exits for any child
+// it left holding its stdout or stderr to let go; past that the pipes are
+// closed, and a command that had otherwise succeeded fails with
+// exec.ErrWaitDelay.
 type Exec struct{ Stdout, Stderr io.Writer }
 
 // Run executes name with args and waits for it to finish.
@@ -50,6 +60,7 @@ func (e Exec) Output(ctx context.Context, name string, args ...string) ([]byte, 
 // *exec.ExitError is not the whole story: ctx's error is wrapped too, as
 // "<call>: <ctx err>: <err>: <stderr tail>".
 func (e Exec) wait(ctx context.Context, cmd *exec.Cmd, call string) error {
+	cmd.WaitDelay = waitDelay
 	tail := &tailBuffer{max: stderrTailBytes}
 	cmd.Stderr = tail
 	if e.Stderr != nil {

@@ -111,3 +111,22 @@ func TestExecDeadlineWrapsContextError(t *testing.T) {
 	err := run.Exec{}.Run(dctx, "sleep", "5")
 	assert.ErrorIs(t, err, context.DeadlineExceeded)
 }
+
+func TestExecCancelDoesNotWaitForOrphans(t *testing.T) {
+	run.ShortenWaitDelay(t, 200*time.Millisecond)
+	tctx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	// The background sleep inherits the pipes and outlives the shell.
+	_, err := run.Exec{}.Output(tctx, "sh", "-c", "sleep 5 & sleep 5")
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.Less(t, time.Since(start), 2*time.Second, "the orphan holding stdout does not hold Output")
+}
+
+func TestExecOrphanAfterSuccessIsAnError(t *testing.T) {
+	run.ShortenWaitDelay(t, 200*time.Millisecond)
+	start := time.Now()
+	err := run.Exec{}.Run(ctx, "sh", "-c", "sleep 5 & exit 0")
+	require.ErrorIs(t, err, exec.ErrWaitDelay)
+	assert.Less(t, time.Since(start), 2*time.Second)
+}

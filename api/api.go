@@ -11,20 +11,24 @@ const (
 	PathWorkspaces = "/v1/workspaces"
 )
 
-// Resources sizes a workspace microVM.
+// Resources sizes a workspace microVM. A nil field takes the spec package's
+// default; a field given as 0 is invalid, like any other out-of-range value.
 type Resources struct {
-	VCPUs     int `json:"vcpus"`
-	MemoryMiB int `json:"memory_mib"`
-	DiskGiB   int `json:"disk_gib"`
+	VCPUs     *int `json:"vcpus,omitempty"`
+	MemoryMiB *int `json:"memory_mib,omitempty"`
+	DiskGiB   *int `json:"disk_gib,omitempty"`
 }
+
+// Int returns a pointer to v, for filling Resources.
+func Int(v int) *int { return &v }
 
 // Network configures guest networking.
 type Network struct {
 	DNS []string `json:"dns"`
 }
 
-// CreateSpec is the workspace a create request asks for; zero fields take
-// the spec package's defaults.
+// CreateSpec is the workspace a create request asks for; an empty Dockerfile
+// or Network and nil Resources fields take the spec package's defaults.
 type CreateSpec struct {
 	Name       string    `json:"name"`
 	Dockerfile string    `json:"dockerfile"` // relative to the context; default "Dockerfile.hvm"

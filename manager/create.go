@@ -27,12 +27,21 @@ import (
 // and its directory again.
 func (m *Manager) Create(ctx context.Context, ownerUID int, cs api.CreateSpec, buildCtx io.Reader, log io.Writer) (api.Workspace, error) {
 	sp := spec.Workspace{
-		Name:      cs.Name,
-		Build:     spec.Build{Dockerfile: cs.Dockerfile},
-		Resources: spec.Resources{VCPUs: cs.Resources.VCPUs, MemoryMiB: cs.Resources.MemoryMiB, DiskGiB: cs.Resources.DiskGiB},
-		Network:   spec.Network{DNS: cs.Network.DNS},
+		Name:    cs.Name,
+		Build:   spec.Build{Dockerfile: cs.Dockerfile},
+		Network: spec.Network{DNS: cs.Network.DNS},
 	}
 	sp.ApplyDefaults()
+	// Resources given in the request replace the defaults, a 0 included, so
+	// that Validate sees exactly what the caller asked for.
+	for _, r := range []struct {
+		given *int
+		dst   *int
+	}{{cs.Resources.VCPUs, &sp.Resources.VCPUs}, {cs.Resources.MemoryMiB, &sp.Resources.MemoryMiB}, {cs.Resources.DiskGiB, &sp.Resources.DiskGiB}} {
+		if r.given != nil {
+			*r.dst = *r.given
+		}
+	}
 	if err := sp.Validate(); err != nil {
 		return api.Workspace{}, fmt.Errorf("%w: %w", ErrInvalid, err)
 	}

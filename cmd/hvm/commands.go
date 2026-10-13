@@ -79,9 +79,9 @@ func create(ctx context.Context, c *client.Client, args []string, stdout, stderr
 		Name:       ws.Name,
 		Dockerfile: filepath.ToSlash(rel),
 		Resources: api.Resources{
-			VCPUs:     ws.Resources.VCPUs,
-			MemoryMiB: ws.Resources.MemoryMiB,
-			DiskGiB:   ws.Resources.DiskGiB,
+			VCPUs:     api.Int(ws.Resources.VCPUs),
+			MemoryMiB: api.Int(ws.Resources.MemoryMiB),
+			DiskGiB:   api.Int(ws.Resources.DiskGiB),
 		},
 		Network: api.Network{DNS: ws.Network.DNS},
 	}

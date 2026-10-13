@@ -26,7 +26,7 @@ func TestCreateBuildsAndRegisters(t *testing.T) {
 	assert.Equal(t, "demo", w.Name)
 	assert.Equal(t, 1000, w.OwnerUID)
 	assert.Equal(t, "stopped", w.State)
-	assert.Equal(t, api.Resources{VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10}, api.Resources{VCPUs: w.VCPUs, MemoryMiB: w.MemoryMiB, DiskGiB: w.DiskGiB})
+	assert.Equal(t, [3]int{2, 2048, 10}, [3]int{w.VCPUs, w.MemoryMiB, w.DiskGiB})
 	assert.Equal(t, []string{"1.1.1.1"}, w.DNS)
 	assert.Equal(t, "hvm/1000/demo", w.ImageTag)
 	assert.Equal(t, "172.16.0.2/30", w.Address)
@@ -48,7 +48,7 @@ func TestCreateBuildsAndRegisters(t *testing.T) {
 
 func TestCreateCustomSpec(t *testing.T) {
 	f := newFixture(t)
-	w, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "big", Dockerfile: "docker/Dockerfile", Resources: api.Resources{VCPUs: 4, MemoryMiB: 4096, DiskGiB: 20}, Network: api.Network{DNS: []string{"9.9.9.9"}}}, contextTarWith(t, "docker/Dockerfile"), io.Discard)
+	w, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "big", Dockerfile: "docker/Dockerfile", Resources: res(4, 4096, 20), Network: api.Network{DNS: []string{"9.9.9.9"}}}, contextTarWith(t, "docker/Dockerfile"), io.Discard)
 	require.NoError(t, err)
 	assert.Equal(t, 4, w.VCPUs)
 	assert.Contains(t, f.r.calls()[0], "-f "+filepath.Join(f.data, "vms", w.ID, "build", "context", "docker", "Dockerfile"))
@@ -63,7 +63,10 @@ func TestCreateRejectsInvalidSpec(t *testing.T) {
 		"bad name":       {Name: "Demo"},
 		"escaping file":  {Name: "demo", Dockerfile: "../Dockerfile"},
 		"absolute file":  {Name: "demo", Dockerfile: "/Dockerfile"},
-		"too many vcpus": {Name: "demo", Resources: api.Resources{VCPUs: 64}},
+		"too many vcpus": {Name: "demo", Resources: api.Resources{VCPUs: api.Int(64)}},
+		"zero vcpus":     {Name: "demo", Resources: api.Resources{VCPUs: api.Int(0)}},
+		"zero memory":    {Name: "demo", Resources: api.Resources{MemoryMiB: api.Int(0)}},
+		"zero disk":      {Name: "demo", Resources: api.Resources{DiskGiB: api.Int(0)}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := f.m.Create(ctx, 1000, cs, contextTar(t), io.Discard)
@@ -106,13 +109,13 @@ func TestCreateFailureBeforeBuildSkipsImageRemoval(t *testing.T) {
 func TestCreateQuota(t *testing.T) {
 	f := newFixture(t)
 	f.m = New(f.cfgWith(func(c *Config) { c.Quota = Quota{Workspaces: 2, VCPUs: 4, MemoryMiB: 6144, DiskGiB: 25} }), f.st)
-	one := api.Resources{VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10}
+	one := res(2, 2048, 10)
 	_, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "a", Resources: one}, contextTar(t), io.Discard)
 	require.NoError(t, err)
 	for name, cs := range map[string]api.CreateSpec{
-		"vcpus":      {Name: "b", Resources: api.Resources{VCPUs: 3, MemoryMiB: 256, DiskGiB: 1}},
-		"memory_mib": {Name: "b", Resources: api.Resources{VCPUs: 1, MemoryMiB: 4097, DiskGiB: 1}},
-		"disk_gib":   {Name: "b", Resources: api.Resources{VCPUs: 1, MemoryMiB: 256, DiskGiB: 16}},
+		"vcpus":      {Name: "b", Resources: res(3, 256, 1)},
+		"memory_mib": {Name: "b", Resources: res(1, 4097, 1)},
+		"disk_gib":   {Name: "b", Resources: res(1, 256, 16)},
 	} {
 		_, err := f.m.Create(ctx, 1000, cs, contextTar(t), io.Discard)
 		require.ErrorIs(t, err, ErrQuota, name)
@@ -120,7 +123,7 @@ func TestCreateQuota(t *testing.T) {
 	}
 	_, err = f.m.Create(ctx, 1000, api.CreateSpec{Name: "b", Resources: one}, contextTar(t), io.Discard)
 	require.NoError(t, err, "exactly at the limit is allowed")
-	_, err = f.m.Create(ctx, 1000, api.CreateSpec{Name: "c", Resources: api.Resources{VCPUs: 1, MemoryMiB: 256, DiskGiB: 1}}, contextTar(t), io.Discard)
+	_, err = f.m.Create(ctx, 1000, api.CreateSpec{Name: "c", Resources: res(1, 256, 1)}, contextTar(t), io.Discard)
 	require.ErrorIs(t, err, ErrQuota)
 	assert.ErrorContains(t, err, "workspaces: 2 in use, 1 requested, limit 2")
 	_, err = f.st.Get(ctx, 1000, "c")
@@ -133,9 +136,24 @@ func TestCreateQuota(t *testing.T) {
 func TestCreateWithoutQuotaIsUnlimited(t *testing.T) {
 	f := newFixture(t)
 	for _, name := range []string{"a", "b", "c"} {
-		_, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: name, Resources: api.Resources{VCPUs: 32, MemoryMiB: 65536, DiskGiB: 1024}}, contextTar(t), io.Discard)
+		_, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: name, Resources: res(32, 65536, 1024)}, contextTar(t), io.Discard)
 		require.NoError(t, err)
 	}
+}
+
+// res builds a Resources with every field given.
+func res(vcpus, memoryMiB, diskGiB int) api.Resources {
+	return api.Resources{VCPUs: api.Int(vcpus), MemoryMiB: api.Int(memoryMiB), DiskGiB: api.Int(diskGiB)}
+}
+
+func TestCreateExplicitZeroIsInvalidNotDefault(t *testing.T) {
+	f := newFixture(t)
+	_, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo", Resources: api.Resources{VCPUs: api.Int(0)}}, contextTar(t), io.Discard)
+	require.ErrorIs(t, err, ErrInvalid)
+	assert.ErrorContains(t, err, "resources.vcpus: must be 1-32, got 0")
+	w, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo", Resources: api.Resources{DiskGiB: api.Int(20)}}, contextTar(t), io.Discard)
+	require.NoError(t, err)
+	assert.Equal(t, [3]int{2, 2048, 20}, [3]int{w.VCPUs, w.MemoryMiB, w.DiskGiB}, "absent fields take the defaults")
 }
 
 func TestCreateBadContextIsInvalid(t *testing.T) {
