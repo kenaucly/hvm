@@ -14,6 +14,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -368,4 +369,35 @@ func TestExecFailedWriteToGuestStillDeliversExit(t *testing.T) {
 	}
 	assert.Never(t, func() bool { return strings.Contains(logs.String(), "level=WARN") },
 		200*time.Millisecond, 10*time.Millisecond, "a failed write toward a guest that ended cleanly is not a warning")
+}
+
+func TestExecResetAfterFailedWriteToGuestIsNotAWarning(t *testing.T) {
+	logs := captureLog(t)
+	guest := newWriteFailingGuest()
+	t.Cleanup(func() { guest.w.Close() })
+	fm := &fakeManager{exec: func(int, string, wire.ExecRequest) (io.ReadWriteCloser, error) { return guest, nil }}
+	resp := upgradeExec(t, serve(t, fm), "demo", wire.ExecRequest{Argv: []string{"true"}}, nil)
+	require.Equal(t, http.StatusSwitchingProtocols, resp.StatusCode)
+	stream, ok := resp.Body.(io.ReadWriteCloser)
+	require.True(t, ok)
+
+	require.NoError(t, wire.NewEncoder(stream).Write(wire.Frame{Type: wire.TypeStdin, Payload: []byte("unread")}))
+	select {
+	case <-guest.writeFailed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the stdin frame never reached the guest")
+	}
+	// The command exited with input still unread: on a real Unix socket the
+	// guest side then ends with a reset rather than EOF. The Exit reaching
+	// the client first keeps the reset after the failed write.
+	require.NoError(t, wire.NewEncoder(guest.w).WriteJSON(wire.TypeExit, wire.Exit{Code: 0}))
+	var f wire.Frame
+	err := errWithin(t, func() (err error) { f, err = wire.NewDecoder(stream).Read(); return err })
+	require.NoError(t, err)
+	assert.Equal(t, wire.TypeExit, f.Type)
+	require.NoError(t, guest.w.CloseWithError(&net.OpError{Op: "read", Net: "unix", Err: os.NewSyscallError("read", syscall.ECONNRESET)}))
+
+	assert.Eventually(t, func() bool { return strings.Contains(logs.String(), `level=DEBUG msg="exec: guest stream ended"`) },
+		2*time.Second, 10*time.Millisecond)
+	assert.NotContains(t, logs.String(), "level=WARN")
 }

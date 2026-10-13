@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"syscall"
 	"time"
 
 	"github.com/kenaucly/hvm/agent/wire"
@@ -99,7 +100,8 @@ func readExecRequest(body io.Reader) (wire.ExecRequest, error) {
 // its last frames, Exit among them, still to be read, so relay waits for the
 // guest to client direction to end on its own before closing both. It then
 // logs why the session ended: a guest-side failure at warning level, a
-// client-side one at debug level, a clean end at a frame boundary not at all.
+// client-side one, or a guest-side reset while draining, at debug level, a
+// clean end at a frame boundary not at all.
 func relay(client net.Conn, clientR io.Reader, guest io.ReadWriteCloser, name string, owner int) {
 	type result struct {
 		fromGuest bool // the direction reading from the guest
@@ -109,7 +111,8 @@ func relay(client net.Conn, clientR io.Reader, guest io.ReadWriteCloser, name st
 	go func() { done <- result{fromGuest: false, err: copyFrames(guest, clientR)} }()
 	go func() { done <- result{fromGuest: true, err: copyFrames(client, guest)} }()
 	end := <-done
-	if !end.fromGuest && errors.Is(end.err, errDst) {
+	drained := !end.fromGuest && errors.Is(end.err, errDst)
+	if drained {
 		// Drain the guest; the session ends however that direction does.
 		end = <-done
 		_ = client.Close()
@@ -126,9 +129,14 @@ func relay(client net.Conn, clientR io.Reader, guest io.ReadWriteCloser, name st
 	// A read error belongs to the source's side, a write error to the
 	// destination's.
 	guestSide := end.fromGuest != errors.Is(end.err, errDst)
-	if guestSide {
+	switch {
+	case guestSide && drained && errors.Is(end.err, syscall.ECONNRESET):
+		// A command that exited with input unread can leave the guest
+		// stream ending with a reset rather than EOF: a healthy session.
+		slog.Debug("exec: guest stream ended", "workspace", name, "owner", owner, "err", end.err)
+	case guestSide:
 		slog.Warn("exec: guest stream ended", "workspace", name, "owner", owner, "err", end.err)
-	} else {
+	default:
 		slog.Debug("exec: client stream ended", "workspace", name, "owner", owner, "err", end.err)
 	}
 }
