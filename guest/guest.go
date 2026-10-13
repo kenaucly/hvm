@@ -64,8 +64,6 @@ func Dial(ctx context.Context, socketPath string, uid int, port uint32) (net.Con
 	if err != nil {
 		return nil, err
 	}
-	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })
-	defer stop()
 	refused := func(err error) error {
 		_ = conn.Close()
 		switch {
@@ -82,6 +80,8 @@ func Dial(ctx context.Context, socketPath string, uid int, port uint32) (net.Con
 	if err := conn.SetDeadline(deadline(ctx, replyTimeout)); err != nil {
 		return nil, refused(err)
 	}
+	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })
+	defer stop()
 	if _, err := fmt.Fprintf(conn, "CONNECT %d\n", port); err != nil {
 		return nil, refused(err)
 	}

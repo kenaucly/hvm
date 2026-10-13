@@ -109,6 +109,17 @@ func TestDialCancelledContext(t *testing.T) {
 	assert.Less(t, time.Since(start), time.Second)
 }
 
+func TestDialCancelBetweenConnectAndReply(t *testing.T) {
+	srv := rawListen(t, func(c net.Conn) { <-peerClosed(c) }) // never answers CONNECT
+	cctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	time.AfterFunc(50*time.Millisecond, cancel)
+	start := time.Now()
+	_, err := guest.Dial(cctx, srv, os.Getuid(), 1024)
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.Less(t, time.Since(start), 500*time.Millisecond)
+}
+
 func TestDialRejectsWrongOwner(t *testing.T) {
 	srv := guesttest.Refusing(t)
 	_, err := guest.Dial(ctx, srv.Socket, os.Getuid()+1, 1024)
