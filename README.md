@@ -147,6 +147,19 @@ repository root:
    the workspace is still `running`.
 9. `hvm stop demo` during `hvm exec demo -- sleep 300` ends the exec with
    `hvm: connection to guest lost` and exit code 125.
+10. Open 32 execs,
+    `for i in $(seq 32); do hvm exec demo -- sleep 300 & done; sleep 2`; a
+    33rd, `hvm exec demo -- id`, fails with
+    `hvm: quota exceeded: execs: 32 open` and exit 1; `kill $(jobs -p)`, and
+    after a few seconds `hvm exec demo -- id` works again.
+11. `hvm stop demo; hvm start demo & sleep 0.5; hvm exec demo -- id` fails
+    with `hvm: wrong workspace state: workspace is starting` and exit 1;
+    `wait` and the start succeeds.
+12. `hvm exec demo -- sh -c 'setsid sleep 300 & wait' &` then `kill -INT %1`;
+    within 12 s `hvm exec demo -- journalctl -u hvm-agent --no-pager | tail -3`
+    shows the session ending with `peer closed before the command exited`,
+    `hvm exec demo -- id` works, and `hvm exec demo -- pgrep -x sleep` exits
+    0: the escaped `sleep` lives, the session does not.
 
 ## Measured boot time
 
@@ -180,3 +193,6 @@ Measured in phase 1 on the development KVM host (Firecracker v1.17.0, kernel
 - A guest `reboot` stops the workspace; it is not booted again.
 - Debian and Ubuntu images only: other distributions fail the build with
   `hvm: phase 1 supports Debian/Ubuntu images only (found <id>)`.
+- Input piped into a command that never reads it is buffered in the guest
+  until the command exits or the connection drops; flow control arrives with
+  the PTY work (phase 4a).

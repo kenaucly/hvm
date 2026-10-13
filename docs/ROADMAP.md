@@ -12,7 +12,7 @@ earlier phases parked. Update it when a phase starts or ends.
 | 1 | Boot a Dockerfile (spike) | Done 2026-10-12 |
 | 2a | hvmd core: SQLite state, systemd units with re-adoption, owner from `SO_PEERCRED`, local CLI | Done 2026-10-13 |
 | 2b | vsock guest agent, `agent` readiness stage, `hvm exec` | Done 2026-10-13 |
-| 2c | Consolidation of the follow-ups parked by the 2b review | Not started |
+| 2c | Consolidation of the follow-ups parked by the 2b review | Done 2026-10-13 |
 | 3 | Remote contexts | Not started |
 | 4a | Interactive shell: PTY exec, `hvm ssh`, guest user convention | Not started |
 | 4b | Durable workspaces: data disk, rebuild, resize, secrets, port forwarding | Not started |
@@ -24,6 +24,12 @@ under `docs/superpowers/plans/` before implementation.
 ## Phases
 
 ### 2c: consolidation (small)
+
+Done; spec at
+`docs/superpowers/specs/2026-10-13-phase2c-consolidation-design.md`. Every
+item below was fixed with a unit test except the stdin queue, which stays
+unbounded until the PTY work and is listed under Known limitations in the
+README.
 
 Follow-ups the phase 2b final review parked as minor; worth closing before
 anything builds on exec:
