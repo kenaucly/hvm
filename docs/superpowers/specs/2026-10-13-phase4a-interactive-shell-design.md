@@ -78,7 +78,7 @@ The provisioning Dockerfile gains, in the HVM-owned layer:
 
 - The generated host keypair copied to `/etc/ssh/ssh_host_ed25519_key` (0600) and `.pub` (0644); the other host keys the package generated are removed, so what hvmd recorded is what sshd offers.
 - The owner's public key installed as `/etc/ssh/authorized_keys.d/root` and, when the default user is not root, as `/etc/ssh/authorized_keys.d/<name>`; files 0644 in a 0755 root-owned directory. A numeric default user is resolved with `getent passwd` at build time; a `USER` with no passwd entry fails the create with `default user "1001" does not exist in the image`.
-- `hvm-agent.service` with `KillMode=mixed` and `TimeoutStopSec=10`; the byte-for-byte unit test and the 2b spec's unit text change together.
+- `hvm-agent.service` with `KillMode=mixed`, `TimeoutStopSec=10`, `Conflicts=shutdown.target` and `Before=shutdown.target`; the byte-for-byte unit test and the 2b spec's unit text change together.
 
 The build context carries, beside the agent binary and the existing assets, the two public keys, the host private key and the drop-in. The context is private to the build and removed afterwards; the rootfs is per-VM and 0600 under `/var/lib/hvm/vms/<id>`, so the host private key inside it is as exposed as the disk itself, no more. `image.BuildRequest` gains `DefaultUser`, `HostKey`, `HostKeyPub` and `AuthorizedKey` (byte slices and the user string); `ProvisionDockerfile` takes the default user to write the right `authorized_keys.d` file.
 
