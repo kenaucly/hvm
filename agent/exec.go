@@ -25,10 +25,12 @@ type ExecRunner struct {
 	Hostname string
 }
 
-// Start runs req.Argv as req.User (root when empty) in req.Dir (the user's
-// home when empty, or "/" when the home is not a directory), in a process
-// group of its own and with a fixed environment. ctx is not tied to the
-// command: Serve ends it with its own SIGTERM, SIGKILL sequence.
+// Start runs req.Argv as req.User (root when empty, a uid when all digits)
+// in req.Dir (the user's home when empty, or "/" when the home is not a
+// directory), with a fixed environment, in a process group of its own on
+// pipes or, with req.Pty, in a session of its own on a new pty with TERM
+// set. ctx is not tied to the command: Serve ends it with its own SIGTERM,
+// SIGKILL sequence.
 func (r ExecRunner) Start(_ context.Context, req wire.ExecRequest) (Process, error) {
 	u, err := lookupUser(req.User)
 	if err != nil {
@@ -65,7 +67,7 @@ func (r ExecRunner) Start(_ context.Context, req wire.ExecRequest) (Process, err
 		"LANG=C.UTF-8",
 		"HVM_WORKSPACE=" + r.Hostname,
 	}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.SysProcAttr = &syscall.SysProcAttr{}
 	if int(uid) != os.Getuid() || int(gid) != os.Getgid() {
 		cmd.SysProcAttr.Credential = &syscall.Credential{
 			Uid:    uint32(uid),
@@ -73,6 +75,17 @@ func (r ExecRunner) Start(_ context.Context, req wire.ExecRequest) (Process, err
 			Groups: groups(u),
 		}
 	}
+
+	if req.Pty {
+		term := req.Term
+		if term == "" {
+			term = "xterm"
+		}
+		cmd.Env = append(cmd.Env, "TERM="+term)
+		return startPty(cmd, int(uid), int(gid), req.Rows, req.Cols)
+	}
+
+	cmd.SysProcAttr.Setpgid = true
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -92,7 +105,8 @@ func (r ExecRunner) Start(_ context.Context, req wire.ExecRequest) (Process, err
 	return &execProcess{cmd: cmd, stdin: stdin, stdout: stdout, stderr: stderr}, nil
 }
 
-// lookupUser resolves name, root when it is empty.
+// lookupUser resolves name, root when it is empty and a uid when it is all
+// digits.
 func lookupUser(name string) (*user.User, error) {
 	if name == "" {
 		u, err := user.LookupId("0")
@@ -101,11 +115,28 @@ func lookupUser(name string) (*user.User, error) {
 		}
 		return u, nil
 	}
-	u, err := user.Lookup(name)
+	lookup := user.Lookup
+	if allDigits(name) {
+		lookup = user.LookupId
+	}
+	u, err := lookup(name)
 	if err != nil {
 		return nil, fmt.Errorf("unknown user %q", name)
 	}
 	return u, nil
+}
+
+// allDigits reports whether s is non-empty and only ASCII digits.
+func allDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // workDir is dir when set and a directory; otherwise home when it is a
@@ -170,10 +201,18 @@ func (p *execProcess) Stdin() io.WriteCloser { return p.stdin }
 func (p *execProcess) Stdout() io.Reader     { return p.stdout }
 func (p *execProcess) Stderr() io.Reader     { return p.stderr }
 
+// Resize does nothing: the command has no terminal.
+func (p *execProcess) Resize(rows, cols uint16) error { return nil }
+
 // Wait waits for the command and returns its exit status, 128+signal when a
 // signal killed it.
 func (p *execProcess) Wait() (int, error) {
-	err := p.cmd.Wait()
+	return exitCode(p.cmd.Wait())
+}
+
+// exitCode turns the result of cmd.Wait into an exit code, 128+signal when
+// a signal killed the command; an err that is no exit status is returned.
+func exitCode(err error) (int, error) {
 	if err == nil {
 		return 0, nil
 	}

@@ -164,6 +164,15 @@ func TestExecRunnerUnknownUser(t *testing.T) {
 	assert.EqualError(t, err, `unknown user "no-such-user-hvm"`)
 }
 
+func TestExecRunnerNumericUser(t *testing.T) {
+	u := current(t)
+	p := start(t, wire.ExecRequest{Argv: []string{"id", "-u"}, User: u.Uid})
+	r := collect(t, p)
+	assert.Equal(t, u.Uid+"\n", r.stdout)
+	_, err := agent.ExecRunner{}.Start(context.Background(), wire.ExecRequest{Argv: []string{"id"}, User: "4000000000"})
+	assert.EqualError(t, err, `unknown user "4000000000"`)
+}
+
 func TestExecRunnerMissingDir(t *testing.T) {
 	_, err := agent.ExecRunner{}.Start(context.Background(), wire.ExecRequest{
 		Argv: []string{"pwd"}, User: self(t), Dir: filepath.Join(t.TempDir(), "nope"),

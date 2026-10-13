@@ -29,8 +29,12 @@ var (
 // errDisconnected ends a session whose peer went away while the command ran.
 var errDisconnected = errors.New("peer closed before the command exited")
 
-// Process is a started command: its three pipes, its end, and a way to
-// signal its process group.
+// Process is a started command: its three pipes, its end, a way to signal
+// its process group and, on a pty, a way to resize its terminal. A command
+// on a pty has the pty slave as all three descriptors: all its output comes
+// out of Stdout, which reads the pty master, Stderr is empty from the start,
+// Close of Stdin does nothing since the master also carries the output, and
+// Wait closes the master.
 type Process interface {
 	// Stdin is the command's standard input.
 	Stdin() io.WriteCloser
@@ -45,8 +49,12 @@ type Process interface {
 	// has been killed; Wait must then close the pipes it gave out, as os/exec
 	// does, so a descendant that kept them cannot hold the session.
 	Wait() (code int, err error)
-	// Signal delivers sig to the command's process group.
+	// Signal delivers sig to the command's process group, on a pty to the
+	// terminal's foreground process group.
 	Signal(sig syscall.Signal) error
+	// Resize sets the terminal size of a command on a pty, which also
+	// sends it SIGWINCH; without a pty it does nothing and returns nil.
+	Resize(rows, cols uint16) error
 }
 
 // Runner starts the command of an ExecRequest whose shape Serve has already
@@ -227,6 +235,8 @@ func pump(enc *wire.Encoder, dec *wire.Decoder, p Process, closeConn func()) err
 		return errDisconnected
 	}
 
+	// No Credit may follow the Exit or Error frame that ends the session.
+	input.stopCredits()
 	if waitErr != nil {
 		_ = sendError(enc, waitErr.Error())
 		closeConn()
@@ -240,11 +250,12 @@ func pump(enc *wire.Encoder, dec *wire.Decoder, p Process, closeConn func()) err
 	return nil
 }
 
-// readInput hands Stdin frames to in and ends it on StdinEOF, until the
-// connection fails, a frame of another type arrives or the host sends more
-// Stdin than in has granted, which it answers with an Error frame. It never
-// waits on the command, so a command that does not read its input cannot
-// hide a disconnect.
+// readInput hands Stdin frames to in, ends it on StdinEOF and passes the
+// size of each Resize to p, until the connection fails, a frame of another
+// type arrives or the host sends more Stdin than in has granted, which it
+// answers with an Error frame. It never waits on the command, so a command
+// that does not read its input cannot hide a disconnect. A Resize whose
+// payload does not decode, or that p cannot apply, is ignored.
 func readInput(dec *wire.Decoder, in *stdinQueue, p Process) {
 	for {
 		f, err := dec.Read()
@@ -254,11 +265,17 @@ func readInput(dec *wire.Decoder, in *stdinQueue, p Process) {
 		switch f.Type {
 		case wire.TypeStdin:
 			if err := in.push(f.Payload); err != nil {
+				in.stopCredits()
 				_ = sendError(in.enc, err.Error())
 				return
 			}
 		case wire.TypeStdinEOF:
 			in.end()
+		case wire.TypeResize:
+			var size wire.Size
+			if f.Unmarshal(&size) == nil {
+				_ = p.Resize(size.Rows, size.Cols)
+			}
 		default:
 			return
 		}
@@ -277,6 +294,11 @@ type stdinQueue struct {
 	stdin     io.WriteCloser
 	enc       *wire.Encoder
 	closeOnce sync.Once
+
+	// sendMu serializes Credit writes with stopCredits; stopped is set
+	// once the session's last frame is about to go out.
+	sendMu  sync.Mutex
+	stopped bool
 
 	mu     sync.Mutex
 	cond   *sync.Cond
@@ -364,6 +386,7 @@ func (q *stdinQueue) write() {
 // credit counts n bytes as written and sends a Credit for each
 // wire.CreditStep written since the last grant, raising granted before the
 // frame goes out so the host can never use a grant the queue has not made.
+// It sends nothing once stopCredits has been called.
 func (q *stdinQueue) credit(n int) {
 	q.mu.Lock()
 	q.written += n
@@ -374,9 +397,26 @@ func (q *stdinQueue) credit(n int) {
 		grants++
 	}
 	q.mu.Unlock()
+	if grants == 0 {
+		return
+	}
+	q.sendMu.Lock()
+	defer q.sendMu.Unlock()
 	for range grants {
+		if q.stopped {
+			return
+		}
 		_ = q.enc.WriteJSON(wire.TypeCredit, wire.Credit{Bytes: wire.CreditStep})
 	}
+}
+
+// stopCredits keeps credit from sending any further Credit frame. It
+// returns once a Credit write in progress has finished, so a frame written
+// after it, such as Exit or Error, is the last one on the connection.
+func (q *stdinQueue) stopCredits() {
+	q.sendMu.Lock()
+	q.stopped = true
+	q.sendMu.Unlock()
 }
 
 // copyOutput sends what r yields as frames of type t, each at most

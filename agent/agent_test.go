@@ -23,7 +23,7 @@ import (
 // finish ends the output and releases Wait with a code; Wait closes the
 // outputs too, as os/exec does, and waitWithPipesOpen records whether they
 // were still open then; signals records Signal calls in order and onSignal,
-// when set, reacts to each.
+// when set, reacts to each; resized is the size of the last Resize.
 type fakeProcess struct {
 	stdinR *io.PipeReader
 	stdinW *io.PipeWriter
@@ -42,6 +42,7 @@ type fakeProcess struct {
 	mu       sync.Mutex
 	signals  []syscall.Signal
 	onSignal func(syscall.Signal)
+	resized  wire.Size
 }
 
 func newFakeProcess() *fakeProcess {
@@ -73,6 +74,20 @@ func (p *fakeProcess) Signal(sig syscall.Signal) error {
 		hook(sig)
 	}
 	return nil
+}
+
+func (p *fakeProcess) Resize(rows, cols uint16) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.resized = wire.Size{Rows: rows, Cols: cols}
+	return nil
+}
+
+// lastResize returns the size of the last Resize, zero before any.
+func (p *fakeProcess) lastResize() wire.Size {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.resized
 }
 
 // finish closes both outputs, as a dying process does, and lets Wait
@@ -722,5 +737,26 @@ func TestServeWindowExceededIsError(t *testing.T) {
 	waitSignals(t, p, []syscall.Signal{syscall.SIGTERM})
 	p.finish(143)
 	assert.Contains(t, waitDone(t, done).Error(), "peer closed before the command exited")
-	// The command never saw the byte beyond the window (the fake's stdin was not drained, so nothing was written at all).
+	// The command never saw the byte beyond the window: stdin is closed
+	// by now, so draining it ends, and at most the window reached it.
+	got, err := io.ReadAll(p.stdinR)
+	require.NoError(t, err)
+	assert.LessOrEqual(t, len(got), wire.StdinWindow)
+}
+
+func TestServeForwardsResize(t *testing.T) {
+	r := newFakeRunner()
+	_, enc, dec, done := session(t, r)
+	sendExec(t, enc, wire.ExecRequest{Argv: []string{"sh"}, Pty: true})
+	readCredit(t, dec)
+	waitStarted(t, r)
+	p := r.proc
+	require.NoError(t, enc.WriteJSON(wire.TypeResize, wire.Size{Rows: 50, Cols: 132}))
+	assert.Eventually(t, func() bool { return p.lastResize() == wire.Size{Rows: 50, Cols: 132} }, time.Second, 10*time.Millisecond)
+
+	// End the session here: one left to the disconnect path would still
+	// be reading killDelay while a later test sets it.
+	go p.finish(0)
+	expectExit(t, dec, 0)
+	assert.NoError(t, waitDone(t, done))
 }
