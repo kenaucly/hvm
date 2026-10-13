@@ -23,7 +23,7 @@ var version = "dev"
 const defaultSocket = "/run/hvm/hvmd.sock"
 
 // usage is printed on a usage error.
-const usage = `usage: hvm [--socket PATH] [--owner UID] <command> [args]
+const usage = `usage: hvm [--socket PATH | --context NAME] [--owner UID] <command> [args]
 
 commands:
   create -f hvm.yaml      build and register a workspace
@@ -35,6 +35,7 @@ commands:
   logs NAME [-f]          print the console log
   version                 show daemon and CLI versions
   exec [--user NAME] [--workdir DIR] [--stdin] NAME -- CMD [ARGS]  run a command in a workspace
+  dial-stdio              relay stdio to the daemon socket; used by remote contexts, not meant to be run by hand
 `
 
 // exitError carries an exit status for run: Code is returned, and Err, when
@@ -85,6 +86,9 @@ func main() {
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string) int {
 	fs := newFlagSet("hvm", stderr)
 	socket := fs.String("socket", "", "hvmd API socket (default $HVM_SOCKET, then "+defaultSocket+")")
+	// --context is accepted but not acted on yet: every command still reaches
+	// the local socket, and dial-stdio ignores it for good.
+	fs.String("context", "", "context to use (default $HVM_CONTEXT, then the current context)")
 	owner := fs.String("owner", "", "act on the workspaces of this uid (root only)")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -93,16 +97,27 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, getenv fu
 		fmt.Fprint(stderr, usage)
 		return 2
 	}
-	cmd, ok := commands[fs.Arg(0)]
-	if !ok {
-		fmt.Fprint(stderr, usage)
-		return 2
-	}
 	if *socket == "" {
 		*socket = getenv("HVM_SOCKET")
 	}
 	if *socket == "" {
 		*socket = defaultSocket
+	}
+	if fs.Arg(0) == "dial-stdio" {
+		if fs.NArg() > 1 {
+			fmt.Fprint(stderr, usage)
+			return 2
+		}
+		if err := dialStdio(*socket, os.Stdin, stdout); err != nil {
+			fmt.Fprintf(stderr, "hvm: %v\n", err)
+			return 1
+		}
+		return 0
+	}
+	cmd, ok := commands[fs.Arg(0)]
+	if !ok {
+		fmt.Fprint(stderr, usage)
+		return 2
 	}
 	c := client.New(*socket)
 	c.Owner = *owner
