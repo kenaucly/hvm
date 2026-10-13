@@ -75,6 +75,11 @@ type Config struct {
 	// APISocket returns the Firecracker API socket of a jail; production uses
 	// j.SocketPath.
 	APISocket func(j *vmm.Jail) string
+	// VsockSocket returns the vsock Unix socket of a jail and the uid that
+	// must own it; production returns j.VsockPath and uid. nil means exactly
+	// that, so hvmd need not set it; tests point it at a guesttest.Server
+	// owned by the test's uid.
+	VsockSocket func(j *vmm.Jail, uid int) (path string, owner int)
 }
 
 // Manager runs workspace actions for hvmd.
@@ -91,10 +96,13 @@ type Manager struct {
 }
 
 // New returns a Manager over st, defaulting cfg.ChrootBase to
-// vmm.DefaultChrootBase.
+// vmm.DefaultChrootBase and cfg.VsockSocket to the jail's VsockPath.
 func New(cfg Config, st *store.Store) *Manager {
 	if cfg.ChrootBase == "" {
 		cfg.ChrootBase = vmm.DefaultChrootBase
+	}
+	if cfg.VsockSocket == nil {
+		cfg.VsockSocket = func(j *vmm.Jail, uid int) (string, int) { return j.VsockPath, uid }
 	}
 	return &Manager{cfg: cfg, st: st, busy: map[string]bool{}}
 }

@@ -4,15 +4,19 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/kenaucly/hvm/agent/wire"
 	"github.com/kenaucly/hvm/api"
+	"github.com/kenaucly/hvm/guest/guesttest"
 	. "github.com/kenaucly/hvm/manager"
 	"github.com/kenaucly/hvm/store"
 	"github.com/kenaucly/hvm/vmm"
@@ -49,10 +53,94 @@ func TestStartHappyPath(t *testing.T) {
 	assert.Contains(t, calls[:i], `nft add element ip hvm owners { "hvm0" . 1000 }`)
 	assert.Contains(t, calls[:i], "iptables -n -L DOCKER-USER")
 	lines := f.rec.Lines()
-	assert.Equal(t, []string{"PUT /machine-config", "PUT /boot-source", "PUT /drives/rootfs", "PUT /network-interfaces/eth0", "PUT /actions"}, lines[len(lines)-5:])
+	assert.Equal(t, []string{"PUT /machine-config", "PUT /boot-source", "PUT /drives/rootfs", "PUT /network-interfaces/eth0", "PUT /vsock", "PUT /actions"}, lines[len(lines)-6:])
 	assert.Contains(t, f.rec.At(len(lines)-1).Body, "InstanceStart")
-	assert.Contains(t, f.rec.At(len(lines)-2).Body, `"guest_mac":"06:00:AC:10:00:02"`)
-	assert.Contains(t, f.rec.At(len(lines)-2).Body, `"host_dev_name":"hvm0"`)
+	assert.JSONEq(t, `{"guest_cid":3,"uds_path":"/run/vsock.socket"}`, f.rec.At(len(lines)-2).Body)
+	assert.Contains(t, f.rec.At(len(lines)-3).Body, `"guest_mac":"06:00:AC:10:00:02"`)
+	assert.Contains(t, f.rec.At(len(lines)-3).Body, `"host_dev_name":"hvm0"`)
+	assert.GreaterOrEqual(t, f.agent.Connections(), 1, "the agent was probed")
+}
+
+func TestStartWaitsForLateAgent(t *testing.T) {
+	f := newFixture(t)
+	ShortenAgentTimeout(t, 3*time.Second)
+	var probes atomic.Int32
+	late := guesttest.Listen(t, func(port uint32, c net.Conn) {
+		if probes.Add(1) < 3 { // refuse the first two probes
+			c.Close()
+			return
+		}
+		guesttest.Agent(wire.Hello{Protocol: 1}, nil)(port, c)
+	})
+	f.withAgent(t, late)
+	f.create(t, 1000, "demo")
+	f.r.show = []string{showActive}
+	got, err := f.m.Start(ctx, 1000, "demo")
+	require.NoError(t, err)
+	assert.Equal(t, "running", got.State)
+	assert.GreaterOrEqual(t, late.Connections(), 3)
+}
+
+func TestStartFailsWhenAgentNeverAnswers(t *testing.T) {
+	f := newFixture(t)
+	ShortenAgentTimeout(t, 500*time.Millisecond)
+	f.withAgent(t, guesttest.Refusing(t))
+	w := f.create(t, 1000, "demo")
+	f.r.show = []string{showActive}
+	f.r.afterKill = showKilled
+	_, err := f.m.Start(ctx, 1000, "demo")
+	require.EqualError(t, err, "agent: guest agent did not answer within 500ms")
+	row, _ := f.st.GetByID(ctx, w.ID)
+	assert.Equal(t, "stopped", row.State)
+	assert.Equal(t, err.Error(), row.LastError)
+	assert.Contains(t, f.r.calls(), "systemctl kill --signal=KILL hvm-vm-"+w.ID+".service")
+	assert.NoDirExists(t, filepath.Join(f.chroot, "firecracker", w.ID))
+}
+
+func TestStartFailsAtOnceOnProtocolMismatch(t *testing.T) {
+	f := newFixture(t)
+	ShortenAgentTimeout(t, 5*time.Second)
+	f.withAgent(t, guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: 2}, nil)))
+	w := f.create(t, 1000, "demo")
+	f.r.show = []string{showActive}
+	f.r.afterKill = showKilled
+	start := time.Now()
+	_, err := f.m.Start(ctx, 1000, "demo")
+	require.EqualError(t, err, "agent: protocol 2 not supported")
+	assert.Less(t, time.Since(start), 2*time.Second)
+	row, _ := f.st.GetByID(ctx, w.ID)
+	assert.Equal(t, "stopped", row.State)
+}
+
+func TestStartFailsWhenVMDiesWaitingForAgent(t *testing.T) {
+	f := newFixture(t)
+	ShortenAgentTimeout(t, 5*time.Second)
+	f.withAgent(t, guesttest.Refusing(t))
+	w := f.create(t, 1000, "demo")
+	f.r.show = []string{showActive, showActive, showActive, showFailed1} // active through launch and the API wait, then dead
+	start := time.Now()
+	_, err := f.m.Start(ctx, 1000, "demo")
+	require.ErrorContains(t, err, "agent: unit exited: exit-code, exit status 1")
+	assert.Less(t, time.Since(start), 3*time.Second)
+	row, _ := f.st.GetByID(ctx, w.ID)
+	assert.Equal(t, "stopped", row.State)
+}
+
+func TestStartSilentAgentAfterConnectIsBounded(t *testing.T) {
+	f := newFixture(t)
+	ShortenAgentTimeout(t, 500*time.Millisecond)
+	// The vsock answers OK but the peer never sends Hello: the Hello deadline
+	// follows the stage's, so a silent peer cannot hold it for 5 s per probe.
+	f.withAgent(t, guesttest.Listen(t, func(_ uint32, c net.Conn) { _, _ = io.Copy(io.Discard, c) }))
+	w := f.create(t, 1000, "demo")
+	f.r.show = []string{showActive}
+	f.r.afterKill = showKilled
+	start := time.Now()
+	_, err := f.m.Start(ctx, 1000, "demo")
+	require.EqualError(t, err, "agent: guest agent did not answer within 500ms")
+	assert.Less(t, time.Since(start), 2*time.Second)
+	row, _ := f.st.GetByID(ctx, w.ID)
+	assert.Equal(t, "stopped", row.State)
 }
 
 func TestStartRefusesNonStopped(t *testing.T) {

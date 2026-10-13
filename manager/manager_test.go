@@ -13,7 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kenaucly/hvm/agent/wire"
 	"github.com/kenaucly/hvm/api"
+	"github.com/kenaucly/hvm/guest/guesttest"
 	"github.com/kenaucly/hvm/internal/run"
 	. "github.com/kenaucly/hvm/manager"
 	"github.com/kenaucly/hvm/store"
@@ -90,14 +92,15 @@ type fixture struct {
 	st     *store.Store
 	r      *seqRunner
 	rec    *fcapitest.Server
-	data   string // DataDir
-	chroot string // ChrootBase
+	agent  *guesttest.Server // the guest agent the VsockSocket hook points at
+	data   string            // DataDir
+	chroot string            // ChrootBase
 	cfg    Config
 }
 
 // newFixture builds a Manager over a real store and temp directories, with
 // every host command going to one seqRunner and the Firecracker API to a
-// recorder answering 200.
+// recorder answering 200, and the guest's vsock to an agent answering Hello.
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	return newFixtureWithRecorder(t, fcapitest.NewRecorder(t, 200))
@@ -114,6 +117,7 @@ func newFixtureWithRecorder(t *testing.T, rec *fcapitest.Server) *fixture {
 	agent := filepath.Join(t.TempDir(), "hvm-agent")
 	require.NoError(t, os.WriteFile(agent, []byte("AGENT"), 0o700))
 	f := &fixture{st: st, r: &seqRunner{}, rec: rec, data: t.TempDir(), chroot: t.TempDir()}
+	f.agent = guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: 1, Version: "test"}, nil))
 	f.cfg = Config{
 		DataDir:            f.data,
 		Kernel:             kernel,
@@ -126,9 +130,17 @@ func newFixtureWithRecorder(t *testing.T, rec *fcapitest.Server) *fixture {
 		PollInterval:       50 * time.Millisecond,
 		NewRunner:          func(io.Writer) run.Runner { return f.r },
 		APISocket:          func(*vmm.Jail) string { return rec.Socket },
+		// f.agent is read at call time, so withAgent needs no new Manager.
+		VsockSocket: func(*vmm.Jail, int) (string, int) { return f.agent.Socket, os.Getuid() },
 	}
 	f.m = New(f.cfg, st)
 	return f
+}
+
+// withAgent points the fixture's vsock at srv for the starts that follow.
+func (f *fixture) withAgent(t *testing.T, srv *guesttest.Server) {
+	t.Helper()
+	f.agent = srv
 }
 
 // cfgWith returns a copy of the fixture's Config with fn applied.

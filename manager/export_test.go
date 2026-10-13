@@ -20,3 +20,11 @@ func ShortenConfigureTimeout(t testing.TB, d time.Duration) {
 	configureTimeout = d
 	t.Cleanup(func() { configureTimeout = was })
 }
+
+// ShortenAgentTimeout sets the wait for a booted guest's agent to d until t
+// ends.
+func ShortenAgentTimeout(t testing.TB, d time.Duration) {
+	was := agentReadyTimeout
+	agentReadyTimeout = d
+	t.Cleanup(func() { agentReadyTimeout = was })
+}

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/kenaucly/hvm/api"
+	"github.com/kenaucly/hvm/guest"
 	"github.com/kenaucly/hvm/internal/run"
 	"github.com/kenaucly/hvm/network"
 	"github.com/kenaucly/hvm/store"
@@ -31,8 +32,12 @@ const (
 // never answers must not hold the workspace lock for good.
 var configureTimeout = 10 * time.Second
 
+// agentReadyTimeout bounds the wait for a booted guest's agent to answer.
+var agentReadyTimeout = 30 * time.Second
+
 // Start boots ownerUID's stopped workspace called name as the transient unit
-// hvm-vm-<id> and returns it running. A workspace in any other state fails
+// hvm-vm-<id> and returns it running, which it is once the guest agent
+// answered with the protocol hvmd speaks. A workspace in any other state fails
 // with ErrState; one whose previous unit outlived its kill and is still
 // active fails with ErrStuck, and nothing is touched (see Stop). Once the
 // workspace is recorded starting, the boot runs to the end even if ctx is
@@ -142,8 +147,13 @@ func (m *Manager) boot(ctx context.Context, r run.Runner, w store.Workspace) (la
 		BootArgs:  vmm.DefaultBootArgs(runtime.GOARCH),
 		Tap:       plan.Tap,
 		MAC:       plan.MAC,
+		VsockPath: vmm.VsockInJail,
 	}); err != nil {
 		return true, fmt.Errorf("configure: %w", err)
+	}
+	path, owner := m.cfg.VsockSocket(jail, jc.UID)
+	if err := waitForAgent(ctx, r, unit, path, owner); err != nil {
+		return true, fmt.Errorf("agent: %w", err)
 	}
 	return true, nil
 }
@@ -159,11 +169,51 @@ func rotateConsoleLog(dir string) error {
 	return err
 }
 
-// waitForAPI waits up to apiReadyTimeout for client's API to answer. Meanwhile
-// it polls unit every statusPoll and gives up as soon as the unit is no
-// longer active, reporting how it exited, or its status cannot be read.
+// waitForAPI waits up to apiReadyTimeout for client's API to answer, giving
+// up early as waitWithUnit does.
 func waitForAPI(ctx context.Context, r run.Runner, unit string, client *fcapi.Client) error {
-	readyCtx, cancel := context.WithTimeout(ctx, apiReadyTimeout)
+	return waitWithUnit(ctx, r, unit, apiReadyTimeout, client.WaitReady)
+}
+
+// waitForAgent waits up to agentReadyTimeout for the guest agent behind the
+// vsock socket at path, owned by owner, to answer a probe, giving up early as
+// waitWithUnit does. A refused or failed probe is retried every statusPoll;
+// an agent speaking another protocol fails at once.
+func waitForAgent(ctx context.Context, r run.Runner, unit, path string, owner int) error {
+	err := waitWithUnit(ctx, r, unit, agentReadyTimeout, func(ctx context.Context) error {
+		return probeLoop(ctx, path, owner)
+	})
+	if errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("guest agent did not answer within %v", agentReadyTimeout)
+	}
+	return err
+}
+
+// probeLoop probes the agent at once and then every statusPoll until it
+// answers, announces another protocol (that error is returned as is), or ctx
+// is done (ctx's error is returned).
+func probeLoop(ctx context.Context, path string, owner int) error {
+	tick := time.NewTicker(statusPoll)
+	defer tick.Stop()
+	for {
+		err := guest.Probe(ctx, path, owner)
+		if err == nil || errors.Is(err, guest.ErrProtocol) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-tick.C:
+		}
+	}
+}
+
+// waitWithUnit waits up to timeout for ready to return. Meanwhile it polls
+// unit every statusPoll and gives up as soon as the unit is no longer active,
+// reporting how it exited, or its status cannot be read; otherwise it returns
+// ready's error. ready gets a context that is cancelled when it gives up.
+func waitWithUnit(ctx context.Context, r run.Runner, unit string, timeout time.Duration, ready func(ctx context.Context) error) error {
+	readyCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	var (
 		exited    *vmunit.Status // set by the poller before it cancels readyCtx
@@ -196,7 +246,7 @@ func waitForAPI(ctx context.Context, r run.Runner, unit string, client *fcapi.Cl
 			}
 		}
 	}()
-	err := client.WaitReady(readyCtx)
+	err := ready(readyCtx)
 	cancel()
 	<-done // the poller has returned; exited and statusErr are safe to read
 	switch {
