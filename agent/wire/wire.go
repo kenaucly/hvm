@@ -1,0 +1,182 @@
+// Package wire is the frame protocol shared by the CLI, hvmd and the guest
+// agent. A frame is a type byte, a 4-byte big-endian payload length and the
+// payload; control payloads are JSON, stream payloads raw bytes.
+//
+// An Encoder builds each frame whole and writes it in one call under its
+// mutex, so goroutines may share it without interleaving frames. A Decoder
+// reads the 5-byte header, checks the length against MaxPayload before
+// reading any payload byte, then reads the payload.
+package wire
+
+import (
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"sync"
+)
+
+const (
+	// Protocol is the compatibility contract the agent announces in Hello.
+	Protocol = 1
+	// Port is the agent's vsock port.
+	Port uint32 = 1024
+	// MaxPayload is the longest payload a Decoder accepts or an Encoder sends.
+	MaxPayload = 64 << 10
+)
+
+// headerLen is the size of a frame header: the type byte and the length.
+const headerLen = 5
+
+// ErrFrameTooLarge reports a payload over MaxPayload.
+var ErrFrameTooLarge = errors.New("frame payload over 64 KiB")
+
+// Type identifies a frame. The Decoder does not check it: an unknown type is
+// the consumer's business.
+type Type byte
+
+// Frame types, with their direction and payload.
+const (
+	TypeHello    Type = 1 // agent -> host, JSON Hello
+	TypeExec     Type = 2 // host -> agent, JSON ExecRequest
+	TypeStdin    Type = 3 // host -> agent, bytes
+	TypeStdinEOF Type = 4 // host -> agent, no payload
+	TypeStdout   Type = 5 // agent -> host, bytes
+	TypeStderr   Type = 6 // agent -> host, bytes
+	TypeExit     Type = 7 // agent -> host, JSON Exit
+	TypeError    Type = 8 // agent -> host, JSON Error
+)
+
+// String returns the type's name, or "type N" for an unknown one.
+func (t Type) String() string {
+	switch t {
+	case TypeHello:
+		return "hello"
+	case TypeExec:
+		return "exec"
+	case TypeStdin:
+		return "stdin"
+	case TypeStdinEOF:
+		return "stdin-eof"
+	case TypeStdout:
+		return "stdout"
+	case TypeStderr:
+		return "stderr"
+	case TypeExit:
+		return "exit"
+	case TypeError:
+		return "error"
+	}
+	return fmt.Sprintf("type %d", byte(t))
+}
+
+// Frame is one message of the protocol.
+type Frame struct {
+	Type    Type
+	Payload []byte
+}
+
+// Unmarshal decodes the frame's JSON payload into v.
+func (f Frame) Unmarshal(v any) error {
+	return json.Unmarshal(f.Payload, v)
+}
+
+// Hello is the agent's greeting, the first frame on every connection.
+type Hello struct {
+	Protocol int    `json:"protocol"`
+	Version  string `json:"version"`
+}
+
+// ExecRequest asks the agent to run Argv, with no shell, as User in Dir. An
+// empty User means root; an empty Dir means the user's home, else "/".
+type ExecRequest struct {
+	Argv []string `json:"argv"`
+	User string   `json:"user"`
+	Dir  string   `json:"dir"`
+}
+
+// Exit carries the exit code of the command the agent ran.
+type Exit struct {
+	Code int `json:"code"`
+}
+
+// Error reports why the agent could not run or finish a command.
+type Error struct {
+	Message string `json:"message"`
+}
+
+// Encoder writes frames to a writer. It is safe for concurrent use.
+type Encoder struct {
+	w  io.Writer
+	mu sync.Mutex
+}
+
+// NewEncoder returns an Encoder writing to w.
+func NewEncoder(w io.Writer) *Encoder {
+	return &Encoder{w: w}
+}
+
+// Write sends f, header and payload in a single call to the underlying
+// writer. A payload over MaxPayload fails with ErrFrameTooLarge and writes
+// nothing.
+func (e *Encoder) Write(f Frame) error {
+	if len(f.Payload) > MaxPayload {
+		return ErrFrameTooLarge
+	}
+	buf := make([]byte, headerLen+len(f.Payload))
+	buf[0] = byte(f.Type)
+	binary.BigEndian.PutUint32(buf[1:headerLen], uint32(len(f.Payload)))
+	copy(buf[headerLen:], f.Payload)
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	_, err := e.w.Write(buf)
+	return err
+}
+
+// WriteJSON sends a frame of type t whose payload is v encoded as JSON.
+func (e *Encoder) WriteJSON(t Type, v any) error {
+	payload, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	return e.Write(Frame{Type: t, Payload: payload})
+}
+
+// Decoder reads frames from a reader. It is not safe for concurrent use.
+type Decoder struct {
+	r io.Reader
+}
+
+// NewDecoder returns a Decoder reading from r.
+func NewDecoder(r io.Reader) *Decoder {
+	return &Decoder{r: r}
+}
+
+// Read returns the next frame. It returns io.EOF only when the reader ends at
+// a frame boundary and io.ErrUnexpectedEOF when it ends mid-frame. A length
+// over MaxPayload fails with ErrFrameTooLarge before any payload byte is
+// read. The payload of an empty frame is nil.
+func (d *Decoder) Read() (Frame, error) {
+	var hdr [headerLen]byte
+	if _, err := io.ReadFull(d.r, hdr[:]); err != nil {
+		return Frame{}, err
+	}
+	f := Frame{Type: Type(hdr[0])}
+	n := binary.BigEndian.Uint32(hdr[1:])
+	if n > MaxPayload {
+		return Frame{}, ErrFrameTooLarge
+	}
+	if n == 0 {
+		return f, nil
+	}
+	f.Payload = make([]byte, n)
+	if _, err := io.ReadFull(d.r, f.Payload); err != nil {
+		if errors.Is(err, io.EOF) {
+			err = io.ErrUnexpectedEOF
+		}
+		return Frame{}, err
+	}
+	return f, nil
+}
