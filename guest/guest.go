@@ -1,0 +1,212 @@
+// Package guest is hvmd's side of the vsock link to a workspace's guest
+// agent. Firecracker exposes the guest's vsock as a Unix socket inside the
+// jail: hvmd connects to it, writes "CONNECT <port>\n", and once Firecracker
+// answers "OK <host port>\n" the connection is a byte stream to the agent,
+// which greets with a Hello frame.
+//
+// The jail root belongs to the VM's uid, so whatever runs as that uid could
+// replace the socket path with a symlink to, say, hvmd's own API socket and
+// have hvmd talk to it. Dial therefore opens the path with O_PATH|O_NOFOLLOW,
+// checks on that descriptor that it is a socket owned by the VM's uid, and
+// connects through /proc/self/fd/<fd>, so the inode checked is the inode
+// connected to.
+package guest
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"strings"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/kenaucly/hvm/agent/wire"
+)
+
+// replyTimeout bounds the wait for Firecracker's CONNECT reply and for the
+// agent's Hello.
+const replyTimeout = 5 * time.Second
+
+// ErrProtocol is matched (errors.Is) by a Hello whose protocol is not
+// wire.Protocol.
+var ErrProtocol = errors.New("protocol not supported")
+
+// ProtocolError is the error Hello returns for an agent announcing a protocol
+// other than wire.Protocol.
+type ProtocolError struct{ Protocol int }
+
+// Error returns "protocol <p> not supported".
+func (e *ProtocolError) Error() string {
+	return fmt.Sprintf("protocol %d not supported", e.Protocol)
+}
+
+// Is reports whether target is ErrProtocol.
+func (e *ProtocolError) Is(target error) bool {
+	return target == ErrProtocol
+}
+
+// ErrRefused reports a CONNECT that Firecracker did not answer with OK (no
+// listener in the guest, or the VM is gone).
+var ErrRefused = errors.New("vsock connection refused")
+
+// Dial connects to guest port port through Firecracker's vsock Unix socket at
+// socketPath, which must be a socket owned by uid. The CONNECT reply is
+// awaited for at most 5 s, or until ctx's deadline if that is earlier. The
+// returned conn has no deadline set.
+func Dial(ctx context.Context, socketPath string, uid int, port uint32) (net.Conn, error) {
+	conn, err := connect(ctx, socketPath, uid)
+	if err != nil {
+		return nil, err
+	}
+	refused := func(err error) error {
+		_ = conn.Close()
+		switch {
+		case err == nil, errors.Is(err, io.EOF):
+			return fmt.Errorf("vsock connect port %d: %w", port, ErrRefused)
+		case errors.Is(err, os.ErrDeadlineExceeded):
+			return fmt.Errorf("vsock: no reply within 5s: %w", err)
+		default:
+			return fmt.Errorf("vsock connect port %d: %w: %v", port, ErrRefused, err)
+		}
+	}
+	if err := conn.SetDeadline(deadline(ctx, replyTimeout)); err != nil {
+		return nil, refused(err)
+	}
+	if _, err := fmt.Fprintf(conn, "CONNECT %d\n", port); err != nil {
+		return nil, refused(err)
+	}
+	br := bufio.NewReader(conn)
+	line, err := br.ReadSlice('\n') // bounded by the reader's buffer
+	if err != nil {
+		return nil, refused(err)
+	}
+	if !okReply(string(line)) {
+		return nil, refused(nil)
+	}
+	if err := conn.SetDeadline(time.Time{}); err != nil {
+		return nil, refused(err)
+	}
+	return &bufferedConn{Conn: conn, r: br}, nil
+}
+
+// connect checks that socketPath is a socket owned by uid, without following
+// a symlink, and connects to that very inode.
+func connect(ctx context.Context, socketPath string, uid int) (net.Conn, error) {
+	fd, err := unix.Open(socketPath, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if errors.Is(err, unix.ELOOP) {
+		return nil, fmt.Errorf("vsock %s: is a symlink", socketPath)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("vsock %s: %w", socketPath, err)
+	}
+	defer unix.Close(fd)
+
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return nil, fmt.Errorf("vsock %s: %w", socketPath, err)
+	}
+	switch st.Mode & unix.S_IFMT {
+	case unix.S_IFSOCK:
+	case unix.S_IFLNK: // O_PATH|O_NOFOLLOW opens the link itself, no ELOOP
+		return nil, fmt.Errorf("vsock %s: is a symlink", socketPath)
+	default:
+		return nil, fmt.Errorf("vsock %s: not a socket", socketPath)
+	}
+	if int(st.Uid) != uid {
+		return nil, fmt.Errorf("vsock %s: owned by uid %d, want %d", socketPath, st.Uid, uid)
+	}
+	var d net.Dialer
+	conn, err := d.DialContext(ctx, "unix", fmt.Sprintf("/proc/self/fd/%d", fd))
+	if err != nil {
+		return nil, fmt.Errorf("vsock %s: %w", socketPath, err)
+	}
+	return conn, nil
+}
+
+// okReply reports whether line is exactly "OK <digits>\n".
+func okReply(line string) bool {
+	rest, ok := strings.CutPrefix(line, "OK ")
+	if !ok {
+		return false
+	}
+	digits, ok := strings.CutSuffix(rest, "\n")
+	if !ok || digits == "" {
+		return false
+	}
+	for _, r := range digits {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// Hello reads the agent's Hello frame from conn, under a 5 s deadline or
+// ctx's if earlier, and checks its protocol. A protocol other than
+// wire.Protocol is a *ProtocolError.
+func Hello(ctx context.Context, conn net.Conn) (wire.Hello, error) {
+	if err := conn.SetReadDeadline(deadline(ctx, replyTimeout)); err != nil {
+		return wire.Hello{}, fmt.Errorf("hello: %w", err)
+	}
+	f, err := wire.NewDecoder(conn).Read()
+	if err != nil {
+		return wire.Hello{}, fmt.Errorf("hello: %w", err)
+	}
+	if err := conn.SetReadDeadline(time.Time{}); err != nil {
+		return wire.Hello{}, fmt.Errorf("hello: %w", err)
+	}
+	if f.Type != wire.TypeHello {
+		return wire.Hello{}, fmt.Errorf("hello: expected hello, got %s", f.Type)
+	}
+	var h wire.Hello
+	if err := f.Unmarshal(&h); err != nil {
+		return wire.Hello{}, fmt.Errorf("hello: %w", err)
+	}
+	if h.Protocol != wire.Protocol {
+		return wire.Hello{}, &ProtocolError{Protocol: h.Protocol}
+	}
+	return h, nil
+}
+
+// Probe is Dial, Hello, Close on wire.Port: it reports whether the agent
+// answers with the protocol hvmd speaks.
+func Probe(ctx context.Context, socketPath string, uid int) error {
+	conn, err := Dial(ctx, socketPath, uid, wire.Port)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	_, err = Hello(ctx, conn)
+	return err
+}
+
+// deadline returns now + d, or ctx's deadline if that is earlier.
+func deadline(ctx context.Context, d time.Duration) time.Time {
+	t := time.Now().Add(d)
+	if dl, ok := ctx.Deadline(); ok && dl.Before(t) {
+		return dl
+	}
+	return t
+}
+
+// bufferedConn is a net.Conn whose reads first drain the bytes its
+// bufio.Reader took in during the CONNECT exchange: the agent's Hello may
+// already be there.
+type bufferedConn struct {
+	net.Conn
+	r *bufio.Reader
+}
+
+// Read returns buffered bytes while there are any, then reads from the
+// connection.
+func (c *bufferedConn) Read(p []byte) (int, error) {
+	if c.r.Buffered() > 0 {
+		return c.r.Read(p)
+	}
+	return c.Conn.Read(p)
+}

@@ -1,0 +1,220 @@
+package guest_test
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/kenaucly/hvm/agent/wire"
+	"github.com/kenaucly/hvm/guest"
+	"github.com/kenaucly/hvm/guest/guesttest"
+)
+
+var ctx = context.Background()
+
+func TestDialHandshakeAndHello(t *testing.T) {
+	ports := make(chan uint32, 1)
+	execRead := make(chan struct{})
+	srv := guesttest.Listen(t, func(port uint32, c net.Conn) {
+		ports <- port
+		guesttest.Agent(wire.Hello{Protocol: 1, Version: "v1"}, func(c net.Conn) {
+			defer close(execRead)
+			f, err := wire.NewDecoder(c).Read() // the Exec we send below
+			assert.NoError(t, err)
+			assert.Equal(t, wire.TypeExec, f.Type)
+		})(port, c)
+	})
+	conn, err := guest.Dial(ctx, srv.Socket, os.Getuid(), 1024)
+	require.NoError(t, err)
+	defer conn.Close()
+	h, err := guest.Hello(ctx, conn)
+	require.NoError(t, err)
+	assert.Equal(t, wire.Hello{Protocol: 1, Version: "v1"}, h)
+	assert.Equal(t, uint32(1024), <-ports)
+	require.NoError(t, wire.NewEncoder(conn).WriteJSON(wire.TypeExec, wire.ExecRequest{Argv: []string{"id"}}))
+	select {
+	case <-execRead:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the agent did not receive the exec frame")
+	}
+}
+
+func TestDialHelloAlreadyBuffered(t *testing.T) {
+	srv := rawListen(t, func(c net.Conn) {
+		br := bufio.NewReader(c)
+		line, _ := br.ReadString('\n')
+		assert.Equal(t, "CONNECT 1024\n", line)
+		var buf bytes.Buffer
+		buf.WriteString("OK 4000\n")
+		_ = wire.NewEncoder(&buf).WriteJSON(wire.TypeHello, wire.Hello{Protocol: 1, Version: "x"})
+		_, _ = c.Write(buf.Bytes()) // reply and Hello in ONE write
+		<-peerClosed(c)
+	})
+	conn, err := guest.Dial(ctx, srv, os.Getuid(), 1024)
+	require.NoError(t, err)
+	defer conn.Close()
+	h, err := guest.Hello(ctx, conn)
+	require.NoError(t, err)
+	assert.Equal(t, "x", h.Version, "bytes buffered during the handshake are not lost")
+}
+
+func TestDialRefused(t *testing.T) {
+	srv := guesttest.Refusing(t)
+	_, err := guest.Dial(ctx, srv.Socket, os.Getuid(), 1024)
+	assert.ErrorIs(t, err, guest.ErrRefused)
+}
+
+func TestDialRejectsBadReply(t *testing.T) {
+	for _, reply := range []string{"OK\n", "OK 12x\n", "NO 4000\n", "OK 4000"} {
+		t.Run(reply, func(t *testing.T) {
+			srv := rawListen(t, func(c net.Conn) {
+				_, _ = bufio.NewReader(c).ReadString('\n')
+				_, _ = io.WriteString(c, reply)
+			})
+			_, err := guest.Dial(ctx, srv, os.Getuid(), 1024)
+			assert.ErrorIs(t, err, guest.ErrRefused)
+		})
+	}
+}
+
+func TestDialTimesOutWithoutReply(t *testing.T) {
+	srv := rawListen(t, func(c net.Conn) { <-peerClosed(c) }) // never answers CONNECT
+	dctx, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := guest.Dial(dctx, srv, os.Getuid(), 1024)
+	assert.ErrorContains(t, err, "no reply")
+	assert.Less(t, time.Since(start), time.Second)
+}
+
+func TestDialRejectsWrongOwner(t *testing.T) {
+	srv := guesttest.Refusing(t)
+	_, err := guest.Dial(ctx, srv.Socket, os.Getuid()+1, 1024)
+	assert.ErrorContains(t, err, "owned by uid")
+	assert.Equal(t, 0, srv.Connections(), "no connection before the owner check")
+}
+
+func TestDialRejectsNonSocket(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "f")
+	require.NoError(t, os.WriteFile(p, nil, 0o600))
+	_, err := guest.Dial(ctx, p, os.Getuid(), 1024)
+	assert.ErrorContains(t, err, "not a socket")
+}
+
+func TestDialRejectsSymlink(t *testing.T) {
+	srv := guesttest.Refusing(t)
+	link := filepath.Join(t.TempDir(), "l.sock")
+	require.NoError(t, os.Symlink(srv.Socket, link))
+	_, err := guest.Dial(ctx, link, os.Getuid(), 1024)
+	assert.ErrorContains(t, err, "symlink")
+}
+
+func TestHelloProtocolMismatch(t *testing.T) {
+	srv := guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: 2, Version: "v2"}, nil))
+	err := guest.Probe(ctx, srv.Socket, os.Getuid())
+	assert.ErrorIs(t, err, guest.ErrProtocol)
+	assert.EqualError(t, err, "protocol 2 not supported")
+}
+
+func TestHelloTimesOut(t *testing.T) {
+	srv := guesttest.Listen(t, func(_ uint32, c net.Conn) { <-peerClosed(c) }) // OK sent, no Hello
+	dctx, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	err := guest.Probe(dctx, srv.Socket, os.Getuid())
+	assert.ErrorContains(t, err, "hello:")
+	assert.Less(t, time.Since(start), time.Second, "the Hello deadline follows ctx")
+}
+
+func TestHelloWrongFrame(t *testing.T) {
+	srv := guesttest.Listen(t, func(_ uint32, c net.Conn) {
+		_ = wire.NewEncoder(c).Write(wire.Frame{Type: wire.TypeStdout, Payload: []byte("hi")})
+		<-peerClosed(c)
+	})
+	err := guest.Probe(ctx, srv.Socket, os.Getuid())
+	assert.EqualError(t, err, "hello: expected hello, got stdout")
+}
+
+func TestHelloBadJSON(t *testing.T) {
+	srv := guesttest.Listen(t, func(_ uint32, c net.Conn) {
+		_ = wire.NewEncoder(c).Write(wire.Frame{Type: wire.TypeHello, Payload: []byte("{")})
+		<-peerClosed(c)
+	})
+	err := guest.Probe(ctx, srv.Socket, os.Getuid())
+	assert.ErrorContains(t, err, "hello: ")
+	assert.NotErrorIs(t, err, guest.ErrProtocol)
+}
+
+func TestProbeClosesConnection(t *testing.T) {
+	closed := make(chan struct{})
+	srv := guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: 1}, func(c net.Conn) { <-peerClosed(c); close(closed) }))
+	require.NoError(t, guest.Probe(ctx, srv.Socket, os.Getuid()))
+	assert.Equal(t, 1, srv.Connections())
+	select {
+	case <-closed:
+	case <-time.After(time.Second):
+		t.Fatal("the agent side was not closed")
+	}
+}
+
+// peerClosed returns a channel closed once a Read on c fails (the peer closed it); it discards what it reads.
+func peerClosed(c net.Conn) <-chan struct{} {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = io.Copy(io.Discard, c)
+	}()
+	return done
+}
+
+// rawListen starts a Unix listener under t.TempDir() that runs h on each accepted connection with no CONNECT handshake, and returns its path.
+func rawListen(t *testing.T, h func(c net.Conn)) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "v.sock")
+	ln, err := net.Listen("unix", path)
+	require.NoError(t, err)
+	var (
+		wg    sync.WaitGroup
+		mu    sync.Mutex
+		conns []net.Conn
+	)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			conns = append(conns, c)
+			mu.Unlock()
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				defer c.Close()
+				h(c)
+			}()
+		}
+	}()
+	t.Cleanup(func() {
+		_ = ln.Close()
+		mu.Lock()
+		for _, c := range conns {
+			_ = c.Close()
+		}
+		mu.Unlock()
+		wg.Wait()
+	})
+	return path
+}
