@@ -139,25 +139,11 @@ func (p *ptyProcess) Wait() (int, error) {
 	return exitCode(err)
 }
 
-// Signal sends sig to the terminal's foreground process group, which is
-// what a key such as Ctrl-C reaches, or to the command's own group when
-// the terminal has none; a group that is already gone is not an error.
+// Signal sends sig to the command's process group, which with Setsid is the
+// session leader's own group, the same target pipes use; a group that is
+// already gone is not an error.
 func (p *ptyProcess) Signal(sig syscall.Signal) error {
-	pgrp := p.cmd.Process.Pid
-	_ = control(p.master, func(fd int) error {
-		g, err := unix.IoctlGetUint32(fd, unix.TIOCGPGRP)
-		// A terminal whose session leader is gone reports no group, and
-		// signalling group 0 would reach the agent itself.
-		if err == nil && int32(g) > 0 {
-			pgrp = int(int32(g))
-		}
-		return err
-	})
-	err := syscall.Kill(-pgrp, sig)
-	if errors.Is(err, syscall.ESRCH) {
-		return nil
-	}
-	return err
+	return signalGroup(p.cmd.Process.Pid, sig)
 }
 
 // ptyInput is the master as the command's input, with a Close that does

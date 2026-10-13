@@ -97,14 +97,46 @@ func TestPtyDefaultTermIsXterm(t *testing.T) {
 	_, _ = p.Wait()
 }
 
-func TestPtySignalReachesForegroundGroup(t *testing.T) {
+func TestPtySignalReachesSessionLeaderGroup(t *testing.T) {
 	needPty(t)
 	p := start(t, wire.ExecRequest{Argv: []string{"sh", "-c", "sleep 30; echo survived"}, User: self(t), Pty: true})
 	time.Sleep(100 * time.Millisecond)
-	require.NoError(t, p.Signal(syscall.SIGINT)) // sh is non-interactive: sleep is in sh's own group, which is the foreground group
+	require.NoError(t, p.Signal(syscall.SIGINT)) // sh is non-interactive: sleep shares its group, the session leader's
 	out, _ := io.ReadAll(p.Stdout())
 	assert.NotContains(t, string(out), "survived")
 	_, _ = p.Wait()
+}
+
+func TestPtySignalKillsShellWithForegroundJob(t *testing.T) {
+	needPty(t)
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("bash not found:", err)
+	}
+	// Job control puts sleep in a foreground group of its own; the signal
+	// must still reach bash, the session leader, or the session outlives
+	// a disconnect.
+	p := start(t, wire.ExecRequest{Argv: []string{"bash", "-i", "-c", "sleep 30; echo survived"}, User: self(t), Pty: true})
+	var out []byte
+	read := make(chan struct{})
+	go func() { out, _ = io.ReadAll(p.Stdout()); close(read) }()
+	time.Sleep(200 * time.Millisecond)
+	require.NoError(t, p.Signal(syscall.SIGKILL))
+
+	type waited struct {
+		code int
+		err  error
+	}
+	done := make(chan waited, 1)
+	go func() { code, err := p.Wait(); done <- waited{code, err} }()
+	select {
+	case w := <-done:
+		require.NoError(t, w.err)
+		assert.Equal(t, 137, w.code)
+	case <-time.After(2 * time.Second):
+		t.Fatal("bash did not end within 2s of SIGKILL")
+	}
+	<-read
+	assert.NotContains(t, string(out), "survived")
 }
 
 func TestPtyWaitClosesMasterHeldByEscapedChild(t *testing.T) {

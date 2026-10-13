@@ -49,8 +49,9 @@ type Process interface {
 	// has been killed; Wait must then close the pipes it gave out, as os/exec
 	// does, so a descendant that kept them cannot hold the session.
 	Wait() (code int, err error)
-	// Signal delivers sig to the command's process group, on a pty to the
-	// terminal's foreground process group.
+	// Signal delivers sig to the command's process group, on a pty the
+	// group of the session leader, so that killing it ends the session
+	// even when a job of an interactive shell holds the foreground.
 	Signal(sig syscall.Signal) error
 	// Resize sets the terminal size of a command on a pty, which also
 	// sends it SIGWINCH; without a pty it does nothing and returns nil.

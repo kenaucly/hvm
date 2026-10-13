@@ -232,7 +232,13 @@ func exitCode(err error) (int, error) {
 // Signal sends sig to the command's process group; a group that is already
 // gone is not an error.
 func (p *execProcess) Signal(sig syscall.Signal) error {
-	err := syscall.Kill(-p.cmd.Process.Pid, sig)
+	return signalGroup(p.cmd.Process.Pid, sig)
+}
+
+// signalGroup sends sig to the process group pgid; a group that is already
+// gone is not an error.
+func signalGroup(pgid int, sig syscall.Signal) error {
+	err := syscall.Kill(-pgid, sig)
 	if errors.Is(err, syscall.ESRCH) {
 		return nil
 	}
