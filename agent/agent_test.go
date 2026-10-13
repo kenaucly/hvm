@@ -1,0 +1,507 @@
+package agent_test
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"net"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/kenaucly/hvm/agent"
+	"github.com/kenaucly/hvm/agent/wire"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// fakeProcess is a Process the test drives: what Serve writes to Stdin()
+// lands in stdinR; outW and errW are the write ends Serve reads from;
+// finish ends the output and releases Wait with a code; signals records
+// Signal calls in order and onSignal, when set, reacts to each.
+type fakeProcess struct {
+	stdinR *io.PipeReader
+	stdinW *io.PipeWriter
+	outR   *io.PipeReader
+	outW   *io.PipeWriter
+	errR   *io.PipeReader
+	errW   *io.PipeWriter
+	exit   chan int
+	// waitErr, when set, is what Wait returns as its error.
+	waitErr error
+
+	mu       sync.Mutex
+	signals  []syscall.Signal
+	onSignal func(syscall.Signal)
+}
+
+func newFakeProcess() *fakeProcess {
+	p := &fakeProcess{exit: make(chan int, 1)}
+	p.stdinR, p.stdinW = io.Pipe()
+	p.outR, p.outW = io.Pipe()
+	p.errR, p.errW = io.Pipe()
+	return p
+}
+
+func (p *fakeProcess) Stdin() io.WriteCloser { return p.stdinW }
+func (p *fakeProcess) Stdout() io.Reader     { return p.outR }
+func (p *fakeProcess) Stderr() io.Reader     { return p.errR }
+
+func (p *fakeProcess) Wait() (int, error) { return <-p.exit, p.waitErr }
+
+func (p *fakeProcess) Signal(sig syscall.Signal) error {
+	p.mu.Lock()
+	p.signals = append(p.signals, sig)
+	hook := p.onSignal
+	p.mu.Unlock()
+	if hook != nil {
+		hook(sig)
+	}
+	return nil
+}
+
+// finish closes both outputs, as a dying process does, and lets Wait
+// return code.
+func (p *fakeProcess) finish(code int) {
+	p.outW.Close()
+	p.errW.Close()
+	p.exit <- code
+}
+
+// recorded returns the signals delivered so far.
+func (p *fakeProcess) recorded() []syscall.Signal {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]syscall.Signal(nil), p.signals...)
+}
+
+// fakeRunner records the request and returns proc, or startErr when set.
+// started is closed when Start is called.
+type fakeRunner struct {
+	req      wire.ExecRequest
+	proc     *fakeProcess
+	startErr error
+	started  chan struct{}
+}
+
+func newFakeRunner() *fakeRunner {
+	return &fakeRunner{proc: newFakeProcess(), started: make(chan struct{})}
+}
+
+func (r *fakeRunner) Start(_ context.Context, req wire.ExecRequest) (agent.Process, error) {
+	r.req = req
+	close(r.started)
+	if r.startErr != nil {
+		return nil, r.startErr
+	}
+	return r.proc, nil
+}
+
+// wasStarted reports whether Start was called.
+func (r *fakeRunner) wasStarted() bool {
+	select {
+	case <-r.started:
+		return true
+	default:
+		return false
+	}
+}
+
+// session starts Serve on one end of a net.Pipe, reads and checks the Hello,
+// and returns the host end with an encoder and decoder on it plus the Serve
+// result channel.
+func session(t *testing.T, r *fakeRunner) (net.Conn, *wire.Encoder, *wire.Decoder, <-chan error) {
+	t.Helper()
+	host, guest := net.Pipe()
+	done := make(chan error, 1)
+	go func() { done <- agent.Serve(context.Background(), guest, r, "test") }()
+	t.Cleanup(func() { host.Close() })
+
+	enc, dec := wire.NewEncoder(host), wire.NewDecoder(host)
+	f, err := dec.Read()
+	require.NoError(t, err)
+	require.Equal(t, wire.TypeHello, f.Type)
+	var hello wire.Hello
+	require.NoError(t, f.Unmarshal(&hello))
+	assert.Equal(t, wire.Protocol, hello.Protocol)
+	assert.Equal(t, 1, hello.Protocol)
+	assert.Equal(t, "test", hello.Version)
+	return host, enc, dec, done
+}
+
+// sendExec sends an Exec frame for req.
+func sendExec(t *testing.T, enc *wire.Encoder, req wire.ExecRequest) {
+	t.Helper()
+	require.NoError(t, enc.WriteJSON(wire.TypeExec, req))
+}
+
+// waitDone returns Serve's result, failing the test after 2 s.
+func waitDone(t *testing.T, done <-chan error) error {
+	t.Helper()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(2 * time.Second):
+		t.Fatal("Serve did not return")
+		return nil
+	}
+}
+
+// waitStarted waits for the runner's Start, failing the test after 2 s.
+func waitStarted(t *testing.T, r *fakeRunner) {
+	t.Helper()
+	select {
+	case <-r.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Start was not called")
+	}
+}
+
+// readFrame reads one frame, failing the test on error.
+func readFrame(t *testing.T, dec *wire.Decoder) wire.Frame {
+	t.Helper()
+	f, err := dec.Read()
+	require.NoError(t, err)
+	return f
+}
+
+// expectExit reads the next frame and checks it is Exit with code, then
+// checks the connection ends.
+func expectExit(t *testing.T, dec *wire.Decoder, code int) {
+	t.Helper()
+	f := readFrame(t, dec)
+	require.Equal(t, wire.TypeExit, f.Type, "payload %q", f.Payload)
+	var exit wire.Exit
+	require.NoError(t, f.Unmarshal(&exit))
+	assert.Equal(t, code, exit.Code)
+	_, err := dec.Read()
+	assert.ErrorIs(t, err, io.EOF)
+}
+
+// expectError reads the next frame and checks it is Error with message,
+// then checks the connection ends.
+func expectError(t *testing.T, dec *wire.Decoder, message string) {
+	t.Helper()
+	f := readFrame(t, dec)
+	require.Equal(t, wire.TypeError, f.Type, "payload %q", f.Payload)
+	var e wire.Error
+	require.NoError(t, f.Unmarshal(&e))
+	assert.Equal(t, message, e.Message)
+	_, err := dec.Read()
+	assert.ErrorIs(t, err, io.EOF)
+}
+
+// waitSignals polls until p has recorded want, failing the test after 1 s.
+func waitSignals(t *testing.T, p *fakeProcess, want []syscall.Signal) {
+	t.Helper()
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if got := p.recorded(); len(got) >= len(want) {
+			assert.Equal(t, want, got)
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("signals: got %v, want %v", p.recorded(), want)
+}
+
+func TestServeHelloThenExitCode(t *testing.T) {
+	r := newFakeRunner()
+	_, enc, dec, done := session(t, r)
+	sendExec(t, enc, wire.ExecRequest{Argv: []string{"sh", "-c", "exit 3"}})
+	waitStarted(t, r)
+
+	go func() {
+		_, _ = r.proc.outW.Write([]byte("out"))
+		_, _ = r.proc.errW.Write([]byte("err"))
+		r.proc.finish(3)
+	}()
+
+	got := map[wire.Type]string{}
+	for range 2 {
+		f := readFrame(t, dec)
+		got[f.Type] += string(f.Payload)
+	}
+	assert.Equal(t, map[wire.Type]string{wire.TypeStdout: "out", wire.TypeStderr: "err"}, got)
+	expectExit(t, dec, 3)
+	assert.Equal(t, []string{"sh", "-c", "exit 3"}, r.req.Argv)
+	assert.NoError(t, waitDone(t, done))
+}
+
+func TestServeStdinPumpedAndClosedOnEOF(t *testing.T) {
+	r := newFakeRunner()
+	_, enc, dec, done := session(t, r)
+	sendExec(t, enc, wire.ExecRequest{Argv: []string{"cat"}})
+	waitStarted(t, r)
+
+	stdin := make(chan []byte, 1)
+	go func() {
+		b, err := io.ReadAll(r.proc.stdinR)
+		assert.NoError(t, err)
+		stdin <- b
+	}()
+	require.NoError(t, enc.Write(wire.Frame{Type: wire.TypeStdin, Payload: []byte("ab")}))
+	require.NoError(t, enc.Write(wire.Frame{Type: wire.TypeStdin, Payload: []byte("c")}))
+	require.NoError(t, enc.Write(wire.Frame{Type: wire.TypeStdinEOF}))
+	select {
+	case b := <-stdin:
+		assert.Equal(t, "abc", string(b))
+	case <-time.After(2 * time.Second):
+		t.Fatal("stdin was not closed")
+	}
+
+	go r.proc.finish(0)
+	expectExit(t, dec, 0)
+	assert.NoError(t, waitDone(t, done))
+}
+
+func TestServeInterleavesStdoutAndStderr(t *testing.T) {
+	r := newFakeRunner()
+	_, enc, dec, done := session(t, r)
+	sendExec(t, enc, wire.ExecRequest{Argv: []string{"x"}})
+	waitStarted(t, r)
+
+	go func() {
+		_, _ = r.proc.outW.Write([]byte("1"))
+		time.Sleep(20 * time.Millisecond)
+		_, _ = r.proc.errW.Write([]byte("2"))
+		time.Sleep(20 * time.Millisecond)
+		_, _ = r.proc.outW.Write([]byte("3"))
+		r.proc.finish(0)
+	}()
+
+	want := []wire.Frame{
+		{Type: wire.TypeStdout, Payload: []byte("1")},
+		{Type: wire.TypeStderr, Payload: []byte("2")},
+		{Type: wire.TypeStdout, Payload: []byte("3")},
+	}
+	for _, w := range want {
+		assert.Equal(t, w, readFrame(t, dec))
+	}
+	expectExit(t, dec, 0)
+	assert.NoError(t, waitDone(t, done))
+}
+
+func TestServeSignalDeathIs128PlusSignal(t *testing.T) {
+	r := newFakeRunner()
+	_, enc, dec, done := session(t, r)
+	sendExec(t, enc, wire.ExecRequest{Argv: []string{"sleep", "100"}})
+	waitStarted(t, r)
+
+	go r.proc.finish(137)
+	expectExit(t, dec, 137)
+	assert.NoError(t, waitDone(t, done))
+}
+
+func TestServeStartErrorIsErrorFrame(t *testing.T) {
+	r := newFakeRunner()
+	r.startErr = errors.New(`unknown user "bob"`)
+	_, enc, dec, done := session(t, r)
+	sendExec(t, enc, wire.ExecRequest{Argv: []string{"id"}, User: "bob"})
+
+	expectError(t, dec, `unknown user "bob"`)
+	assert.NoError(t, waitDone(t, done))
+}
+
+func TestServeEmptyArgvIsError(t *testing.T) {
+	r := newFakeRunner()
+	_, enc, dec, done := session(t, r)
+	sendExec(t, enc, wire.ExecRequest{Argv: nil})
+
+	expectError(t, dec, "argv must not be empty")
+	assert.NoError(t, waitDone(t, done))
+	assert.False(t, r.wasStarted())
+}
+
+func TestServeRelativeDirIsError(t *testing.T) {
+	r := newFakeRunner()
+	_, enc, dec, done := session(t, r)
+	sendExec(t, enc, wire.ExecRequest{Argv: []string{"ls"}, Dir: "src"})
+
+	expectError(t, dec, `dir must be absolute: "src"`)
+	assert.NoError(t, waitDone(t, done))
+	assert.False(t, r.wasStarted())
+}
+
+func TestServeDisconnectTerminatesThenKills(t *testing.T) {
+	agent.SetTimings(t, time.Second, 50*time.Millisecond)
+	r := newFakeRunner()
+	host, enc, _, done := session(t, r)
+	sendExec(t, enc, wire.ExecRequest{Argv: []string{"sleep", "100"}})
+	waitStarted(t, r)
+
+	require.NoError(t, host.Close())
+	waitSignals(t, r.proc, []syscall.Signal{syscall.SIGTERM, syscall.SIGKILL})
+	select {
+	case err := <-done:
+		t.Fatalf("Serve returned before the process exited: %v", err)
+	default:
+	}
+
+	r.proc.finish(143)
+	err := waitDone(t, done)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "peer closed before the command exited")
+}
+
+func TestServeDisconnectKillTimerStopsWhenProcessExits(t *testing.T) {
+	agent.SetTimings(t, time.Second, 200*time.Millisecond)
+	r := newFakeRunner()
+	r.proc.onSignal = func(sig syscall.Signal) {
+		if sig == syscall.SIGTERM {
+			r.proc.finish(143)
+		}
+	}
+	host, enc, _, done := session(t, r)
+	sendExec(t, enc, wire.ExecRequest{Argv: []string{"sleep", "100"}})
+	waitStarted(t, r)
+
+	require.NoError(t, host.Close())
+	assert.Error(t, waitDone(t, done))
+	time.Sleep(400 * time.Millisecond)
+	assert.Equal(t, []syscall.Signal{syscall.SIGTERM}, r.proc.recorded())
+}
+
+func TestServeRequestTimeout(t *testing.T) {
+	agent.SetTimings(t, 100*time.Millisecond, time.Second)
+	r := newFakeRunner()
+	_, _, dec, done := session(t, r)
+
+	read := make(chan error, 1)
+	go func() {
+		_, err := dec.Read()
+		read <- err
+	}()
+	select {
+	case err := <-read:
+		assert.ErrorIs(t, err, io.EOF)
+	case <-time.After(time.Second):
+		t.Fatal("connection not closed after the request timeout")
+	}
+	err := waitDone(t, done)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "request")
+	assert.False(t, r.wasStarted())
+}
+
+func TestServeProbeIsNotAnError(t *testing.T) {
+	r := newFakeRunner()
+	host, _, _, done := session(t, r)
+
+	require.NoError(t, host.Close())
+	assert.NoError(t, waitDone(t, done))
+	assert.False(t, r.wasStarted())
+}
+
+func TestServeNonExecFirstFrameIsError(t *testing.T) {
+	r := newFakeRunner()
+	_, enc, dec, done := session(t, r)
+	require.NoError(t, enc.Write(wire.Frame{Type: wire.TypeStdin, Payload: []byte("x")}))
+
+	expectError(t, dec, "expected exec, got stdin")
+	assert.Error(t, waitDone(t, done))
+	assert.False(t, r.wasStarted())
+}
+
+func TestServeBadExecPayloadIsError(t *testing.T) {
+	r := newFakeRunner()
+	_, enc, dec, done := session(t, r)
+	require.NoError(t, enc.Write(wire.Frame{Type: wire.TypeExec, Payload: []byte("{")}))
+
+	f := readFrame(t, dec)
+	require.Equal(t, wire.TypeError, f.Type)
+	var e wire.Error
+	require.NoError(t, f.Unmarshal(&e))
+	assert.Contains(t, e.Message, "bad exec request: ")
+	assert.Error(t, waitDone(t, done))
+	assert.False(t, r.wasStarted())
+}
+
+func TestServeIgnoresStdinAfterEOF(t *testing.T) {
+	r := newFakeRunner()
+	_, enc, dec, done := session(t, r)
+	sendExec(t, enc, wire.ExecRequest{Argv: []string{"true"}})
+	waitStarted(t, r)
+
+	stdin := make(chan []byte, 1)
+	go func() {
+		b, err := io.ReadAll(r.proc.stdinR)
+		assert.NoError(t, err)
+		stdin <- b
+	}()
+	require.NoError(t, enc.Write(wire.Frame{Type: wire.TypeStdinEOF}))
+	require.NoError(t, enc.Write(wire.Frame{Type: wire.TypeStdin, Payload: []byte("late")}))
+	select {
+	case b := <-stdin:
+		assert.Empty(t, b)
+	case <-time.After(2 * time.Second):
+		t.Fatal("stdin was not closed")
+	}
+
+	go r.proc.finish(0)
+	expectExit(t, dec, 0)
+	assert.NoError(t, waitDone(t, done))
+}
+
+func TestServeOutputChunksFitMaxPayload(t *testing.T) {
+	r := newFakeRunner()
+	_, enc, dec, done := session(t, r)
+	sendExec(t, enc, wire.ExecRequest{Argv: []string{"yes"}})
+	waitStarted(t, r)
+
+	input := make([]byte, 3*wire.MaxPayload)
+	for i := range input {
+		input[i] = byte(i % 251)
+	}
+	go func() {
+		_, _ = r.proc.outW.Write(input)
+		r.proc.finish(0)
+	}()
+
+	var got bytes.Buffer
+	for got.Len() < len(input) {
+		f := readFrame(t, dec)
+		require.Equal(t, wire.TypeStdout, f.Type)
+		require.LessOrEqual(t, len(f.Payload), wire.MaxPayload)
+		got.Write(f.Payload)
+	}
+	assert.Equal(t, input, got.Bytes())
+	expectExit(t, dec, 0)
+	assert.NoError(t, waitDone(t, done))
+}
+
+func TestServeWaitErrorIsErrorFrame(t *testing.T) {
+	r := newFakeRunner()
+	r.proc.waitErr = errors.New("wait: no child processes")
+	_, enc, dec, done := session(t, r)
+	sendExec(t, enc, wire.ExecRequest{Argv: []string{"true"}})
+	waitStarted(t, r)
+
+	go r.proc.finish(0)
+	expectError(t, dec, "wait: no child processes")
+	assert.Error(t, waitDone(t, done))
+}
+
+func TestServeUnexpectedFrameMidSessionIsDisconnect(t *testing.T) {
+	agent.SetTimings(t, time.Second, 50*time.Millisecond)
+	r := newFakeRunner()
+	r.proc.onSignal = func(sig syscall.Signal) {
+		if sig == syscall.SIGTERM {
+			r.proc.finish(143)
+		}
+	}
+	_, enc, _, done := session(t, r)
+	sendExec(t, enc, wire.ExecRequest{Argv: []string{"yes"}})
+	waitStarted(t, r)
+	// The command keeps writing while the host, which no longer reads,
+	// sends a frame that has no place in a running session.
+	go func() { _, _ = r.proc.outW.Write([]byte("y\n")) }()
+	require.NoError(t, enc.WriteJSON(wire.TypeExec, wire.ExecRequest{Argv: []string{"id"}}))
+
+	err := waitDone(t, done)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "peer closed before the command exited")
+	assert.Equal(t, []syscall.Signal{syscall.SIGTERM}, r.proc.recorded())
+}
