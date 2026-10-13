@@ -75,10 +75,10 @@ type ExitError struct { Host string; Code int } // "ssh exited with status 255"
 `Dial` starts
 
 ```
-ssh -T [-p PORT] [-l USER] -- HOST hvm dial-stdio --socket SOCKET
+ssh -T [-p PORT] [-l USER] -- HOST hvm dial-stdio --socket 'SOCKET'
 ```
 
-with its stderr set to `Stderr` and returns a `net.Conn` that writes to the process's stdin and reads its stdout. No `BatchMode`, so password, passphrase and host-key prompts work: ssh uses `/dev/tty` for them. ssh's own messages reach the user's terminal through `Stderr`. The `--` keeps a host beginning with `-` from being an option. `ctx` bounds the start of the process only; the connection's life is the caller's, through `Close`.
+with its stderr set to `Stderr` and returns a `net.Conn` that writes to the process's stdin and reads its stdout. The socket path is single-quoted (an embedded `'` becomes `'\''`) because the login shell on the host re-splits the command line; POSIX shells and fish accept the form. No `BatchMode`, so password, passphrase and host-key prompts work: ssh uses `/dev/tty` for them. ssh's own messages reach the user's terminal through `Stderr`. The `--` keeps a host beginning with `-` from being an option. `ctx` bounds the start of the process only; the connection's life is the caller's, through `Close`.
 
 `Close` closes stdin, waits up to one second for the process to exit, then sends SIGKILL and waits, then closes stdout. It is safe to call twice. A `Read` that reaches EOF, or a `Write` that fails, waits up to one second for the process to be reaped and then returns `*ExitError` when the status is not zero; after an exit with status 0 a `Read` returns `io.EOF`. `Host` is the URL's hostname without the port.
 
