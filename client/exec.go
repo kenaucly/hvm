@@ -174,12 +174,19 @@ func newWindow() *window {
 	return w
 }
 
-// grant adds n bytes of credit.
-func (w *window) grant(n int) {
+// grant adds n bytes of credit and reports whether it did. It refuses a
+// negative n and one that would take the credit held past wire.StdinWindow,
+// which the agent never grants, since it only gives back what was consumed.
+func (w *window) grant(n int) bool {
 	w.mu.Lock()
+	if n < 0 || n > wire.StdinWindow-w.n {
+		w.mu.Unlock()
+		return false
+	}
 	w.n += n
 	w.mu.Unlock()
 	w.cond.Broadcast()
+	return true
 }
 
 // wait blocks until the window holds credit or is closed, and returns the
@@ -242,11 +249,12 @@ func sendStdin(enc *wire.Encoder, stdin io.Reader, win *window) {
 
 // readSession decodes the guest's frames from dec, writing Stdout and Stderr
 // payloads to stdout and stderr and adding each Credit to win, until Exit,
-// whose code it returns, or Error, returned as an *ExecError. A Credit is
-// never an error in itself, even with stdin nil or at its end. A stream that
+// whose code it returns, or Error, returned as an *ExecError. A Credit within
+// the window is never an error, even with stdin nil or at its end. A stream that
 // ends otherwise is ErrConnectionLost, wrapped with the cause unless it ended
 // at or inside a frame with EOF; a malformed Exit, Error or Credit frame, a
-// negative Credit or a frame of another type is ErrProtocol.
+// negative Credit, a Credit that takes the window past wire.StdinWindow or a
+// frame of another type is ErrProtocol.
 func readSession(dec *wire.Decoder, stdout, stderr io.Writer, win *window) (int, error) {
 	for {
 		f, err := dec.Read()
@@ -273,7 +281,9 @@ func readSession(dec *wire.Decoder, stdout, stderr io.Writer, win *window) (int,
 			if cr.Bytes < 0 {
 				return 0, fmt.Errorf("%w: malformed credit frame: negative credit %d", ErrProtocol, cr.Bytes)
 			}
-			win.grant(cr.Bytes)
+			if !win.grant(cr.Bytes) {
+				return 0, fmt.Errorf("%w: malformed credit frame: credit %d over window", ErrProtocol, cr.Bytes)
+			}
 		case wire.TypeExit:
 			var e wire.Exit
 			if err := f.Unmarshal(&e); err != nil {

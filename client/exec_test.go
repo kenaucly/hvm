@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"strings"
@@ -416,12 +417,13 @@ func TestExecHonoursCredits(t *testing.T) {
 	assert.Equal(t, wire.CreditStep, <-got)
 }
 
+// With stdin nil the host sends StdinEOF at once, before any credit, and the
+// window granted after it is ignored.
 func TestExecCreditWithNilStdinIsIgnored(t *testing.T) {
 	c := execStub(t, func(req wire.ExecRequest, conn net.Conn) {
 		enc := wire.NewEncoder(conn)
-		require.NoError(t, enc.WriteJSON(wire.TypeCredit, wire.Credit{Bytes: wire.StdinWindow}))
 		assert.Empty(t, readUntilEOF(t, conn)) // StdinEOF at once
-		require.NoError(t, enc.WriteJSON(wire.TypeCredit, wire.Credit{Bytes: wire.CreditStep}))
+		require.NoError(t, enc.WriteJSON(wire.TypeCredit, wire.Credit{Bytes: wire.StdinWindow}))
 		require.NoError(t, enc.WriteJSON(wire.TypeExit, wire.Exit{Code: 0}))
 	})
 	code, err := c.Exec(ctx, "ws", wire.ExecRequest{Argv: []string{"id"}}, nil, io.Discard, io.Discard)
@@ -439,6 +441,30 @@ func TestExecMalformedCreditIsProtocolError(t *testing.T) {
 			_, err := c.Exec(ctx, "demo", wire.ExecRequest{Argv: []string{"true"}}, strings.NewReader("x"), io.Discard, io.Discard)
 			assert.ErrorIs(t, err, ErrProtocol)
 			assert.ErrorContains(t, err, "exec: protocol error: malformed credit frame")
+		})
+	}
+}
+
+// Credit beyond the window is a protocol error, not an overflow: the agent
+// never has more than wire.StdinWindow outstanding, so a grant that would
+// take the window past it ends the session with ErrProtocol.
+func TestExecCreditOverWindowIsProtocolError(t *testing.T) {
+	for name, credits := range map[string][]int{
+		"max int after window": {wire.StdinWindow, math.MaxInt},
+		"two windows":          {wire.StdinWindow, wire.StdinWindow},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := execStub(t, func(_ wire.ExecRequest, conn net.Conn) {
+				enc := wire.NewEncoder(conn)
+				for _, n := range credits {
+					enc.WriteJSON(wire.TypeCredit, wire.Credit{Bytes: n})
+				}
+				io.Copy(io.Discard, conn)
+			})
+			_, err := c.Exec(ctx, "demo", wire.ExecRequest{Argv: []string{"true"}}, strings.NewReader("x"), io.Discard, io.Discard)
+			assert.ErrorIs(t, err, ErrProtocol)
+			assert.ErrorContains(t, err, "exec: protocol error: malformed credit frame: credit")
+			assert.ErrorContains(t, err, "over window")
 		})
 	}
 }
