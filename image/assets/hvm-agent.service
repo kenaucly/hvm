@@ -1,0 +1,13 @@
+[Unit]
+Description=HVM guest agent
+DefaultDependencies=no
+After=local-fs.target
+Before=network-pre.target
+
+[Service]
+ExecStart=/usr/local/sbin/hvm-agent
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=sysinit.target

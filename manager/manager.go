@@ -67,6 +67,7 @@ type Config struct {
 	MaxContext         int64         // byte limit on an uploaded build context's files
 	PollInterval       time.Duration // how often a VM's unit is polled
 	Quota              Quota         // per-owner limits checked by Create
+	Agent              string        // host path of hvm-agent, handed to image.DockerBuildx
 	// NewRunner returns the runner for host commands, sending their output
 	// to stdout. Production uses run.Exec{Stdout: w, Stderr: w}. It is called
 	// with nil for commands whose output nobody reads.

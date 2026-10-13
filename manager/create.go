@@ -148,7 +148,7 @@ func (m *Manager) build(ctx context.Context, w store.Workspace, dockerfile strin
 		return false, err
 	}
 	tarPath := filepath.Join(work, "rootfs.tar")
-	builder := image.DockerBuildx{Run: m.cfg.NewRunner(log), WorkDir: work}
+	builder := image.DockerBuildx{Run: m.cfg.NewRunner(log), WorkDir: work, Agent: m.cfg.Agent}
 	if err := builder.Build(ctx, image.BuildRequest{
 		ContextDir: ctxDir,
 		Dockerfile: filepath.Join(ctxDir, dockerfile),

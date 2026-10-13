@@ -111,6 +111,8 @@ func newFixtureWithRecorder(t *testing.T, rec *fcapitest.Server) *fixture {
 	t.Cleanup(func() { st.Close() })
 	kernel := filepath.Join(t.TempDir(), "vmlinux")
 	require.NoError(t, os.WriteFile(kernel, []byte{0}, 0o644))
+	agent := filepath.Join(t.TempDir(), "hvm-agent")
+	require.NoError(t, os.WriteFile(agent, []byte("AGENT"), 0o700))
 	f := &fixture{st: st, r: &seqRunner{}, rec: rec, data: t.TempDir(), chroot: t.TempDir()}
 	f.cfg = Config{
 		DataDir:            f.data,
@@ -119,6 +121,7 @@ func newFixtureWithRecorder(t *testing.T, rec *fcapitest.Server) *fixture {
 		Jailer:             "/opt/hvm/bin/jailer",
 		FirecrackerVersion: "Firecracker v1.17.0",
 		ChrootBase:         f.chroot,
+		Agent:              agent,
 		MaxContext:         1 << 20,
 		PollInterval:       50 * time.Millisecond,
 		NewRunner:          func(io.Writer) run.Runner { return f.r },

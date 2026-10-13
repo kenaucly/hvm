@@ -20,12 +20,14 @@ func TestParseFlagsDefaults(t *testing.T) {
 	assert.Equal(t, 2*time.Second, c.pollInterval)
 	assert.Equal(t, int64(1<<30), c.maxContext)
 	assert.Equal(t, manager.Quota{}, c.quota, "no quota by default")
+	assert.Equal(t, "/opt/hvm/bin/hvm-agent", c.agent)
 	c, err = parseFlags([]string{"--poll-interval", "500ms", "--max-context", "1024",
-		"--max-workspaces", "3", "--max-vcpus", "8", "--max-memory-mib", "8192", "--max-disk-gib", "100"})
+		"--max-workspaces", "3", "--max-vcpus", "8", "--max-memory-mib", "8192", "--max-disk-gib", "100", "--agent", "/x"})
 	require.NoError(t, err)
 	assert.Equal(t, 500*time.Millisecond, c.pollInterval)
 	assert.Equal(t, int64(1024), c.maxContext)
 	assert.Equal(t, manager.Quota{Workspaces: 3, VCPUs: 8, MemoryMiB: 8192, DiskGiB: 100}, c.quota)
+	assert.Equal(t, "/x", c.agent)
 }
 
 func TestParseFlagsRejects(t *testing.T) {

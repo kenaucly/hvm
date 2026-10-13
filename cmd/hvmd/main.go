@@ -40,6 +40,7 @@ type config struct {
 	kernel       string
 	firecracker  string
 	jailer       string
+	agent        string
 	pollInterval time.Duration
 	maxContext   int64
 	quota        manager.Quota
@@ -57,6 +58,7 @@ func parseFlags(args []string) (config, error) {
 	fs.StringVar(&c.kernel, "kernel", "/opt/hvm/vmlinux", "guest kernel for new workspaces")
 	fs.StringVar(&c.firecracker, "firecracker", "/opt/hvm/bin/firecracker", "Firecracker binary")
 	fs.StringVar(&c.jailer, "jailer", "/opt/hvm/bin/jailer", "jailer binary")
+	fs.StringVar(&c.agent, "agent", "/opt/hvm/bin/hvm-agent", "guest agent binary baked into new images")
 	fs.DurationVar(&c.pollInterval, "poll-interval", 2*time.Second, "how often running VMs' units are polled")
 	fs.Int64Var(&c.maxContext, "max-context", 1<<30, "byte limit on an uploaded build context")
 	fs.IntVar(&c.quota.Workspaces, "max-workspaces", 0, "workspaces one user may have (0: unlimited)")
@@ -110,6 +112,13 @@ func serve(ctx context.Context, c config) error {
 	if os.Geteuid() != 0 {
 		return errors.New("must run as root")
 	}
+	info, err := os.Stat(c.agent)
+	if err != nil {
+		return fmt.Errorf("agent binary: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("agent binary: %s is not a regular file", c.agent)
+	}
 	if err := os.MkdirAll(c.dataDir, 0o755); err != nil {
 		return err
 	}
@@ -144,6 +153,7 @@ func serve(ctx context.Context, c config) error {
 		MaxContext:         c.maxContext,
 		PollInterval:       c.pollInterval,
 		Quota:              c.quota,
+		Agent:              c.agent,
 		NewRunner:          func(w io.Writer) run.Runner { return run.Exec{Stdout: w, Stderr: w} },
 		APISocket:          func(j *vmm.Jail) string { return j.SocketPath },
 	}, st)
