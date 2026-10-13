@@ -116,7 +116,7 @@ Nothing in hvmd changes. sshd runs the helper as the login user, the helper conn
 | contexts file unreadable or malformed | `hvm: contexts file PATH: ...`, exit 1 (not for a `--socket` run or `dial-stdio`) |
 | ssh cannot connect or authenticate | ssh's stderr, then `hvm: connect to HOST: ssh exited with status 255`, exit 1 |
 | `hvm` not installed on the host | `hvm: hvm is not installed on HOST`, exit 1 |
-| hvmd not running on the host | the helper's `hvm: dial /run/hvm/hvmd.sock: connect: no such file or directory` via ssh, then the connect line, exit 1 |
+| hvmd not running on the host | the helper's `hvm: dial unix /run/hvm/hvmd.sock: connect: no such file or directory` via ssh, then the connect line, exit 1 |
 | ssh dies during an exec | `connection to guest lost`, exit 125 |
 | `hvm context` without a verb or with an unknown one | usage, exit 2 |
 
