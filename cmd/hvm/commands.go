@@ -261,6 +261,11 @@ func execTTY(ctx context.Context, c *client.Client, name string, req wire.ExecRe
 		return 0, errUsage
 	}
 	req.Term = os.Getenv("TERM")
+	// The resize watch ends with the session, not with ctx. It starts before
+	// the size is read, so a window change from then on is not lost.
+	rctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	resizes := term.Resizes(rctx)
 	if size, err := term.Size(outFd); err == nil {
 		req.Rows, req.Cols = size.Rows, size.Cols
 	}
@@ -269,11 +274,8 @@ func execTTY(ctx context.Context, c *client.Client, name string, req wire.ExecRe
 		return 0, fmt.Errorf("terminal raw mode: %w", err)
 	}
 	defer restore()
-	// The resize watch ends with the session, not with ctx.
-	rctx, cancel := context.WithCancel(ctx)
-	defer cancel()
 	stdin, _ := stdinSource()
-	return c.ExecTTY(ctx, name, req, ttyReadWriter{stdin, stdout}, term.Resizes(rctx))
+	return c.ExecTTY(ctx, name, req, ttyReadWriter{stdin, stdout}, resizes)
 }
 
 // interruptGrace is how long exec and logs -f wait, once the stream is lost,

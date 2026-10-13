@@ -552,14 +552,15 @@ func TestExecInterruptedExits130(t *testing.T) {
 }
 
 // fakeTerminal is a terminal for tests: every fd is a terminal when
-// isTerminal, each has size, restored counts the restores of raw mode, and
-// Resizes returns resize.
+// isTerminal, each has size, restored counts the restores of raw mode,
+// Resizes returns resize, and calls records the order of Size and Resizes.
 type fakeTerminal struct {
 	isTerminal bool
 	size       wire.Size
 	resize     chan wire.Size
 	rawFd      int
 	restored   int
+	calls      []string
 }
 
 func (f *fakeTerminal) IsTerminal(int) bool { return f.isTerminal }
@@ -569,9 +570,15 @@ func (f *fakeTerminal) MakeRaw(fd int) (func(), error) {
 	return func() { f.restored++ }, nil
 }
 
-func (f *fakeTerminal) Size(int) (wire.Size, error) { return f.size, nil }
+func (f *fakeTerminal) Size(int) (wire.Size, error) {
+	f.calls = append(f.calls, "Size")
+	return f.size, nil
+}
 
-func (f *fakeTerminal) Resizes(context.Context) <-chan wire.Size { return f.resize }
+func (f *fakeTerminal) Resizes(context.Context) <-chan wire.Size {
+	f.calls = append(f.calls, "Resizes")
+	return f.resize
+}
 
 // fakeTerm makes term ft until t ends.
 func fakeTerm(t *testing.T, ft *fakeTerminal) {
@@ -616,6 +623,7 @@ func TestExecTTYSendsPtyAndRestores(t *testing.T) {
 	assert.Equal(t, "$ ", stdout.String())
 	assert.Equal(t, 1, ft.restored, "raw mode undone once")
 	assert.Equal(t, int(os.Stdin.Fd()), ft.rawFd, "raw mode is for stdin")
+	assert.Equal(t, []string{"Resizes", "Size"}, ft.calls, "SIGWINCH is watched before the size is read")
 }
 
 // Typed input reaches the command and a window change becomes a Resize.
