@@ -3,6 +3,7 @@ package manager_test
 import (
 	"io"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -38,6 +39,16 @@ func TestExecRejectsEmptyArgv(t *testing.T) {
 	_, err := f.m.Exec(ctx, 1000, "demo", wire.ExecRequest{})
 	assert.ErrorIs(t, err, ErrInvalid)
 	assert.ErrorContains(t, err, "exec: argv must not be empty")
+	assert.Equal(t, before, f.agent.Connections(), "not dialed")
+}
+
+func TestExecRejectsOversizedRequest(t *testing.T) {
+	f := newFixture(t)
+	f.running(t, 1000, "demo")
+	before := f.agent.Connections() // Start's readiness probes
+	_, err := f.m.Exec(ctx, 1000, "demo", wire.ExecRequest{Argv: []string{"echo", strings.Repeat("x", 70<<10)}})
+	assert.ErrorIs(t, err, ErrInvalid)
+	assert.EqualError(t, err, "invalid request: exec: request over 65536 bytes")
 	assert.Equal(t, before, f.agent.Connections(), "not dialed")
 }
 

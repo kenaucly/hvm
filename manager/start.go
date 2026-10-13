@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -152,7 +153,7 @@ func (m *Manager) boot(ctx context.Context, r run.Runner, w store.Workspace) (la
 		return true, fmt.Errorf("configure: %w", err)
 	}
 	path, owner := m.cfg.VsockSocket(jail, jc.UID)
-	if err := waitForAgent(ctx, r, unit, path, owner); err != nil {
+	if err := waitForAgent(ctx, r, w.ID, unit, path, owner); err != nil {
 		return true, fmt.Errorf("agent: %w", err)
 	}
 	return true, nil
@@ -175,23 +176,39 @@ func waitForAPI(ctx context.Context, r run.Runner, unit string, client *fcapi.Cl
 	return waitWithUnit(ctx, r, unit, apiReadyTimeout, client.WaitReady)
 }
 
-// waitForAgent waits up to agentReadyTimeout for the guest agent behind the
-// vsock socket at path, owned by owner, to answer a probe, giving up early as
-// waitWithUnit does. A refused or failed probe is retried every statusPoll;
-// an agent speaking another protocol fails at once.
-func waitForAgent(ctx context.Context, r run.Runner, unit, path string, owner int) error {
+// waitForAgent waits up to agentReadyTimeout for the guest agent of
+// workspace id behind the vsock socket at path, owned by owner, to answer a
+// probe, giving up early as waitWithUnit does. A refused or failed probe is
+// retried every statusPoll; an agent speaking another protocol fails at once.
+// Giving up on the deadline logs the last probe's error, which the returned
+// error leaves out.
+func waitForAgent(ctx context.Context, r run.Runner, id, unit, path string, owner int) error {
 	err := waitWithUnit(ctx, r, unit, agentReadyTimeout, func(ctx context.Context) error {
 		return probeLoop(ctx, path, owner)
 	})
 	if errors.Is(err, context.DeadlineExceeded) {
+		var pe *probeError
+		if errors.As(err, &pe) {
+			slog.Warn("agent: readiness probe failed", "workspace", id, "err", pe.last)
+		}
 		return fmt.Errorf("guest agent did not answer within %v", agentReadyTimeout)
 	}
 	return err
 }
 
+// probeError is probeLoop's error when ctx ends before the agent answered:
+// ctx's error, which it wraps, and the last probe's.
+type probeError struct {
+	ctxErr error
+	last   error
+}
+
+func (e *probeError) Error() string { return e.ctxErr.Error() }
+func (e *probeError) Unwrap() error { return e.ctxErr }
+
 // probeLoop probes the agent at once and then every statusPoll until it
 // answers, announces another protocol (that error is returned as is), or ctx
-// is done (ctx's error is returned).
+// is done (a *probeError is returned).
 func probeLoop(ctx context.Context, path string, owner int) error {
 	tick := time.NewTicker(statusPoll)
 	defer tick.Stop()
@@ -202,7 +219,7 @@ func probeLoop(ctx context.Context, path string, owner int) error {
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return &probeError{ctxErr: ctx.Err(), last: err}
 		case <-tick.C:
 		}
 	}

@@ -2,6 +2,7 @@ package manager
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 
@@ -15,13 +16,21 @@ import (
 // side of the session: a stream of wire frames on which the caller sends
 // Stdin/StdinEOF and receives Stdout/Stderr/Exit/Error, and which the caller
 // closes. A workspace that is not running fails with ErrState; an empty argv
-// with ErrInvalid; dial, hello and protocol failures with ErrGuest.
+// or a request whose JSON exceeds wire.MaxPayload with ErrInvalid, before
+// any dial; dial, hello and protocol failures with ErrGuest.
 //
 // The workspace lock is held only while its state is checked, not for the
 // session, so a Stop can proceed while an exec runs.
 func (m *Manager) Exec(ctx context.Context, ownerUID int, name string, req wire.ExecRequest) (io.ReadWriteCloser, error) {
 	if len(req.Argv) == 0 {
 		return nil, fmt.Errorf("%w: exec: argv must not be empty", ErrInvalid)
+	}
+	body, err := json.Marshal(req)
+	if err != nil {
+		return nil, fmt.Errorf("exec: encode request: %w", err)
+	}
+	if len(body) > wire.MaxPayload {
+		return nil, fmt.Errorf("%w: exec: request over %d bytes", ErrInvalid, wire.MaxPayload)
 	}
 	w, err := m.runningWorkspace(ctx, ownerUID, name)
 	if err != nil {
@@ -41,7 +50,7 @@ func (m *Manager) Exec(ctx context.Context, ownerUID int, name string, req wire.
 		_ = conn.Close()
 		return nil, fmt.Errorf("%w: %w", ErrGuest, err)
 	}
-	if err := wire.NewEncoder(conn).WriteJSON(wire.TypeExec, req); err != nil {
+	if err := wire.NewEncoder(conn).Write(wire.Frame{Type: wire.TypeExec, Payload: body}); err != nil {
 		_ = conn.Close()
 		return nil, fmt.Errorf("%w: %w", ErrGuest, err)
 	}

@@ -1,15 +1,18 @@
 package manager_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -95,6 +98,21 @@ func TestStartFailsWhenAgentNeverAnswers(t *testing.T) {
 	assert.Equal(t, err.Error(), row.LastError)
 	assert.Contains(t, f.r.calls(), "systemctl kill --signal=KILL hvm-vm-"+w.ID+".service")
 	assert.NoDirExists(t, filepath.Join(f.chroot, "firecracker", w.ID))
+}
+
+func TestStartLogsLastProbeErrorWhenAgentNeverAnswers(t *testing.T) {
+	f := newFixture(t)
+	ShortenAgentTimeout(t, 500*time.Millisecond)
+	f.withAgent(t, guesttest.Refusing(t))
+	w := f.create(t, 1000, "demo")
+	f.r.show = []string{showActive}
+	f.r.afterKill = showKilled
+	logs := captureLog(t)
+	_, err := f.m.Start(ctx, 1000, "demo")
+	require.EqualError(t, err, "agent: guest agent did not answer within 500ms")
+	out := logs.String()
+	assert.Contains(t, out, `level=WARN msg="agent: readiness probe failed" workspace=`+w.ID+` err=`)
+	assert.Contains(t, out, "vsock connect port 1024: ", "the last probe's own error is logged")
 }
 
 func TestStartFailsAtOnceOnProtocolMismatch(t *testing.T) {
@@ -370,4 +388,32 @@ func TestStartReleasesStuckUnitOnceGone(t *testing.T) {
 	run := slices.IndexFunc(calls, func(c string) bool { return strings.HasPrefix(c, "systemd-run") })
 	require.GreaterOrEqual(t, del, 0, "the old tap is released")
 	require.Greater(t, run, del, "before the new VM is launched")
+}
+
+// lockedBuffer is a bytes.Buffer safe for concurrent use.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// captureLog sends the default slog logger's output, at every level, to the
+// returned buffer for the rest of the test.
+func captureLog(t *testing.T) *lockedBuffer {
+	var b lockedBuffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&b, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	return &b
 }
