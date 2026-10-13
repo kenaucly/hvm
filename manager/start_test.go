@@ -73,7 +73,7 @@ func TestStartWaitsForLateAgent(t *testing.T) {
 			c.Close()
 			return
 		}
-		guesttest.Agent(wire.Hello{Protocol: 1}, nil)(port, c)
+		guesttest.Agent(wire.Hello{Protocol: wire.Protocol}, nil)(port, c)
 	})
 	f.withAgent(t, late)
 	f.create(t, 1000, "demo")
@@ -118,13 +118,13 @@ func TestStartLogsLastProbeErrorWhenAgentNeverAnswers(t *testing.T) {
 func TestStartFailsAtOnceOnProtocolMismatch(t *testing.T) {
 	f := newFixture(t)
 	ShortenAgentTimeout(t, 5*time.Second)
-	f.withAgent(t, guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: 2}, nil)))
+	f.withAgent(t, guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: 1}, nil)))
 	w := f.create(t, 1000, "demo")
 	f.r.show = []string{showActive}
 	f.r.afterKill = showKilled
 	start := time.Now()
 	_, err := f.m.Start(ctx, 1000, "demo")
-	require.EqualError(t, err, "agent: protocol 2 not supported")
+	require.EqualError(t, err, "agent: protocol 1 not supported")
 	assert.Less(t, time.Since(start), 2*time.Second)
 	row, _ := f.st.GetByID(ctx, w.ID)
 	assert.Equal(t, "stopped", row.State)

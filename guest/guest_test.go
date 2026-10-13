@@ -27,7 +27,7 @@ func TestDialHandshakeAndHello(t *testing.T) {
 	execRead := make(chan struct{})
 	srv := guesttest.Listen(t, func(port uint32, c net.Conn) {
 		ports <- port
-		guesttest.Agent(wire.Hello{Protocol: 1, Version: "v1"}, func(c net.Conn) {
+		guesttest.Agent(wire.Hello{Protocol: wire.Protocol, Version: "v1"}, func(c net.Conn) {
 			defer close(execRead)
 			f, err := wire.NewDecoder(c).Read() // the Exec we send below
 			assert.NoError(t, err)
@@ -39,7 +39,7 @@ func TestDialHandshakeAndHello(t *testing.T) {
 	defer conn.Close()
 	h, err := guest.Hello(ctx, conn)
 	require.NoError(t, err)
-	assert.Equal(t, wire.Hello{Protocol: 1, Version: "v1"}, h)
+	assert.Equal(t, wire.Hello{Protocol: wire.Protocol, Version: "v1"}, h)
 	assert.Equal(t, uint32(1024), <-ports)
 	require.NoError(t, wire.NewEncoder(conn).WriteJSON(wire.TypeExec, wire.ExecRequest{Argv: []string{"id"}}))
 	select {
@@ -56,7 +56,7 @@ func TestDialHelloAlreadyBuffered(t *testing.T) {
 		assert.Equal(t, "CONNECT 1024\n", line)
 		var buf bytes.Buffer
 		buf.WriteString("OK 4000\n")
-		_ = wire.NewEncoder(&buf).WriteJSON(wire.TypeHello, wire.Hello{Protocol: 1, Version: "x"})
+		_ = wire.NewEncoder(&buf).WriteJSON(wire.TypeHello, wire.Hello{Protocol: wire.Protocol, Version: "x"})
 		_, _ = c.Write(buf.Bytes()) // reply and Hello in ONE write
 		<-peerClosed(c)
 	})
@@ -143,10 +143,10 @@ func TestDialRejectsSymlink(t *testing.T) {
 }
 
 func TestHelloProtocolMismatch(t *testing.T) {
-	srv := guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: 2, Version: "v2"}, nil))
+	srv := guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: 1, Version: "v1"}, nil))
 	err := guest.Probe(ctx, srv.Socket, os.Getuid())
 	assert.ErrorIs(t, err, guest.ErrProtocol)
-	assert.EqualError(t, err, "protocol 2 not supported")
+	assert.EqualError(t, err, "protocol 1 not supported")
 }
 
 func TestHelloTimesOut(t *testing.T) {
@@ -195,7 +195,7 @@ func TestHelloBadJSON(t *testing.T) {
 
 func TestProbeClosesConnection(t *testing.T) {
 	closed := make(chan struct{})
-	srv := guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: 1}, func(c net.Conn) { <-peerClosed(c); close(closed) }))
+	srv := guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: wire.Protocol}, func(c net.Conn) { <-peerClosed(c); close(closed) }))
 	require.NoError(t, guest.Probe(ctx, srv.Socket, os.Getuid()))
 	assert.Equal(t, 1, srv.Connections())
 	select {

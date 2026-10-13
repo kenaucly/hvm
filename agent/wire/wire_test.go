@@ -2,6 +2,7 @@ package wire
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
 	"testing"
 
@@ -94,4 +95,60 @@ func TestJSONHelpers(t *testing.T) {
 func TestTypeString(t *testing.T) {
 	assert.Equal(t, "stdin-eof", TypeStdinEOF.String())
 	assert.Equal(t, "type 42", Type(42).String())
+}
+
+func TestProtocolIsTwo(t *testing.T) { assert.Equal(t, 2, Protocol) }
+
+func TestNewTypeNames(t *testing.T) {
+	assert.Equal(t, "connect", TypeConnect.String())
+	assert.Equal(t, "connected", TypeConnected.String())
+	assert.Equal(t, "resize", TypeResize.String())
+	assert.Equal(t, "credit", TypeCredit.String())
+	assert.Equal(t, "type 13", Type(13).String())
+}
+
+func TestExecRequestPtyFieldsOmittedWhenZero(t *testing.T) {
+	b, err := json.Marshal(ExecRequest{Argv: []string{"id"}})
+	require.NoError(t, err)
+	assert.Equal(t, `{"argv":["id"],"user":"","dir":""}`, string(b))
+	b, err = json.Marshal(ExecRequest{Argv: []string{"sh"}, Pty: true, Term: "xterm", Rows: 24, Cols: 80})
+	require.NoError(t, err)
+	assert.Equal(t, `{"argv":["sh"],"user":"","dir":"","pty":true,"term":"xterm","rows":24,"cols":80}`, string(b))
+}
+
+func TestControlPayloadsRoundTrip(t *testing.T) {
+	var buf bytes.Buffer
+	enc, dec := NewEncoder(&buf), NewDecoder(&buf)
+	require.NoError(t, enc.WriteJSON(TypeConnect, Connect{Port: 22}))
+	require.NoError(t, enc.WriteJSON(TypeResize, Size{Rows: 50, Cols: 132}))
+	require.NoError(t, enc.WriteJSON(TypeCredit, Credit{Bytes: StdinWindow}))
+	require.NoError(t, enc.Write(Frame{Type: TypeConnected}))
+
+	var c Connect
+	f, err := dec.Read()
+	require.NoError(t, err)
+	assert.Equal(t, TypeConnect, f.Type)
+	require.NoError(t, f.Unmarshal(&c))
+	assert.Equal(t, 22, c.Port)
+
+	var s Size
+	f, err = dec.Read()
+	require.NoError(t, err)
+	assert.Equal(t, TypeResize, f.Type)
+	require.NoError(t, f.Unmarshal(&s))
+	assert.Equal(t, Size{Rows: 50, Cols: 132}, s)
+
+	var cr Credit
+	f, err = dec.Read()
+	require.NoError(t, err)
+	assert.Equal(t, TypeCredit, f.Type)
+	require.NoError(t, f.Unmarshal(&cr))
+	assert.Equal(t, 262144, cr.Bytes)
+
+	f, err = dec.Read()
+	require.NoError(t, err)
+	assert.Equal(t, TypeConnected, f.Type)
+	assert.Nil(t, f.Payload)
+
+	assert.Equal(t, 65536, CreditStep)
 }

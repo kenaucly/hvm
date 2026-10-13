@@ -2,6 +2,13 @@
 // agent. A frame is a type byte, a 4-byte big-endian payload length and the
 // payload; control payloads are JSON, stream payloads raw bytes.
 //
+// The agent sends Hello first. The host's next frame picks the session: Exec
+// runs a command, Connect opens a raw byte pipe to a guest TCP port once the
+// agent answers Connected. During an exec the agent grants Stdin bytes with
+// Credit frames, StdinWindow on accepting the Exec and CreditStep each time
+// that many more bytes have reached the command; the host never has more
+// Stdin bytes in flight than granted.
+//
 // An Encoder builds each frame whole and writes it in one call under its
 // mutex, so goroutines may share it without interleaving frames. A Decoder
 // reads the 5-byte header, checks the length against MaxPayload before
@@ -19,11 +26,19 @@ import (
 
 const (
 	// Protocol is the compatibility contract the agent announces in Hello.
-	Protocol = 1
+	Protocol = 2
 	// Port is the agent's vsock port.
 	Port uint32 = 1024
 	// MaxPayload is the longest payload a Decoder accepts or an Encoder sends.
 	MaxPayload = 64 << 10
+)
+
+// Stdin flow control, in bytes.
+const (
+	// StdinWindow is the credit the agent grants when it accepts an Exec.
+	StdinWindow = 256 << 10
+	// CreditStep is the credit each further Credit frame grants.
+	CreditStep = 64 << 10
 )
 
 // headerLen is the size of a frame header: the type byte and the length.
@@ -38,14 +53,18 @@ type Type byte
 
 // Frame types, with their direction and payload.
 const (
-	TypeHello    Type = 1 // agent -> host, JSON Hello
-	TypeExec     Type = 2 // host -> agent, JSON ExecRequest
-	TypeStdin    Type = 3 // host -> agent, bytes
-	TypeStdinEOF Type = 4 // host -> agent, no payload
-	TypeStdout   Type = 5 // agent -> host, bytes
-	TypeStderr   Type = 6 // agent -> host, bytes
-	TypeExit     Type = 7 // agent -> host, JSON Exit
-	TypeError    Type = 8 // agent -> host, JSON Error
+	TypeHello     Type = 1  // agent -> host, JSON Hello
+	TypeExec      Type = 2  // host -> agent, JSON ExecRequest
+	TypeStdin     Type = 3  // host -> agent, bytes
+	TypeStdinEOF  Type = 4  // host -> agent, no payload
+	TypeStdout    Type = 5  // agent -> host, bytes
+	TypeStderr    Type = 6  // agent -> host, bytes
+	TypeExit      Type = 7  // agent -> host, JSON Exit
+	TypeError     Type = 8  // agent -> host, JSON Error
+	TypeConnect   Type = 9  // host -> agent, JSON Connect
+	TypeConnected Type = 10 // agent -> host, no payload; raw bytes follow
+	TypeResize    Type = 11 // host -> agent, JSON Size
+	TypeCredit    Type = 12 // agent -> host, JSON Credit
 )
 
 // String returns the type's name, or "type N" for an unknown one.
@@ -67,6 +86,14 @@ func (t Type) String() string {
 		return "exit"
 	case TypeError:
 		return "error"
+	case TypeConnect:
+		return "connect"
+	case TypeConnected:
+		return "connected"
+	case TypeResize:
+		return "resize"
+	case TypeCredit:
+		return "credit"
 	}
 	return fmt.Sprintf("type %d", byte(t))
 }
@@ -89,11 +116,34 @@ type Hello struct {
 }
 
 // ExecRequest asks the agent to run Argv, with no shell, as User in Dir. An
-// empty User means root; an empty Dir means the user's home, else "/".
+// empty User means root; an empty Dir means the user's home, else "/". With
+// Pty the command runs on a pseudo-terminal named Term, sized Rows by Cols;
+// Term, Rows and Cols only matter with Pty, and a zero size means 24 by 80.
 type ExecRequest struct {
 	Argv []string `json:"argv"`
 	User string   `json:"user"`
 	Dir  string   `json:"dir"`
+	Pty  bool     `json:"pty,omitempty"`
+	Term string   `json:"term,omitempty"`
+	Rows uint16   `json:"rows,omitempty"`
+	Cols uint16   `json:"cols,omitempty"`
+}
+
+// Connect asks the agent to open a raw byte pipe to Port on the guest's
+// loopback.
+type Connect struct {
+	Port int `json:"port"`
+}
+
+// Size is a terminal size, carried by a Resize frame.
+type Size struct {
+	Rows uint16 `json:"rows"`
+	Cols uint16 `json:"cols"`
+}
+
+// Credit grants the host Bytes more bytes of Stdin.
+type Credit struct {
+	Bytes int `json:"bytes"`
 }
 
 // Exit carries the exit code of the command the agent ran.

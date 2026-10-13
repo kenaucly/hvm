@@ -31,7 +31,7 @@ func capped(t *testing.T, n int) *fixture {
 	t.Helper()
 	f := newFixture(t)
 	f.m = New(f.cfgWith(func(c *Config) { c.Quota.Execs = n }), f.st)
-	f.withAgent(t, guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: 1}, holdOpen)))
+	f.withAgent(t, guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: wire.Protocol}, holdOpen)))
 	return f
 }
 
@@ -74,7 +74,7 @@ func TestExecRejectsOversizedRequest(t *testing.T) {
 func TestExecReturnsGuestStream(t *testing.T) {
 	f := newFixture(t)
 	got := make(chan wire.ExecRequest, 1)
-	f.withAgent(t, guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: 1}, func(c net.Conn) {
+	f.withAgent(t, guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: wire.Protocol}, func(c net.Conn) {
 		dec, enc := wire.NewDecoder(c), wire.NewEncoder(c)
 		fr, err := dec.Read()
 		if err != nil {
@@ -117,17 +117,17 @@ func TestExecDialFailureIsErrGuest(t *testing.T) {
 func TestExecProtocolMismatchIsErrGuest(t *testing.T) {
 	f := newFixture(t)
 	f.running(t, 1000, "demo")
-	f.withAgent(t, guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: 2}, nil))) // swap after start
+	f.withAgent(t, guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: 1}, nil))) // swap after start
 	_, err := f.m.Exec(ctx, 1000, "demo", wire.ExecRequest{Argv: []string{"id"}})
 	assert.ErrorIs(t, err, ErrGuest)
 	assert.ErrorIs(t, err, guest.ErrProtocol)
-	assert.ErrorContains(t, err, "protocol 2 not supported")
+	assert.ErrorContains(t, err, "protocol 1 not supported")
 }
 
 func TestStopProceedsDuringExec(t *testing.T) {
 	f := newFixture(t)
 	ShortenStopTimings(t, 50*time.Millisecond)
-	f.withAgent(t, guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: 1}, holdOpen))) // a session that never ends
+	f.withAgent(t, guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: wire.Protocol}, holdOpen))) // a session that never ends
 	f.running(t, 1000, "demo")
 	stream, err := f.m.Exec(ctx, 1000, "demo", wire.ExecRequest{Argv: []string{"sleep", "300"}})
 	require.NoError(t, err)
@@ -227,7 +227,7 @@ func TestExecFailedDialReleasesSlot(t *testing.T) {
 
 func TestExecZeroCapIsUnlimited(t *testing.T) {
 	f := newFixture(t)
-	f.withAgent(t, guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: 1}, holdOpen)))
+	f.withAgent(t, guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: wire.Protocol}, holdOpen)))
 	f.running(t, 1000, "demo")
 	var open []io.ReadWriteCloser
 	t.Cleanup(func() {
@@ -251,7 +251,7 @@ func TestExecDuringStartIsStarting(t *testing.T) {
 			_ = c.Close()
 			return
 		}
-		guesttest.Agent(wire.Hello{Protocol: 1}, nil)(port, c)
+		guesttest.Agent(wire.Hello{Protocol: wire.Protocol}, nil)(port, c)
 	})
 	f.withAgent(t, late)
 	f.create(t, 1000, "demo")

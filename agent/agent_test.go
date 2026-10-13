@@ -146,7 +146,7 @@ func sessionContext(t *testing.T, ctx context.Context, r *fakeRunner) (net.Conn,
 	var hello wire.Hello
 	require.NoError(t, f.Unmarshal(&hello))
 	assert.Equal(t, wire.Protocol, hello.Protocol)
-	assert.Equal(t, 1, hello.Protocol)
+	assert.Equal(t, 2, hello.Protocol)
 	assert.Equal(t, "test", hello.Version)
 	return host, enc, dec, done
 }
