@@ -13,6 +13,7 @@ import (
 	"syscall"
 
 	"github.com/kenaucly/hvm/client"
+	"github.com/kenaucly/hvm/contexts"
 )
 
 // version is the CLI's version, set at link time with -X main.version=.
@@ -35,6 +36,10 @@ commands:
   logs NAME [-f]          print the console log
   version                 show daemon and CLI versions
   exec [--user NAME] [--workdir DIR] [--stdin] NAME -- CMD [ARGS]  run a command in a workspace
+  context add NAME URL [--socket PATH]  store a remote host, URL is ssh://[user@]host[:port]
+  context use NAME        make NAME the current context
+  context rm NAME         forget NAME
+  context ls              list contexts; * marks the current one
   dial-stdio              relay stdio to the daemon socket; used by remote contexts, not meant to be run by hand
 `
 
@@ -119,6 +124,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, getenv fu
 			return 1
 		}
 	}
+	if fs.Arg(0) == "context" {
+		path, err := contexts.Path(getenv)
+		if err == nil {
+			err = contextCmd(fs.Args()[1:], path, stdout, stderr)
+		}
+		return exitCode(err, stderr)
+	}
 	cmd, ok := commands[fs.Arg(0)]
 	if !ok {
 		fmt.Fprint(stderr, usage)
@@ -126,8 +138,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, getenv fu
 	}
 	c := client.New(*socket)
 	c.Owner = *owner
+	return exitCode(cmd(ctx, c, fs.Args()[1:], stdout, stderr), stderr)
+}
 
-	err := cmd(ctx, c, fs.Args()[1:], stdout, stderr)
+// exitCode returns the exit status for a command's error, printing it to
+// stderr as "hvm: <err>" when it carries a message: 0 for nil, 2 for
+// errUsage, an *exitError's Code, and 1 for any other error.
+func exitCode(err error, stderr io.Writer) int {
 	var ee *exitError
 	if errors.As(err, &ee) {
 		if ee.Err != nil {
