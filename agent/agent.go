@@ -156,9 +156,14 @@ func pump(enc *wire.Encoder, dec *wire.Decoder, p Process, closeConn func()) err
 		reap         = make(chan struct{}) // closed by terminate to call Wait before the outputs end
 		code         int
 		waitErr      error
-		input        = newStdinQueue(p.Stdin())
+		input        = newStdinQueue(p.Stdin(), enc)
 	)
 	defer all.Wait()
+
+	// The first frame after the command starts grants the stdin window. A
+	// failed write is left to the input reader, which sees the same broken
+	// connection and takes the disconnect path.
+	_ = enc.WriteJSON(wire.TypeCredit, wire.Credit{Bytes: wire.StdinWindow})
 
 	outputs.Add(2)
 	all.Add(6)
@@ -198,7 +203,7 @@ func pump(enc *wire.Encoder, dec *wire.Decoder, p Process, closeConn func()) err
 	}()
 	go func() {
 		defer all.Done()
-		readInput(dec, input)
+		readInput(dec, input, p)
 		// The reader only returns once the connection failed or carried a
 		// frame that has no place here: drop what stdin has not taken yet
 		// and close it, which also ends a write blocked on a command that
@@ -236,10 +241,11 @@ func pump(enc *wire.Encoder, dec *wire.Decoder, p Process, closeConn func()) err
 }
 
 // readInput hands Stdin frames to in and ends it on StdinEOF, until the
-// connection fails or a frame of another type arrives. It never waits on
-// the command, so a command that does not read its input cannot hide a
-// disconnect.
-func readInput(dec *wire.Decoder, in *stdinQueue) {
+// connection fails, a frame of another type arrives or the host sends more
+// Stdin than in has granted, which it answers with an Error frame. It never
+// waits on the command, so a command that does not read its input cannot
+// hide a disconnect.
+func readInput(dec *wire.Decoder, in *stdinQueue, p Process) {
 	for {
 		f, err := dec.Read()
 		if err != nil {
@@ -247,7 +253,10 @@ func readInput(dec *wire.Decoder, in *stdinQueue) {
 		}
 		switch f.Type {
 		case wire.TypeStdin:
-			in.push(f.Payload)
+			if err := in.push(f.Payload); err != nil {
+				_ = sendError(in.enc, err.Error())
+				return
+			}
 		case wire.TypeStdinEOF:
 			in.end()
 		default:
@@ -256,33 +265,52 @@ func readInput(dec *wire.Decoder, in *stdinQueue) {
 	}
 }
 
+// errWindowExceeded ends a session whose host sent more Stdin than granted.
+var errWindowExceeded = errors.New("stdin window exceeded")
+
 // stdinQueue carries Stdin payloads from the frame reader to the command's
-// stdin without ever blocking the reader. It is unbounded: its only writer
-// is hvmd relaying the workspace owner's own bytes into the owner's own VM.
+// stdin without ever blocking the reader. A credit window bounds it: the
+// host may send wire.StdinWindow bytes up front, which pump grants, and
+// write grants wire.CreditStep more each time that many bytes have reached
+// the command, so the queue never holds more than the window.
 type stdinQueue struct {
 	stdin     io.WriteCloser
+	enc       *wire.Encoder
 	closeOnce sync.Once
 
 	mu     sync.Mutex
 	cond   *sync.Cond
 	chunks [][]byte
 	ended  bool // no more chunks: close stdin once the queue is drained
+	// granted is the Stdin the host may send in all, received what it has
+	// sent, written what has reached the command and lastGrant the value
+	// of written when write last granted more.
+	granted, received, written, lastGrant int
 }
 
-func newStdinQueue(stdin io.WriteCloser) *stdinQueue {
-	q := &stdinQueue{stdin: stdin}
+// newStdinQueue returns a queue feeding stdin that sends its further
+// grants as Credit frames on enc; it starts with wire.StdinWindow granted.
+func newStdinQueue(stdin io.WriteCloser, enc *wire.Encoder) *stdinQueue {
+	q := &stdinQueue{stdin: stdin, enc: enc, granted: wire.StdinWindow}
 	q.cond = sync.NewCond(&q.mu)
 	return q
 }
 
-// push queues b for stdin unless the input has already ended.
-func (q *stdinQueue) push(b []byte) {
+// push queues b for stdin unless the input has already ended. It returns
+// errWindowExceeded, queueing nothing, when b would take the Stdin received
+// past what has been granted.
+func (q *stdinQueue) push(b []byte) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	if q.received+len(b) > q.granted {
+		return errWindowExceeded
+	}
+	q.received += len(b)
 	if !q.ended {
 		q.chunks = append(q.chunks, b)
 		q.cond.Signal()
 	}
+	return nil
 }
 
 // end marks the end of the input: stdin is closed after the queued chunks.
@@ -310,7 +338,9 @@ func (q *stdinQueue) close() {
 
 // write feeds the queued chunks to stdin in order and closes it when the
 // input ends. Write errors are ignored: a command that stopped reading its
-// input still runs to its end.
+// input still runs to its end. Each time wire.CreditStep more bytes have
+// reached the command it sends a Credit for them, unless the input has
+// ended and the host will send no more.
 func (q *stdinQueue) write() {
 	for {
 		q.mu.Lock()
@@ -326,7 +356,26 @@ func (q *stdinQueue) write() {
 		q.chunks[0] = nil
 		q.chunks = q.chunks[1:]
 		q.mu.Unlock()
-		_, _ = q.stdin.Write(b)
+		n, _ := q.stdin.Write(b)
+		q.credit(n)
+	}
+}
+
+// credit counts n bytes as written and sends a Credit for each
+// wire.CreditStep written since the last grant, raising granted before the
+// frame goes out so the host can never use a grant the queue has not made.
+func (q *stdinQueue) credit(n int) {
+	q.mu.Lock()
+	q.written += n
+	grants := 0
+	for !q.ended && q.written-q.lastGrant >= wire.CreditStep {
+		q.lastGrant += wire.CreditStep
+		q.granted += wire.CreditStep
+		grants++
+	}
+	q.mu.Unlock()
+	for range grants {
+		_ = q.enc.WriteJSON(wire.TypeCredit, wire.Credit{Bytes: wire.CreditStep})
 	}
 }
 

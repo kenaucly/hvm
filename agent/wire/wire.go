@@ -117,8 +117,9 @@ type Hello struct {
 
 // ExecRequest asks the agent to run Argv, with no shell, as User in Dir. An
 // empty User means root; an empty Dir means the user's home, else "/". With
-// Pty the command runs on a pseudo-terminal named Term, sized Rows by Cols;
-// Term, Rows and Cols only matter with Pty, and a zero size means 24 by 80.
+// Pty the command runs on a pseudo-terminal sized Rows by Cols with TERM set
+// to Term; an empty Term means xterm and a zero size means 24 by 80. Term,
+// Rows and Cols only matter with Pty.
 type ExecRequest struct {
 	Argv []string `json:"argv"`
 	User string   `json:"user"`

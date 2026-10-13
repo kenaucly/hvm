@@ -187,6 +187,29 @@ func readFrame(t *testing.T, dec *wire.Decoder) wire.Frame {
 	return f
 }
 
+// readFrameSkippingCredit reads frames until one is not Credit and returns
+// it, failing the test on error.
+func readFrameSkippingCredit(t *testing.T, dec *wire.Decoder) wire.Frame {
+	t.Helper()
+	for {
+		f := readFrame(t, dec)
+		if f.Type != wire.TypeCredit {
+			return f
+		}
+	}
+}
+
+// readCredit reads the next frame, requires it to be Credit and returns the
+// bytes it grants.
+func readCredit(t *testing.T, dec *wire.Decoder) int {
+	t.Helper()
+	f := readFrame(t, dec)
+	require.Equal(t, wire.TypeCredit, f.Type, "payload %q", f.Payload)
+	var c wire.Credit
+	require.NoError(t, f.Unmarshal(&c))
+	return c.Bytes
+}
+
 // expectExit reads the next frame and checks it is Exit with code, then
 // checks the connection ends.
 func expectExit(t *testing.T, dec *wire.Decoder, code int) {
@@ -241,7 +264,7 @@ func TestServeHelloThenExitCode(t *testing.T) {
 
 	got := map[wire.Type]string{}
 	for range 2 {
-		f := readFrame(t, dec)
+		f := readFrameSkippingCredit(t, dec)
 		got[f.Type] += string(f.Payload)
 	}
 	assert.Equal(t, map[wire.Type]string{wire.TypeStdout: "out", wire.TypeStderr: "err"}, got)
@@ -254,6 +277,7 @@ func TestServeStdinPumpedAndClosedOnEOF(t *testing.T) {
 	r := newFakeRunner()
 	_, enc, dec, done := session(t, r)
 	sendExec(t, enc, wire.ExecRequest{Argv: []string{"cat"}})
+	readCredit(t, dec)
 	waitStarted(t, r)
 
 	stdin := make(chan []byte, 1)
@@ -298,7 +322,7 @@ func TestServeInterleavesStdoutAndStderr(t *testing.T) {
 		{Type: wire.TypeStdout, Payload: []byte("3")},
 	}
 	for _, w := range want {
-		assert.Equal(t, w, readFrame(t, dec))
+		assert.Equal(t, w, readFrameSkippingCredit(t, dec))
 	}
 	expectExit(t, dec, 0)
 	assert.NoError(t, waitDone(t, done))
@@ -308,6 +332,7 @@ func TestServeSignalDeathIs128PlusSignal(t *testing.T) {
 	r := newFakeRunner()
 	_, enc, dec, done := session(t, r)
 	sendExec(t, enc, wire.ExecRequest{Argv: []string{"sleep", "100"}})
+	readCredit(t, dec)
 	waitStarted(t, r)
 
 	go r.proc.finish(137)
@@ -486,6 +511,7 @@ func TestServeIgnoresStdinAfterEOF(t *testing.T) {
 	r := newFakeRunner()
 	_, enc, dec, done := session(t, r)
 	sendExec(t, enc, wire.ExecRequest{Argv: []string{"true"}})
+	readCredit(t, dec)
 	waitStarted(t, r)
 
 	stdin := make(chan []byte, 1)
@@ -525,7 +551,7 @@ func TestServeOutputChunksFitMaxPayload(t *testing.T) {
 
 	var got bytes.Buffer
 	for got.Len() < len(input) {
-		f := readFrame(t, dec)
+		f := readFrameSkippingCredit(t, dec)
 		require.Equal(t, wire.TypeStdout, f.Type)
 		require.LessOrEqual(t, len(f.Payload), wire.MaxPayload)
 		got.Write(f.Payload)
@@ -540,6 +566,7 @@ func TestServeWaitErrorIsErrorFrame(t *testing.T) {
 	r.proc.waitErr = errors.New("wait: no child processes")
 	_, enc, dec, done := session(t, r)
 	sendExec(t, enc, wire.ExecRequest{Argv: []string{"true"}})
+	readCredit(t, dec)
 	waitStarted(t, r)
 
 	go r.proc.finish(0)
@@ -555,8 +582,9 @@ func TestServeUnexpectedFrameMidSessionIsDisconnect(t *testing.T) {
 			r.proc.finish(143)
 		}
 	}
-	_, enc, _, done := session(t, r)
+	_, enc, dec, done := session(t, r)
 	sendExec(t, enc, wire.ExecRequest{Argv: []string{"yes"}})
+	readCredit(t, dec)
 	waitStarted(t, r)
 	// The command keeps writing while the host, which no longer reads,
 	// sends a frame that has no place in a running session.
@@ -577,16 +605,18 @@ func TestServeDisconnectWhileStdinBlockedTerminates(t *testing.T) {
 			r.proc.finish(143)
 		}
 	}
-	host, enc, _, done := session(t, r)
+	host, enc, dec, done := session(t, r)
 	sendExec(t, enc, wire.ExecRequest{Argv: []string{"sleep", "300"}})
+	readCredit(t, dec)
 	waitStarted(t, r)
 
 	// The command never reads its stdin, so a write to it blocks; the
-	// agent must keep taking frames anyway and still see the disconnect.
+	// agent must keep taking frames anyway, a whole window of them, and
+	// still see the disconnect.
 	sent := make(chan error, 1)
 	go func() {
 		chunk := bytes.Repeat([]byte("y\n"), wire.MaxPayload/2)
-		for range 8 {
+		for range wire.StdinWindow / wire.MaxPayload {
 			if err := enc.Write(wire.Frame{Type: wire.TypeStdin, Payload: chunk}); err != nil {
 				sent <- err
 				return
@@ -618,8 +648,9 @@ func TestServeCancelWhileStdinBlockedTerminates(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	_, enc, _, done := sessionContext(t, ctx, r)
+	_, enc, dec, done := sessionContext(t, ctx, r)
 	sendExec(t, enc, wire.ExecRequest{Argv: []string{"sleep", "300"}})
+	readCredit(t, dec)
 	waitStarted(t, r)
 	sent := make(chan error, 1)
 	go func() {
@@ -643,4 +674,53 @@ func TestServeCancelWhileStdinBlockedTerminates(t *testing.T) {
 	err := waitDone(t, done)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "peer closed before the command exited")
+}
+
+func TestServeGrantsInitialWindow(t *testing.T) {
+	r := newFakeRunner()
+	_, enc, dec, done := session(t, r)
+	sendExec(t, enc, wire.ExecRequest{Argv: []string{"cat"}})
+	assert.Equal(t, wire.StdinWindow, readCredit(t, dec))
+
+	waitStarted(t, r)
+	go r.proc.finish(0)
+	expectExit(t, dec, 0)
+	assert.NoError(t, waitDone(t, done))
+}
+
+func TestServeGrantsMoreAfterConsumption(t *testing.T) {
+	r := newFakeRunner()
+	_, enc, dec, done := session(t, r)
+	sendExec(t, enc, wire.ExecRequest{Argv: []string{"cat"}})
+	readCredit(t, dec)
+	waitStarted(t, r)
+	p := r.proc
+	chunk := bytes.Repeat([]byte("x"), wire.MaxPayload)
+	// 64 KiB in one frame; the fake's stdin must be drained for write to proceed.
+	go func() { _, _ = io.CopyN(io.Discard, p.stdinR, int64(wire.CreditStep)) }()
+	require.NoError(t, enc.Write(wire.Frame{Type: wire.TypeStdin, Payload: chunk}))
+	assert.Equal(t, wire.CreditStep, readCredit(t, dec))
+
+	go p.finish(0)
+	expectExit(t, dec, 0)
+	assert.NoError(t, waitDone(t, done))
+}
+
+func TestServeWindowExceededIsError(t *testing.T) {
+	r := newFakeRunner()
+	_, enc, dec, done := session(t, r)
+	sendExec(t, enc, wire.ExecRequest{Argv: []string{"cat"}})
+	readCredit(t, dec)
+	waitStarted(t, r)
+	p := r.proc
+	chunk := bytes.Repeat([]byte("x"), wire.MaxPayload)
+	for i := 0; i < wire.StdinWindow/wire.MaxPayload; i++ {
+		require.NoError(t, enc.Write(wire.Frame{Type: wire.TypeStdin, Payload: chunk}))
+	}
+	require.NoError(t, enc.Write(wire.Frame{Type: wire.TypeStdin, Payload: []byte("y")})) // 256 KiB + 1
+	expectError(t, dec, "stdin window exceeded")
+	waitSignals(t, p, []syscall.Signal{syscall.SIGTERM})
+	p.finish(143)
+	assert.Contains(t, waitDone(t, done).Error(), "peer closed before the command exited")
+	// The command never saw the byte beyond the window (the fake's stdin was not drained, so nothing was written at all).
 }
