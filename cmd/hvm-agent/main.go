@@ -1,8 +1,10 @@
 // Command hvm-agent is the HVM guest agent. It runs inside every workspace
 // VM, listens on AF_VSOCK port wire.Port on any CID and serves each
-// connection as one exec session: it runs the requested command as the
-// requested user and streams its input, output and exit code over the wire
-// protocol. SIGTERM closes the listener and ends the running sessions.
+// connection as one exec or connect session. An exec session runs the
+// requested command as the requested user and streams its input, output and
+// exit code over the wire protocol; a connect session relays raw bytes to a
+// TCP port on the guest's loopback. SIGTERM closes the listener and ends the
+// running sessions.
 package main
 
 import (

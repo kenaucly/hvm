@@ -503,7 +503,7 @@ func TestServeNonExecFirstFrameIsError(t *testing.T) {
 	_, enc, dec, done := session(t, r)
 	require.NoError(t, enc.Write(wire.Frame{Type: wire.TypeStdin, Payload: []byte("x")}))
 
-	expectError(t, dec, "expected exec, got stdin")
+	expectError(t, dec, "expected exec or connect, got stdin")
 	assert.Error(t, waitDone(t, done))
 	assert.False(t, r.wasStarted())
 }
@@ -736,12 +736,10 @@ func TestServeWindowExceededIsError(t *testing.T) {
 	expectError(t, dec, "stdin window exceeded")
 	waitSignals(t, p, []syscall.Signal{syscall.SIGTERM})
 	p.finish(143)
+	// The byte past the window is never queued for the command; the fake's
+	// unbuffered stdin cannot show that, so TestStdinQueueRejectsPastWindow
+	// checks it on the queue itself.
 	assert.Contains(t, waitDone(t, done).Error(), "peer closed before the command exited")
-	// The command never saw the byte beyond the window: stdin is closed
-	// by now, so draining it ends, and at most the window reached it.
-	got, err := io.ReadAll(p.stdinR)
-	require.NoError(t, err)
-	assert.LessOrEqual(t, len(got), wire.StdinWindow)
 }
 
 func TestServeForwardsResize(t *testing.T) {

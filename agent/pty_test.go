@@ -115,7 +115,7 @@ func TestPtySignalKillsShellWithForegroundJob(t *testing.T) {
 	// Job control puts sleep in a foreground group of its own; the signal
 	// must still reach bash, the session leader, or the session outlives
 	// a disconnect.
-	p := start(t, wire.ExecRequest{Argv: []string{"bash", "-i", "-c", "sleep 30; echo survived"}, User: self(t), Pty: true})
+	p := start(t, wire.ExecRequest{Argv: []string{"bash", "--norc", "-i", "-c", "sleep 30; echo survived"}, User: self(t), Pty: true})
 	var out []byte
 	read := make(chan struct{})
 	go func() { out, _ = io.ReadAll(p.Stdout()); close(read) }()

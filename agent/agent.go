@@ -1,8 +1,11 @@
 // Package agent is the guest agent's session logic: one connection, one
-// command. Serve greets the host with Hello, takes one ExecRequest, starts it
-// through a Runner and pumps stdin, stdout and stderr as frames until the
-// command exits, then sends Exit. cmd/hvm-agent supplies the vsock listener
-// and the real Runner; tests drive Serve with a fake one over net.Pipe.
+// exec or connect session. Serve greets the host with Hello and takes one
+// request. An ExecRequest starts a command through a Runner, pumps stdin,
+// stdout and stderr as frames until the command exits, then sends Exit. A
+// Connect dials a TCP port on the guest's loopback, answers Connected and
+// relays raw bytes both ways until either side closes. cmd/hvm-agent
+// supplies the vsock listener and the real Runner; tests drive Serve with a
+// fake one over net.Pipe.
 package agent
 
 import (
@@ -20,7 +23,7 @@ import (
 )
 
 var (
-	// requestTimeout bounds the wait for the ExecRequest after Hello.
+	// requestTimeout bounds the wait for the request after Hello.
 	requestTimeout = 10 * time.Second
 	// killDelay is the time between SIGTERM and SIGKILL after a disconnect.
 	killDelay = 5 * time.Second
@@ -66,11 +69,13 @@ type Runner interface {
 	Start(ctx context.Context, req wire.ExecRequest) (Process, error)
 }
 
-// Serve runs one session on conn: Hello carrying version, one ExecRequest
-// within requestTimeout, the pump, then Exit. It always closes conn, and ctx
-// ending closes it early. It returns nil after a normal Exit, after a probe
-// (the peer closed without a request) and after a request it answered with
-// an Error frame; otherwise it returns why the session ended early.
+// Serve runs one session on conn: Hello carrying version, then one request
+// within requestTimeout. An Exec runs the command through r and pumps it
+// until Exit; a Connect runs serveConnect. It always closes conn, and ctx
+// ending closes it early. It returns nil after a normal Exit, after a
+// connect relay that ended, after a probe (the peer closed without a
+// request) and after a request it answered with an Error frame; otherwise it
+// returns why the session ended early.
 func Serve(ctx context.Context, conn io.ReadWriteCloser, r Runner, version string) error {
 	var closeOnce sync.Once
 	closeConn := func() { closeOnce.Do(func() { conn.Close() }) }
@@ -83,26 +88,43 @@ func Serve(ctx context.Context, conn io.ReadWriteCloser, r Runner, version strin
 		return fmt.Errorf("write hello: %w", err)
 	}
 
-	req, err := readRequest(ctx, enc, dec, closeConn)
-	if err != nil || req == nil {
+	f, err := readRequest(ctx, dec, closeConn)
+	if err != nil || f == nil {
 		return err
 	}
 
-	if msg := checkRequest(*req); msg != "" {
-		return sendError(enc, msg)
+	switch f.Type {
+	case wire.TypeExec:
+		var req wire.ExecRequest
+		if err := f.Unmarshal(&req); err != nil {
+			_ = sendError(enc, "bad exec request: "+err.Error())
+			return fmt.Errorf("bad exec request: %w", err)
+		}
+		if msg := checkRequest(req); msg != "" {
+			return sendError(enc, msg)
+		}
+		p, err := r.Start(ctx, req)
+		if err != nil {
+			return sendError(enc, err.Error())
+		}
+		return pump(enc, dec, p, closeConn)
+	case wire.TypeConnect:
+		var req wire.Connect
+		if err := f.Unmarshal(&req); err != nil {
+			_ = sendError(enc, "bad connect request: "+err.Error())
+			return fmt.Errorf("bad connect request: %w", err)
+		}
+		return serveConnect(ctx, conn, enc, dec, req.Port, closeConn)
+	default:
+		msg := fmt.Sprintf("expected exec or connect, got %s", f.Type)
+		_ = sendError(enc, msg)
+		return errors.New(msg)
 	}
-	p, err := r.Start(ctx, *req)
-	if err != nil {
-		return sendError(enc, err.Error())
-	}
-	return pump(enc, dec, p, closeConn)
 }
 
-// readRequest reads the first frame within requestTimeout and decodes it as
-// an ExecRequest. A nil request with a nil error is a probe. A first frame
-// that is not a valid Exec is answered with an Error frame and returned as an
-// error.
-func readRequest(ctx context.Context, enc *wire.Encoder, dec *wire.Decoder, closeConn func()) (*wire.ExecRequest, error) {
+// readRequest reads the first frame within requestTimeout and returns it. A
+// nil frame with a nil error is a probe: the peer closed without a request.
+func readRequest(ctx context.Context, dec *wire.Decoder, closeConn func()) (*wire.Frame, error) {
 	var timedOut atomic.Bool
 	timer := time.AfterFunc(requestTimeout, func() {
 		timedOut.Store(true)
@@ -112,7 +134,7 @@ func readRequest(ctx context.Context, enc *wire.Encoder, dec *wire.Decoder, clos
 	timer.Stop()
 	switch {
 	case timedOut.Load():
-		return nil, fmt.Errorf("no exec request within %s", requestTimeout)
+		return nil, fmt.Errorf("no request within %s", requestTimeout)
 	case ctx.Err() != nil:
 		return nil, ctx.Err()
 	case errors.Is(err, io.EOF):
@@ -120,18 +142,7 @@ func readRequest(ctx context.Context, enc *wire.Encoder, dec *wire.Decoder, clos
 	case err != nil:
 		return nil, fmt.Errorf("read request: %w", err)
 	}
-
-	if f.Type != wire.TypeExec {
-		msg := fmt.Sprintf("expected exec, got %s", f.Type)
-		_ = sendError(enc, msg)
-		return nil, errors.New(msg)
-	}
-	var req wire.ExecRequest
-	if err := f.Unmarshal(&req); err != nil {
-		_ = sendError(enc, "bad exec request: "+err.Error())
-		return nil, fmt.Errorf("bad exec request: %w", err)
-	}
-	return &req, nil
+	return &f, nil
 }
 
 // checkRequest returns why req cannot be run, or "" when its shape is fine.
@@ -216,7 +227,8 @@ func pump(enc *wire.Encoder, dec *wire.Decoder, p Process, closeConn func()) err
 		// The reader only returns once the connection failed or carried a
 		// frame that has no place here: drop what stdin has not taken yet
 		// and close it, which also ends a write blocked on a command that
-		// does not read.
+		// does not read. On a pty closing stdin does nothing and such a
+		// write ends only when Wait closes the master.
 		input.abort()
 		select {
 		case <-exited:
@@ -345,7 +357,8 @@ func (q *stdinQueue) end() {
 }
 
 // abort drops the queued chunks and closes stdin now, which makes a pending
-// write return.
+// write return. On a pty, where closing Stdin does nothing, a pending write
+// returns only once Wait closes the master.
 func (q *stdinQueue) abort() {
 	q.mu.Lock()
 	q.chunks, q.ended = nil, true
