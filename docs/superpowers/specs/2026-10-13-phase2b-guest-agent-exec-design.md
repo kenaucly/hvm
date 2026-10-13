@@ -88,6 +88,7 @@ Description=HVM guest agent
 DefaultDependencies=no
 After=local-fs.target
 Before=network-pre.target
+StartLimitIntervalSec=0
 
 [Service]
 ExecStart=/usr/local/sbin/hvm-agent

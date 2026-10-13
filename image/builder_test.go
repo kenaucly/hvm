@@ -47,7 +47,7 @@ func TestBuildWritesProvisionContext(t *testing.T) {
 	assert.Equal(t, os.FileMode(0o755), info.Mode().Perm())
 	unit, err := os.ReadFile(filepath.Join(work, "provision", "hvm-agent.service"))
 	require.NoError(t, err)
-	assert.Equal(t, "[Unit]\nDescription=HVM guest agent\nDefaultDependencies=no\nAfter=local-fs.target\nBefore=network-pre.target\n\n[Service]\nExecStart=/usr/local/sbin/hvm-agent\nRestart=always\nRestartSec=1\n\n[Install]\nWantedBy=sysinit.target\n", string(unit))
+	assert.Equal(t, "[Unit]\nDescription=HVM guest agent\nDefaultDependencies=no\nAfter=local-fs.target\nBefore=network-pre.target\nStartLimitIntervalSec=0\n\n[Service]\nExecStart=/usr/local/sbin/hvm-agent\nRestart=always\nRestartSec=1\n\n[Install]\nWantedBy=sysinit.target\n", string(unit))
 	info, err = os.Stat(filepath.Join(work, "provision", "hvm-agent.service"))
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o644), info.Mode().Perm())
