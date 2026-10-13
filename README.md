@@ -111,12 +111,14 @@ hvm context add box ssh://me@box
 hvm context use box
 ```
 
-That is the whole setup: every command above then runs against `box`'s hvmd
-through the system `ssh`, with your `~/.ssh/config`, keys, agent and
-`known_hosts`. You see and manage the workspaces of the account the URL logs in
-as; hvmd checks that user exactly as it checks a local one. Contexts live in
-`~/.config/hvm/contexts.yaml` (`$XDG_CONFIG_HOME/hvm/` when set); ports,
-identities and jump hosts belong in `~/.ssh/config` under a host alias.
+That is the whole setup: every `hvm` command above then runs against `box`'s
+hvmd through the system `ssh`, with your `~/.ssh/config`, keys, agent and
+`known_hosts`; the `curl` to a guest address works on the host only. You see
+and manage the workspaces of the account the URL logs in as; hvmd checks that
+user exactly as it checks a local one. Contexts live in
+`~/.config/hvm/contexts.yaml` (`$XDG_CONFIG_HOME/hvm/` when set). The URL
+may carry a port (`ssh://me@box:2222`); identities, jump hosts and anything
+else belong in `~/.ssh/config` under a host alias.
 
 Each command opens one ssh session, which runs `hvm dial-stdio` on the host to
 reach `/run/hvm/hvmd.sock` (`context add --socket PATH` names another). To pay
