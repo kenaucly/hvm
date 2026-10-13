@@ -1,0 +1,295 @@
+package daemon
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/kenaucly/hvm/agent/wire"
+	"github.com/kenaucly/hvm/manager"
+	"github.com/kenaucly/hvm/store"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// postExec posts body to target with the exec upgrade headers, each
+// overridden by headers (an empty value removes the header), and returns the
+// response.
+func postExec(t *testing.T, c *http.Client, target string, body io.Reader, headers map[string]string) *http.Response {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPost, "http://hvmd"+target, body)
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Connection", "Upgrade")
+	req.Header.Set("Upgrade", "hvm-exec/1")
+	for k, v := range headers {
+		if v == "" {
+			req.Header.Del(k)
+		} else {
+			req.Header.Set(k, v)
+		}
+	}
+	resp, err := c.Do(req)
+	require.NoError(t, err)
+	t.Cleanup(func() { resp.Body.Close() })
+	return resp
+}
+
+// upgradeExec sends the exec request for name through c with the upgrade
+// headers and returns the response; on 101 its Body is the raw stream.
+func upgradeExec(t *testing.T, c *http.Client, name string, req wire.ExecRequest, headers map[string]string) *http.Response {
+	t.Helper()
+	js, err := json.Marshal(req)
+	require.NoError(t, err)
+	return postExec(t, c, "/v1/workspaces/"+name+"/exec", bytes.NewReader(js), headers)
+}
+
+// execCall records the arguments a fakeManager's Exec was called with.
+type execCall = struct {
+	owner int
+	name  string
+	req   wire.ExecRequest
+}
+
+// pipeExec returns a fakeManager whose Exec records its arguments and hands
+// the daemon one end of a net.Pipe, returning the other to the test.
+func pipeExec(t *testing.T) (*fakeManager, <-chan net.Conn, *execCall) {
+	guestCh := make(chan net.Conn, 1)
+	rec := &execCall{}
+	fm := &fakeManager{exec: func(owner int, name string, req wire.ExecRequest) (io.ReadWriteCloser, error) {
+		rec.owner, rec.name, rec.req = owner, name, req
+		daemonEnd, testEnd := net.Pipe()
+		t.Cleanup(func() { testEnd.Close() })
+		guestCh <- testEnd
+		return daemonEnd, nil
+	}}
+	return fm, guestCh, rec
+}
+
+// errWithin runs f and returns its error, failing the test if f takes over
+// 2 s.
+func errWithin(t *testing.T, f func() error) error {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- f() }()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(2 * time.Second):
+		t.Fatal("did not return within 2s")
+		return nil
+	}
+}
+
+// upgraded starts an exec of cat in "demo" and returns the client's stream
+// and the guest end.
+func upgraded(t *testing.T) (io.ReadWriteCloser, net.Conn) {
+	t.Helper()
+	fm, guestCh, _ := pipeExec(t)
+	resp := upgradeExec(t, serve(t, fm), "demo", wire.ExecRequest{Argv: []string{"cat"}}, nil)
+	require.Equal(t, http.StatusSwitchingProtocols, resp.StatusCode)
+	stream, ok := resp.Body.(io.ReadWriteCloser)
+	require.True(t, ok)
+	return stream, <-guestCh
+}
+
+func TestExecRoundTrip(t *testing.T) {
+	fm, guestCh, rec := pipeExec(t)
+	resp := upgradeExec(t, serve(t, fm), "demo", wire.ExecRequest{Argv: []string{"cat"}, User: "nobody"}, nil)
+	require.Equal(t, http.StatusSwitchingProtocols, resp.StatusCode)
+	assert.Equal(t, "hvm-exec/1", resp.Header.Get("Upgrade"))
+	stream, ok := resp.Body.(io.ReadWriteCloser)
+	require.True(t, ok)
+	guest := <-guestCh
+	assert.Equal(t, "demo", rec.name)
+	assert.Equal(t, []string{"cat"}, rec.req.Argv)
+	assert.Equal(t, "nobody", rec.req.User)
+	cenc, cdec := wire.NewEncoder(stream), wire.NewDecoder(stream)
+	genc, gdec := wire.NewEncoder(guest), wire.NewDecoder(guest)
+
+	require.NoError(t, cenc.Write(wire.Frame{Type: wire.TypeStdin, Payload: []byte("abc")}))
+	require.NoError(t, cenc.Write(wire.Frame{Type: wire.TypeStdinEOF}))
+	f, err := gdec.Read()
+	require.NoError(t, err)
+	assert.Equal(t, wire.TypeStdin, f.Type)
+	assert.Equal(t, "abc", string(f.Payload))
+	f, err = gdec.Read()
+	require.NoError(t, err)
+	assert.Equal(t, wire.TypeStdinEOF, f.Type)
+
+	require.NoError(t, genc.Write(wire.Frame{Type: wire.TypeStdout, Payload: []byte("out")}))
+	require.NoError(t, genc.Write(wire.Frame{Type: wire.TypeStderr, Payload: []byte("err")}))
+	require.NoError(t, genc.WriteJSON(wire.TypeExit, wire.Exit{Code: 3}))
+	require.NoError(t, guest.Close())
+	want := []wire.Frame{
+		{Type: wire.TypeStdout, Payload: []byte("out")},
+		{Type: wire.TypeStderr, Payload: []byte("err")},
+		{Type: wire.TypeExit, Payload: []byte(`{"code":3}`)},
+	}
+	for _, w := range want {
+		f, err := cdec.Read()
+		require.NoError(t, err)
+		assert.Equal(t, w.Type, f.Type)
+		assert.Equal(t, string(w.Payload), string(f.Payload))
+	}
+	err = errWithin(t, func() error { _, err := cdec.Read(); return err })
+	assert.ErrorIs(t, err, io.EOF, "the client stream ends when the guest side does")
+}
+
+func TestExecClientDisconnectClosesGuest(t *testing.T) {
+	stream, guest := upgraded(t)
+	require.NoError(t, stream.Close())
+	err := errWithin(t, func() error { _, err := guest.Read(make([]byte, 1)); return err })
+	assert.Error(t, err)
+}
+
+// lockedBuffer is a bytes.Buffer safe for concurrent use.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// captureLog sends the default slog logger's output, at every level, to the
+// returned buffer for the rest of the test.
+func captureLog(t *testing.T) *lockedBuffer {
+	var b lockedBuffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&b, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	return &b
+}
+
+func TestExecOversizedGuestFrameEndsStream(t *testing.T) {
+	logs := captureLog(t)
+	stream, guest := upgraded(t)
+	_, err := guest.Write([]byte{5, 0, 1, 0, 1}) // Stdout of 65537 bytes, one over MaxPayload
+	require.NoError(t, err)
+	err = errWithin(t, func() error { _, err := wire.NewDecoder(stream).Read(); return err })
+	assert.ErrorIs(t, err, io.EOF, "the client sees the stream end, not a frame")
+	err = errWithin(t, func() error { _, err := guest.Read(make([]byte, 1)); return err })
+	assert.Error(t, err, "the guest end is closed")
+	assert.Eventually(t, func() bool {
+		return strings.Contains(logs.String(), `level=WARN msg="exec: guest stream ended" workspace=demo`)
+	}, 2*time.Second, 10*time.Millisecond, "the oversized guest frame is logged at warning level")
+}
+
+func TestExecOversizedClientFrameEndsStream(t *testing.T) {
+	stream, guest := upgraded(t)
+	_, err := stream.Write([]byte{3, 0, 1, 0, 1}) // Stdin of 65537 bytes, one over MaxPayload
+	require.NoError(t, err)
+	err = errWithin(t, func() error { _, err := guest.Read(make([]byte, 1)); return err })
+	assert.Error(t, err, "the guest end is closed without receiving the frame")
+}
+
+func TestExecErrorsBeforeUpgrade(t *testing.T) {
+	failWith := func(err error) func(int, string, wire.ExecRequest) (io.ReadWriteCloser, error) {
+		return func(int, string, wire.ExecRequest) (io.ReadWriteCloser, error) { return nil, err }
+	}
+	for _, tc := range []struct {
+		name    string
+		headers map[string]string
+		body    string // "" sends a valid request
+		exec    func(int, string, wire.ExecRequest) (io.ReadWriteCloser, error)
+		status  int
+		msg     string // a substring of the error message
+	}{
+		{name: "missing upgrade", headers: map[string]string{"Upgrade": ""}, status: 400, msg: "want Upgrade: hvm-exec/1"},
+		{name: "wrong upgrade", headers: map[string]string{"Upgrade": "websocket"}, status: 400, msg: "want Upgrade: hvm-exec/1"},
+		{name: "bad json", body: "{", status: 400, msg: "exec request: "},
+		{name: "body over limit", body: `{"argv":["` + strings.Repeat("a", maxExecRequest) + `"]}`, status: 400, msg: "exec request: "},
+		{
+			name:   "not running",
+			exec:   failWith(fmt.Errorf("%w: workspace is stopped", manager.ErrState)),
+			status: 409, msg: "wrong workspace state: workspace is stopped",
+		},
+		{name: "guest unreachable", exec: failWith(fmt.Errorf("%w: dial: refused", manager.ErrGuest)), status: 502, msg: "guest unreachable: dial: refused"},
+		{name: "unknown workspace", exec: failWith(store.ErrNotFound), status: 404, msg: store.ErrNotFound.Error()},
+		{name: "invalid", exec: failWith(fmt.Errorf("%w: exec: argv must not be empty", manager.ErrInvalid)), status: 400, msg: "argv must not be empty"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := serve(t, &fakeManager{exec: tc.exec})
+			var resp *http.Response
+			if tc.body == "" {
+				resp = upgradeExec(t, c, "demo", wire.ExecRequest{Argv: []string{"true"}}, tc.headers)
+			} else {
+				resp = postExec(t, c, "/v1/workspaces/demo/exec", strings.NewReader(tc.body), tc.headers)
+			}
+			assert.Equal(t, tc.status, resp.StatusCode)
+			assert.Contains(t, decodeError(t, resp), tc.msg)
+		})
+	}
+}
+
+func TestExecOwnerQuery(t *testing.T) {
+	recorder := func(got *int) *fakeManager {
+		return &fakeManager{exec: func(owner int, _ string, _ wire.ExecRequest) (io.ReadWriteCloser, error) {
+			*got = owner
+			return nil, store.ErrNotFound
+		}}
+	}
+	t.Run("root passes owner", func(t *testing.T) {
+		if os.Getuid() != 0 {
+			t.Skip("needs root")
+		}
+		got := -1
+		js, err := json.Marshal(wire.ExecRequest{Argv: []string{"id"}})
+		require.NoError(t, err)
+		resp := postExec(t, serve(t, recorder(&got)), "/v1/workspaces/demo/exec?owner=1000", bytes.NewReader(js), nil)
+		assert.Equal(t, 404, resp.StatusCode)
+		assert.Equal(t, 1000, got)
+	})
+	t.Run("caller without owner", func(t *testing.T) {
+		got := -1
+		resp := upgradeExec(t, serve(t, recorder(&got)), "demo", wire.ExecRequest{Argv: []string{"id"}}, nil)
+		assert.Equal(t, 404, resp.StatusCode)
+		assert.Equal(t, os.Getuid(), got)
+	})
+}
+
+func TestExecFrameSentWithRequestReachesGuest(t *testing.T) {
+	fm, guestCh, _ := pipeExec(t)
+	c := serve(t, fm)
+	conn, err := c.Transport.(*http.Transport).DialContext(context.Background(), "unix", "")
+	require.NoError(t, err)
+	defer conn.Close()
+	body := `{"argv":["cat"]}`
+	var frame bytes.Buffer
+	require.NoError(t, wire.NewEncoder(&frame).Write(wire.Frame{Type: wire.TypeStdin, Payload: []byte("early")}))
+	// The request and a first frame in one write, so the frame may arrive in
+	// the server's read buffer along with the request.
+	_, err = fmt.Fprintf(conn, "POST /v1/workspaces/demo/exec HTTP/1.1\r\nHost: hvmd\r\nConnection: Upgrade\r\nUpgrade: hvm-exec/1\r\n"+
+		"Content-Type: application/json\r\nContent-Length: %d\r\n\r\n%s%s", len(body), body, frame.Bytes())
+	require.NoError(t, err)
+	guest := <-guestCh
+	var f wire.Frame
+	err = errWithin(t, func() (err error) { f, err = wire.NewDecoder(guest).Read(); return err })
+	require.NoError(t, err)
+	assert.Equal(t, wire.TypeStdin, f.Type)
+	assert.Equal(t, "early", string(f.Payload))
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusSwitchingProtocols, resp.StatusCode)
+}

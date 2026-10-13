@@ -5,11 +5,18 @@ package api
 import "time"
 
 // API paths. Per-workspace routes append "/{name}", and "/{name}/start",
-// "/{name}/stop" or "/{name}/logs" for actions, to PathWorkspaces.
+// "/{name}/stop", "/{name}/logs" or "/{name}/exec" for actions, to
+// PathWorkspaces.
 const (
 	PathVersion    = "/v1/version"
 	PathWorkspaces = "/v1/workspaces"
 )
+
+// ExecUpgrade is the Upgrade token of POST /v1/workspaces/{name}/exec, whose
+// body is a wire.ExecRequest. The request carries "Connection: Upgrade" and
+// "Upgrade: hvm-exec/1"; a 101 response switches the connection to a stream
+// of wire frames in both directions.
+const ExecUpgrade = "hvm-exec/1"
 
 // Resources sizes a workspace microVM. A nil field takes the spec package's
 // default; a field given as 0 is invalid, like any other out-of-range value.

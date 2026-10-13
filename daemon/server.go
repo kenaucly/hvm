@@ -2,7 +2,8 @@
 // the workspace routes of package api over a Manager, acting for the caller's
 // uid as the socket's peer credentials give it. Root may act for any owner by
 // passing ?owner=<uid>; any other caller sees and acts on its own workspaces
-// only.
+// only. The exec route upgrades its connection to a stream of wire frames
+// that the daemon relays between the client and the guest agent.
 package daemon
 
 import (
@@ -19,6 +20,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/kenaucly/hvm/agent/wire"
 	"github.com/kenaucly/hvm/api"
 	"github.com/kenaucly/hvm/manager"
 	"github.com/kenaucly/hvm/store"
@@ -41,6 +43,7 @@ type Manager interface {
 	Stop(ctx context.Context, ownerUID int, name string, grace time.Duration) (api.Workspace, error)
 	Remove(ctx context.Context, ownerUID int, name string, force bool) error
 	Logs(ctx context.Context, ownerUID int, name string, follow bool, w io.Writer) error
+	Exec(ctx context.Context, ownerUID int, name string, req wire.ExecRequest) (io.ReadWriteCloser, error)
 }
 
 // Config configures a Server.
@@ -98,6 +101,7 @@ func New(m Manager, cfg Config) *Server {
 	s.handle("POST "+ws+"/{name}/stop", s.stop)
 	s.handle("DELETE "+ws+"/{name}", s.remove)
 	s.handle("GET "+ws+"/{name}/logs", s.logs)
+	s.handle("POST "+ws+"/{name}/exec", s.exec)
 	return s
 }
 
@@ -398,6 +402,8 @@ func statusOf(err error) int {
 	case errors.Is(err, store.ErrExists), errors.Is(err, store.ErrNoIndex),
 		errors.Is(err, manager.ErrState), errors.Is(err, manager.ErrBusy):
 		return http.StatusConflict
+	case errors.Is(err, manager.ErrGuest):
+		return http.StatusBadGateway
 	default:
 		return http.StatusInternalServerError
 	}

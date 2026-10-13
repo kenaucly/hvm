@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kenaucly/hvm/agent/wire"
 	"github.com/kenaucly/hvm/api"
 	"github.com/kenaucly/hvm/manager"
 	"github.com/kenaucly/hvm/store"
@@ -40,6 +41,7 @@ type fakeManager struct {
 	stop      func(owner int, name string, grace time.Duration) (api.Workspace, error)
 	remove    func(owner int, name string, force bool) error
 	logs      func(owner int, name string, follow bool, w io.Writer) error
+	exec      func(owner int, name string, req wire.ExecRequest) (io.ReadWriteCloser, error)
 }
 
 func (f *fakeManager) unexpected(method string) {
@@ -100,6 +102,13 @@ func (f *fakeManager) Logs(_ context.Context, owner int, name string, follow boo
 		f.unexpected("Logs")
 	}
 	return f.logs(owner, name, follow, w)
+}
+
+func (f *fakeManager) Exec(_ context.Context, owner int, name string, req wire.ExecRequest) (io.ReadWriteCloser, error) {
+	if f.exec == nil {
+		f.unexpected("Exec")
+	}
+	return f.exec(owner, name, req)
 }
 
 // *manager.Manager is the Manager hvmd serves.
@@ -261,6 +270,7 @@ func TestMissingPeerCredIsForbidden(t *testing.T) {
 		httptest.NewRequest(http.MethodPost, "/v1/workspaces/demo/stop", nil),
 		httptest.NewRequest(http.MethodDelete, "/v1/workspaces/demo", nil),
 		httptest.NewRequest(http.MethodGet, "/v1/workspaces/demo/logs", nil),
+		httptest.NewRequest(http.MethodPost, "/v1/workspaces/demo/exec", nil),
 	} {
 		rec := httptest.NewRecorder()
 		s.ServeHTTP(rec, r)
