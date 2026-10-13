@@ -40,7 +40,10 @@ type Process interface {
 	Stderr() io.Reader
 	// Wait returns the exit code, or 128+signal when a signal killed the
 	// command; err only when waiting itself failed. Serve calls it once
-	// Stdout and Stderr have both ended.
+	// Stdout and Stderr have both ended. On the disconnect path Serve calls
+	// Wait while Stdout and Stderr may still be open, once the command group
+	// has been killed; Wait must then close the pipes it gave out, as os/exec
+	// does, so a descendant that kept them cannot hold the session.
 	Wait() (code int, err error)
 	// Signal delivers sig to the command's process group.
 	Signal(sig syscall.Signal) error
@@ -149,6 +152,8 @@ func pump(enc *wire.Encoder, dec *wire.Decoder, p Process, closeConn func()) err
 		all, outputs sync.WaitGroup
 		exited       = make(chan struct{}) // closed once Wait has returned
 		disconnected = make(chan struct{}) // closed when the peer went away first
+		outputsDone  = make(chan struct{}) // closed once both outputs ended
+		reap         = make(chan struct{}) // closed by terminate to call Wait before the outputs end
 		code         int
 		waitErr      error
 		input        = newStdinQueue(p.Stdin())
@@ -156,7 +161,7 @@ func pump(enc *wire.Encoder, dec *wire.Decoder, p Process, closeConn func()) err
 	defer all.Wait()
 
 	outputs.Add(2)
-	all.Add(5)
+	all.Add(6)
 	go func() {
 		defer all.Done()
 		defer outputs.Done()
@@ -167,11 +172,23 @@ func pump(enc *wire.Encoder, dec *wire.Decoder, p Process, closeConn func()) err
 		defer outputs.Done()
 		copyOutput(enc, wire.TypeStderr, p.Stderr())
 	}()
-	// The waiter calls Wait only after both outputs ended: an os/exec
-	// command closes its pipes in Wait, which would cut the readers short.
 	go func() {
 		defer all.Done()
 		outputs.Wait()
+		close(outputsDone)
+	}()
+	// The waiter calls Wait once both outputs ended: an os/exec command
+	// closes its pipes in Wait, which would cut the readers short. Only
+	// after a disconnect, when terminate has killed the group and the
+	// outputs still have not ended, does reap make it call Wait early: a
+	// descendant that left the group may hold the pipes forever, and Wait
+	// closing them is what ends the readers then.
+	go func() {
+		defer all.Done()
+		select {
+		case <-outputsDone:
+		case <-reap:
+		}
 		code, waitErr = p.Wait()
 		close(exited)
 	}()
@@ -201,7 +218,7 @@ func pump(enc *wire.Encoder, dec *wire.Decoder, p Process, closeConn func()) err
 		// connected but not reading, and blocked output writes would keep
 		// Wait from ever being called.
 		closeConn()
-		terminate(p, exited)
+		terminate(p, exited, reap)
 		return errDisconnected
 	}
 
@@ -333,8 +350,9 @@ func copyOutput(enc *wire.Encoder, t wire.Type, r io.Reader) {
 }
 
 // terminate sends SIGTERM to p's process group, SIGKILL killDelay later if p
-// has not exited by then, and returns once p has exited.
-func terminate(p Process, exited <-chan struct{}) {
+// has not exited by then, closes reap another killDelay after that if p has
+// still not exited, and returns once p has exited.
+func terminate(p Process, exited <-chan struct{}, reap chan<- struct{}) {
 	_ = p.Signal(syscall.SIGTERM)
 	timer := time.NewTimer(killDelay)
 	defer timer.Stop()
@@ -344,5 +362,12 @@ func terminate(p Process, exited <-chan struct{}) {
 	case <-timer.C:
 	}
 	_ = p.Signal(syscall.SIGKILL)
+	timer.Reset(killDelay)
+	select {
+	case <-exited:
+		return
+	case <-timer.C:
+	}
+	close(reap)
 	<-exited
 }

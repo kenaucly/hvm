@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"os"
+	"os/exec"
 	"os/user"
 	"path/filepath"
 	"sort"
@@ -133,6 +134,29 @@ func TestExecRunnerSignalsTheGroup(t *testing.T) {
 	}
 	// The group is gone: signalling it again is not an error.
 	assert.NoError(t, p.Signal(syscall.SIGKILL))
+}
+
+func TestExecRunnerWaitClosesPipesHeldByEscapedChild(t *testing.T) {
+	if _, err := exec.LookPath("setsid"); err != nil {
+		t.Skip("setsid not found:", err)
+	}
+	p := start(t, wire.ExecRequest{Argv: []string{"sh", "-c", "setsid sleep 5 & echo started; wait"}, User: self(t)})
+	buf := make([]byte, len("started\n"))
+	_, err := io.ReadFull(p.Stdout(), buf)
+	require.NoError(t, err)
+	time.Sleep(100 * time.Millisecond) // let setsid move the child out of the group
+	require.NoError(t, p.Signal(syscall.SIGKILL))
+	code, err := p.Wait()
+	require.NoError(t, err)
+	assert.Equal(t, 137, code)
+	done := make(chan error, 1)
+	go func() { _, err := p.Stdout().Read(make([]byte, 1)); done <- err }()
+	select {
+	case err := <-done:
+		assert.Error(t, err, "the read ended although the escaped sleep still holds the pipe")
+	case <-time.After(2 * time.Second):
+		t.Fatal("Stdout read did not end within 2s of Wait")
+	}
 }
 
 func TestExecRunnerUnknownUser(t *testing.T) {

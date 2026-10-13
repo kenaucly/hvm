@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -19,8 +20,10 @@ import (
 
 // fakeProcess is a Process the test drives: what Serve writes to Stdin()
 // lands in stdinR; outW and errW are the write ends Serve reads from;
-// finish ends the output and releases Wait with a code; signals records
-// Signal calls in order and onSignal, when set, reacts to each.
+// finish ends the output and releases Wait with a code; Wait closes the
+// outputs too, as os/exec does, and waitWithPipesOpen records whether they
+// were still open then; signals records Signal calls in order and onSignal,
+// when set, reacts to each.
 type fakeProcess struct {
 	stdinR *io.PipeReader
 	stdinW *io.PipeWriter
@@ -31,6 +34,10 @@ type fakeProcess struct {
 	exit   chan int
 	// waitErr, when set, is what Wait returns as its error.
 	waitErr error
+	// finished is set by finish; waitWithPipesOpen by Wait when it was
+	// called before finish had closed the outputs.
+	finished          atomic.Bool
+	waitWithPipesOpen atomic.Bool
 
 	mu       sync.Mutex
 	signals  []syscall.Signal
@@ -49,7 +56,13 @@ func (p *fakeProcess) Stdin() io.WriteCloser { return p.stdinW }
 func (p *fakeProcess) Stdout() io.Reader     { return p.outR }
 func (p *fakeProcess) Stderr() io.Reader     { return p.errR }
 
-func (p *fakeProcess) Wait() (int, error) { return <-p.exit, p.waitErr }
+func (p *fakeProcess) Wait() (int, error) {
+	code := <-p.exit
+	p.waitWithPipesOpen.Store(!p.finished.Load())
+	p.outW.Close()
+	p.errW.Close()
+	return code, p.waitErr
+}
 
 func (p *fakeProcess) Signal(sig syscall.Signal) error {
 	p.mu.Lock()
@@ -65,6 +78,7 @@ func (p *fakeProcess) Signal(sig syscall.Signal) error {
 // finish closes both outputs, as a dying process does, and lets Wait
 // return code.
 func (p *fakeProcess) finish(code int) {
+	p.finished.Store(true)
 	p.outW.Close()
 	p.errW.Close()
 	p.exit <- code
@@ -368,6 +382,49 @@ func TestServeDisconnectKillTimerStopsWhenProcessExits(t *testing.T) {
 	assert.Error(t, waitDone(t, done))
 	time.Sleep(400 * time.Millisecond)
 	assert.Equal(t, []syscall.Signal{syscall.SIGTERM}, r.proc.recorded())
+}
+
+func TestServeDisconnectReapsWhenPipesStayOpen(t *testing.T) {
+	agent.SetTimings(t, time.Second, 50*time.Millisecond)
+	r := newFakeRunner()
+	// The leader dies on SIGKILL, but an escaped child keeps the pipes: the
+	// fake delivers the exit code without closing outW/errW.
+	r.proc.onSignal = func(sig syscall.Signal) {
+		if sig == syscall.SIGKILL {
+			r.proc.exit <- 137
+		}
+	}
+	host, enc, _, done := session(t, r)
+	sendExec(t, enc, wire.ExecRequest{Argv: []string{"sh", "-c", "setsid sleep 300 & wait"}})
+	waitStarted(t, r)
+
+	start := time.Now()
+	require.NoError(t, host.Close())
+	err := waitDone(t, done) // waitDone's 2 s bound is 40 killDelays
+	assert.Less(t, time.Since(start), 4*50*time.Millisecond)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "peer closed before the command exited")
+	assert.Equal(t, []syscall.Signal{syscall.SIGTERM, syscall.SIGKILL}, r.proc.recorded())
+	assert.True(t, r.proc.waitWithPipesOpen.Load(), "Wait was called with the output pipes still open")
+}
+
+func TestServeDisconnectExitBeforeReapEndsAtOnce(t *testing.T) {
+	agent.SetTimings(t, time.Second, 300*time.Millisecond)
+	r := newFakeRunner()
+	r.proc.onSignal = func(sig syscall.Signal) {
+		if sig == syscall.SIGKILL {
+			r.proc.finish(137) // a normal death: pipes close, then the code
+		}
+	}
+	host, enc, _, done := session(t, r)
+	sendExec(t, enc, wire.ExecRequest{Argv: []string{"sleep", "100"}})
+	waitStarted(t, r)
+	start := time.Now()
+	require.NoError(t, host.Close())
+	assert.Error(t, waitDone(t, done))
+	assert.Less(t, time.Since(start), 500*time.Millisecond, "ended at the SIGKILL, not at the reap timer")
+	assert.False(t, r.proc.waitWithPipesOpen.Load())
+	time.Sleep(400 * time.Millisecond) // past where the reap timer would have fired: nothing panics
 }
 
 func TestServeRequestTimeout(t *testing.T) {
