@@ -100,16 +100,24 @@ func readExecRequest(body io.Reader) (wire.ExecRequest, error) {
 // its last frames, Exit among them, still to be read, so relay waits for the
 // guest to client direction to end on its own before closing both. It then
 // logs why the session ended: a guest-side failure at warning level, a
-// client-side one, or a guest-side reset while draining, at debug level, a
-// clean end at a frame boundary not at all.
+// client-side one, or a guest-side reset after the guest's Exit was forwarded
+// or while draining, at debug level, a clean end at a frame boundary not at
+// all.
 func relay(client net.Conn, clientR io.Reader, guest io.ReadWriteCloser, name string, owner int) {
 	type result struct {
 		fromGuest bool // the direction reading from the guest
+		exited    bool // an Exit frame was forwarded
 		err       error
 	}
 	done := make(chan result, 2)
-	go func() { done <- result{fromGuest: false, err: copyFrames(guest, clientR)} }()
-	go func() { done <- result{fromGuest: true, err: copyFrames(client, guest)} }()
+	go func() {
+		exited, err := copyFrames(guest, clientR)
+		done <- result{fromGuest: false, exited: exited, err: err}
+	}()
+	go func() {
+		exited, err := copyFrames(client, guest)
+		done <- result{fromGuest: true, exited: exited, err: err}
+	}()
 	end := <-done
 	drained := !end.fromGuest && errors.Is(end.err, errDst)
 	if drained {
@@ -130,9 +138,11 @@ func relay(client net.Conn, clientR io.Reader, guest io.ReadWriteCloser, name st
 	// destination's.
 	guestSide := end.fromGuest != errors.Is(end.err, errDst)
 	switch {
-	case guestSide && drained && errors.Is(end.err, syscall.ECONNRESET):
-		// A command that exited with input unread can leave the guest
-		// stream ending with a reset rather than EOF: a healthy session.
+	case guestSide && errors.Is(end.err, syscall.ECONNRESET) && (end.exited || drained):
+		// A guest that resets after its Exit, or while being drained after
+		// a failed write, ended a healthy session: a command that exited
+		// with input unread can leave the stream ending with a reset rather
+		// than EOF.
 		slog.Debug("exec: guest stream ended", "workspace", name, "owner", owner, "err", end.err)
 	case guestSide:
 		slog.Warn("exec: guest stream ended", "workspace", name, "owner", owner, "err", end.err)
@@ -142,19 +152,23 @@ func relay(client net.Conn, clientR io.Reader, guest io.ReadWriteCloser, name st
 }
 
 // copyFrames decodes frames from src and encodes them to dst until either
-// fails, and returns that error: a read error as the decoder gives it (io.EOF
-// at a frame boundary, wire.ErrFrameTooLarge for an oversized length), a write
-// error wrapped in errDst. Re-encoding rather than copying bytes means a frame
-// with an oversized length is never forwarded or buffered.
-func copyFrames(dst io.Writer, src io.Reader) error {
+// fails, and returns whether an Exit frame was forwarded before it ended, and
+// why it ended: a read error as the decoder gives it (io.EOF at a frame
+// boundary, wire.ErrFrameTooLarge for an oversized length), a write error
+// wrapped in errDst. Re-encoding rather than copying bytes means a frame with
+// an oversized length is never forwarded or buffered.
+func copyFrames(dst io.Writer, src io.Reader) (exited bool, err error) {
 	dec, enc := wire.NewDecoder(src), wire.NewEncoder(dst)
 	for {
 		f, err := dec.Read()
 		if err != nil {
-			return err
+			return exited, err
 		}
 		if err := enc.Write(f); err != nil {
-			return fmt.Errorf("%w: %w", errDst, err)
+			return exited, fmt.Errorf("%w: %w", errDst, err)
+		}
+		if f.Type == wire.TypeExit {
+			exited = true
 		}
 	}
 }

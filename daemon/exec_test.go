@@ -401,3 +401,50 @@ func TestExecResetAfterFailedWriteToGuestIsNotAWarning(t *testing.T) {
 		2*time.Second, 10*time.Millisecond)
 	assert.NotContains(t, logs.String(), "level=WARN")
 }
+
+func TestExecResetAfterExitIsNotAWarning(t *testing.T) {
+	logs := captureLog(t)
+	guest := newWriteFailingGuest() // nothing is written toward it here
+	t.Cleanup(func() { guest.w.Close() })
+	fm := &fakeManager{exec: func(int, string, wire.ExecRequest) (io.ReadWriteCloser, error) { return guest, nil }}
+	resp := upgradeExec(t, serve(t, fm), "demo", wire.ExecRequest{Argv: []string{"true"}}, nil)
+	require.Equal(t, http.StatusSwitchingProtocols, resp.StatusCode)
+	stream, ok := resp.Body.(io.ReadWriteCloser)
+	require.True(t, ok)
+
+	// The agent sent Exit and then reset its connection: a healthy session,
+	// whether or not the relay ever failed a write toward the guest.
+	require.NoError(t, wire.NewEncoder(guest.w).WriteJSON(wire.TypeExit, wire.Exit{Code: 0}))
+	var f wire.Frame
+	err := errWithin(t, func() (err error) { f, err = wire.NewDecoder(stream).Read(); return err })
+	require.NoError(t, err)
+	assert.Equal(t, wire.TypeExit, f.Type)
+	require.NoError(t, guest.w.CloseWithError(&net.OpError{Op: "read", Net: "unix", Err: os.NewSyscallError("read", syscall.ECONNRESET)}))
+
+	assert.Eventually(t, func() bool { return strings.Contains(logs.String(), `level=DEBUG msg="exec: guest stream ended"`) },
+		2*time.Second, 10*time.Millisecond)
+	assert.NotContains(t, logs.String(), "level=WARN")
+}
+
+func TestExecResetBeforeExitIsAWarning(t *testing.T) {
+	logs := captureLog(t)
+	guest := newWriteFailingGuest() // nothing is written toward it here
+	t.Cleanup(func() { guest.w.Close() })
+	fm := &fakeManager{exec: func(int, string, wire.ExecRequest) (io.ReadWriteCloser, error) { return guest, nil }}
+	resp := upgradeExec(t, serve(t, fm), "demo", wire.ExecRequest{Argv: []string{"true"}}, nil)
+	require.Equal(t, http.StatusSwitchingProtocols, resp.StatusCode)
+	stream, ok := resp.Body.(io.ReadWriteCloser)
+	require.True(t, ok)
+
+	// The agent died mid-command: output, then a reset with no Exit.
+	require.NoError(t, wire.NewEncoder(guest.w).Write(wire.Frame{Type: wire.TypeStdout, Payload: []byte("partial")}))
+	var f wire.Frame
+	err := errWithin(t, func() (err error) { f, err = wire.NewDecoder(stream).Read(); return err })
+	require.NoError(t, err)
+	assert.Equal(t, wire.TypeStdout, f.Type)
+	assert.Equal(t, "partial", string(f.Payload))
+	require.NoError(t, guest.w.CloseWithError(&net.OpError{Op: "read", Net: "unix", Err: os.NewSyscallError("read", syscall.ECONNRESET)}))
+
+	assert.Eventually(t, func() bool { return strings.Contains(logs.String(), `level=WARN msg="exec: guest stream ended"`) },
+		2*time.Second, 10*time.Millisecond)
+}
