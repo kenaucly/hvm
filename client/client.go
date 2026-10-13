@@ -228,6 +228,24 @@ func (c *Client) call(ctx context.Context, method, path string, q url.Values, ou
 // returns a 2xx response for the caller to close. Any other status is
 // returned as an *Error.
 func (c *Client) do(ctx context.Context, method, path string, q url.Values, body io.Reader, contentType string) (*http.Response, error) {
+	req, err := c.newRequest(ctx, method, path, q, body, contentType)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		defer resp.Body.Close()
+		return nil, readError(resp)
+	}
+	return resp, nil
+}
+
+// newRequest builds a request with query q, plus ?owner= when Owner is set,
+// and the Content-Type contentType unless it is empty.
+func (c *Client) newRequest(ctx context.Context, method, path string, q url.Values, body io.Reader, contentType string) (*http.Request, error) {
 	if q == nil {
 		q = url.Values{}
 	}
@@ -245,15 +263,7 @@ func (c *Client) do(ctx context.Context, method, path string, q url.Values, body
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		defer resp.Body.Close()
-		return nil, readError(resp)
-	}
-	return resp, nil
+	return req, nil
 }
 
 // readError returns the *Error that the non-2xx resp reports.
