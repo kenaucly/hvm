@@ -97,6 +97,18 @@ func TestDialTimesOutWithoutReply(t *testing.T) {
 	assert.Less(t, time.Since(start), time.Second)
 }
 
+func TestDialCancelledContext(t *testing.T) {
+	srv := rawListen(t, func(c net.Conn) { <-peerClosed(c) }) // never answers CONNECT
+	cctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	time.AfterFunc(100*time.Millisecond, cancel)
+	start := time.Now()
+	_, err := guest.Dial(cctx, srv, os.Getuid(), 1024)
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.ErrorContains(t, err, "vsock: ")
+	assert.Less(t, time.Since(start), time.Second)
+}
+
 func TestDialRejectsWrongOwner(t *testing.T) {
 	srv := guesttest.Refusing(t)
 	_, err := guest.Dial(ctx, srv.Socket, os.Getuid()+1, 1024)
@@ -134,6 +146,21 @@ func TestHelloTimesOut(t *testing.T) {
 	err := guest.Probe(dctx, srv.Socket, os.Getuid())
 	assert.ErrorContains(t, err, "hello:")
 	assert.Less(t, time.Since(start), time.Second, "the Hello deadline follows ctx")
+}
+
+func TestHelloCancelledContext(t *testing.T) {
+	srv := guesttest.Listen(t, func(_ uint32, c net.Conn) { <-peerClosed(c) }) // OK sent, no Hello
+	cctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	conn, err := guest.Dial(cctx, srv.Socket, os.Getuid(), 1024)
+	require.NoError(t, err)
+	defer conn.Close()
+	time.AfterFunc(100*time.Millisecond, cancel)
+	start := time.Now()
+	_, err = guest.Hello(cctx, conn)
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.ErrorContains(t, err, "hello: ")
+	assert.Less(t, time.Since(start), time.Second)
 }
 
 func TestHelloWrongFrame(t *testing.T) {

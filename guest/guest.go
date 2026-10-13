@@ -56,18 +56,23 @@ var ErrRefused = errors.New("vsock connection refused")
 
 // Dial connects to guest port port through Firecracker's vsock Unix socket at
 // socketPath, which must be a socket owned by uid. The CONNECT reply is
-// awaited for at most 5 s, or until ctx's deadline if that is earlier. The
-// returned conn has no deadline set.
+// awaited for at most 5 s, until ctx's deadline if that is earlier, or until
+// ctx is cancelled, which fails with ctx's error. The returned conn has no
+// deadline set.
 func Dial(ctx context.Context, socketPath string, uid int, port uint32) (net.Conn, error) {
 	conn, err := connect(ctx, socketPath, uid)
 	if err != nil {
 		return nil, err
 	}
+	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })
+	defer stop()
 	refused := func(err error) error {
 		_ = conn.Close()
 		switch {
 		case err == nil, errors.Is(err, io.EOF):
 			return fmt.Errorf("vsock connect port %d: %w", port, ErrRefused)
+		case errors.Is(err, os.ErrDeadlineExceeded) && ctx.Err() != nil:
+			return fmt.Errorf("vsock: no reply: %w", ctx.Err())
 		case errors.Is(err, os.ErrDeadlineExceeded):
 			return fmt.Errorf("vsock: no reply within 5s: %w", err)
 		default:
@@ -87,6 +92,12 @@ func Dial(ctx context.Context, socketPath string, uid int, port uint32) (net.Con
 	}
 	if !okReply(string(line)) {
 		return nil, refused(nil)
+	}
+	// Once stop reports the AfterFunc will not run, clearing the deadline
+	// cannot be undone by it; if it already ran, ctx is done.
+	if !stop() {
+		_ = conn.Close()
+		return nil, fmt.Errorf("vsock connect port %d: %w", port, ctx.Err())
 	}
 	if err := conn.SetDeadline(time.Time{}); err != nil {
 		return nil, refused(err)
@@ -147,15 +158,24 @@ func okReply(line string) bool {
 }
 
 // Hello reads the agent's Hello frame from conn, under a 5 s deadline or
-// ctx's if earlier, and checks its protocol. A protocol other than
-// wire.Protocol is a *ProtocolError.
+// ctx's if earlier, and checks its protocol; ctx's cancellation ends the wait
+// with ctx's error. A protocol other than wire.Protocol is a *ProtocolError.
 func Hello(ctx context.Context, conn net.Conn) (wire.Hello, error) {
 	if err := conn.SetReadDeadline(deadline(ctx, replyTimeout)); err != nil {
 		return wire.Hello{}, fmt.Errorf("hello: %w", err)
 	}
+	stop := context.AfterFunc(ctx, func() { _ = conn.SetReadDeadline(time.Now()) })
+	defer stop()
 	f, err := wire.NewDecoder(conn).Read()
+	if errors.Is(err, os.ErrDeadlineExceeded) && ctx.Err() != nil {
+		return wire.Hello{}, fmt.Errorf("hello: %w", ctx.Err())
+	}
 	if err != nil {
 		return wire.Hello{}, fmt.Errorf("hello: %w", err)
+	}
+	// As in Dial: past stop, the AfterFunc cannot reset the cleared deadline.
+	if !stop() {
+		return wire.Hello{}, fmt.Errorf("hello: %w", ctx.Err())
 	}
 	if err := conn.SetReadDeadline(time.Time{}); err != nil {
 		return wire.Hello{}, fmt.Errorf("hello: %w", err)
