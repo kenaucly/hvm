@@ -1,0 +1,90 @@
+package sshkey_test
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+
+	"github.com/kenaucly/hvm/internal/sshkey"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"golang.org/x/crypto/ssh"
+)
+
+func TestGenerateRoundTrips(t *testing.T) {
+	priv, pub, err := sshkey.Generate("hvm owner 1000")
+	require.NoError(t, err)
+	assert.True(t, bytes.HasPrefix(priv, []byte("-----BEGIN OPENSSH PRIVATE KEY-----\n")), string(priv))
+	assert.True(t, bytes.HasPrefix(pub, []byte("ssh-ed25519 AAAA")), string(pub))
+	assert.True(t, bytes.HasSuffix(pub, []byte(" hvm owner 1000\n")), string(pub))
+	signer, err := ssh.ParsePrivateKey(priv)
+	require.NoError(t, err)
+	parsed, comment, _, _, err := ssh.ParseAuthorizedKey(pub)
+	require.NoError(t, err)
+	assert.Equal(t, "hvm owner 1000", comment)
+	assert.Equal(t, signer.PublicKey().Marshal(), parsed.Marshal())
+	_, pub2, _ := sshkey.Generate("x")
+	assert.NotEqual(t, pub, pub2, "every call is a new key")
+}
+
+func TestEnsureCreatesOnceAndReuses(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "keys", "1000", "id_ed25519")
+	priv, pub, err := sshkey.Ensure(path, "hvm owner 1000")
+	require.NoError(t, err)
+	info, err := os.Stat(filepath.Dir(path))
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o700), info.Mode().Perm())
+	info, err = os.Stat(path)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	info, err = os.Stat(path + ".pub")
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o644), info.Mode().Perm())
+	onDisk, _ := os.ReadFile(path + ".pub")
+	assert.Equal(t, string(pub), string(onDisk))
+	priv2, pub2, err := sshkey.Ensure(path, "hvm owner 1000")
+	require.NoError(t, err)
+	assert.Equal(t, priv, priv2)
+	assert.Equal(t, pub, pub2)
+}
+
+func TestEnsureDerivesPublicFromPrivate(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "k")
+	_, pub, err := sshkey.Ensure(path, "c")
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(path+".pub"))
+	_, pub2, err := sshkey.Ensure(path, "c")
+	require.NoError(t, err)
+	assert.Equal(t, pub, pub2)
+	assert.NoFileExists(t, path+".pub", "an existing key is not rewritten")
+}
+
+func TestEnsureRejectsGarbage(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "k")
+	require.NoError(t, os.WriteFile(path, []byte("not a key"), 0o600))
+	_, _, err := sshkey.Ensure(path, "c")
+	assert.ErrorContains(t, err, path)
+}
+
+func TestEnsureConcurrentCallsAgree(t *testing.T) {
+	for range 50 {
+		path := filepath.Join(t.TempDir(), "k")
+		var wg sync.WaitGroup
+		pubs := make([][]byte, 8)
+		errs := make([]error, 8)
+		for i := range pubs {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				_, pubs[i], errs[i] = sshkey.Ensure(path, "c")
+			}()
+		}
+		wg.Wait()
+		for i := range pubs {
+			require.NoError(t, errs[i])
+			assert.Equal(t, string(pubs[0]), string(pubs[i]))
+		}
+	}
+}

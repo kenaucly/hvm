@@ -1,0 +1,135 @@
+// Package sshkey generates and stores the ed25519 keypairs hvm uses for ssh.
+package sshkey
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+
+	"golang.org/x/crypto/ssh"
+)
+
+// Generate returns a new ed25519 keypair: the private key as OpenSSH PEM
+// carrying comment, the public key as one authorized-keys line
+// "ssh-ed25519 AAAA... comment\n".
+func Generate(comment string) (private, public []byte, err error) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, nil, fmt.Errorf("generate ed25519 key: %w", err)
+	}
+	block, err := ssh.MarshalPrivateKey(priv, comment)
+	if err != nil {
+		return nil, nil, fmt.Errorf("marshal private key: %w", err)
+	}
+	public, err = authorizedLine(pub, comment)
+	if err != nil {
+		return nil, nil, err
+	}
+	return pem.EncodeToMemory(block), public, nil
+}
+
+// Ensure returns the keypair at path, generating it when path does not
+// exist: path's directory is created 0700, path written 0600 with O_EXCL
+// and path+".pub" 0644. An existing path is parsed and its public line
+// derived from it with comment, so a missing or stale .pub is harmless and
+// two concurrent calls agree on one key.
+//
+// The new key is written to an O_EXCL temporary file and hard-linked to
+// path, so path never holds a partial key and a losing caller reads the
+// winner's complete key.
+func Ensure(path, comment string) (private, public []byte, err error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", path, err)
+	}
+	private, public, err = load(path, comment)
+	if !errors.Is(err, fs.ErrNotExist) {
+		return private, public, err
+	}
+	private, public, err = Generate(comment)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", path, err)
+	}
+	err = create(path, private)
+	if errors.Is(err, fs.ErrExist) {
+		return load(path, comment)
+	}
+	if err == nil {
+		err = os.WriteFile(path+".pub", public, 0o644)
+	}
+	if err == nil {
+		err = os.Chmod(path+".pub", 0o644)
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return private, public, nil
+}
+
+// create writes private to an O_EXCL temporary file 0600 beside path and
+// links it to path, failing with fs.ErrExist when path already exists.
+func create(path string, private []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, err = f.Write(private)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Chmod(f.Name(), 0o600)
+	}
+	if err == nil {
+		err = os.Link(f.Name(), path)
+	}
+	return err
+}
+
+// load reads the private key at path and derives its authorized-keys line
+// with comment.
+func load(path, comment string) (private, public []byte, err error) {
+	private, err = os.ReadFile(path)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", path, err)
+	}
+	raw, err := ssh.ParseRawPrivateKey(private)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", path, err)
+	}
+	var key ed25519.PrivateKey
+	switch k := raw.(type) {
+	case *ed25519.PrivateKey:
+		key = *k
+	case ed25519.PrivateKey:
+		key = k
+	default:
+		return nil, nil, fmt.Errorf("%s: want an ed25519 key, got %T", path, raw)
+	}
+	public, err = authorizedLine(key.Public().(ed25519.PublicKey), comment)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return private, public, nil
+}
+
+// authorizedLine renders pub as one authorized-keys line ending in comment
+// and a newline.
+func authorizedLine(pub ed25519.PublicKey, comment string) ([]byte, error) {
+	key, err := ssh.NewPublicKey(pub)
+	if err != nil {
+		return nil, fmt.Errorf("encode public key: %w", err)
+	}
+	line := bytes.TrimSuffix(ssh.MarshalAuthorizedKey(key), []byte("\n"))
+	if comment != "" {
+		line = append(line, ' ')
+		line = append(line, comment...)
+	}
+	return append(line, '\n'), nil
+}
