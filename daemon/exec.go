@@ -92,10 +92,14 @@ func readExecRequest(body io.Reader) (wire.ExecRequest, error) {
 
 // relay copies frames from the client, read through clientR (the hijacked
 // reader, which may hold bytes the client sent right after its request), to
-// guest, and from guest to client, until either direction ends. It then
-// closes both connections, waits for the other direction, and logs why the
-// session ended: a guest-side failure at warning level, a client-side one at
-// debug level, a clean end at a frame boundary not at all.
+// guest, and from guest to client. When the client's side ends, or the guest
+// to client direction does, it closes both connections and waits for the
+// other direction. A failed write toward the guest stops only the client to
+// guest direction: the guest may have exited and closed its connection with
+// its last frames, Exit among them, still to be read, so relay waits for the
+// guest to client direction to end on its own before closing both. It then
+// logs why the session ended: a guest-side failure at warning level, a
+// client-side one at debug level, a clean end at a frame boundary not at all.
 func relay(client net.Conn, clientR io.Reader, guest io.ReadWriteCloser, name string, owner int) {
 	type result struct {
 		fromGuest bool // the direction reading from the guest
@@ -104,21 +108,28 @@ func relay(client net.Conn, clientR io.Reader, guest io.ReadWriteCloser, name st
 	done := make(chan result, 2)
 	go func() { done <- result{fromGuest: false, err: copyFrames(guest, clientR)} }()
 	go func() { done <- result{fromGuest: true, err: copyFrames(client, guest)} }()
-	first := <-done
-	_ = client.Close()
-	_ = guest.Close()
-	<-done
+	end := <-done
+	if !end.fromGuest && errors.Is(end.err, errDst) {
+		// Drain the guest; the session ends however that direction does.
+		end = <-done
+		_ = client.Close()
+		_ = guest.Close()
+	} else {
+		_ = client.Close()
+		_ = guest.Close()
+		<-done
+	}
 
-	if errors.Is(first.err, io.EOF) {
+	if errors.Is(end.err, io.EOF) {
 		return
 	}
 	// A read error belongs to the source's side, a write error to the
 	// destination's.
-	guestSide := first.fromGuest != errors.Is(first.err, errDst)
+	guestSide := end.fromGuest != errors.Is(end.err, errDst)
 	if guestSide {
-		slog.Warn("exec: guest stream ended", "workspace", name, "owner", owner, "err", first.err)
+		slog.Warn("exec: guest stream ended", "workspace", name, "owner", owner, "err", end.err)
 	} else {
-		slog.Debug("exec: client stream ended", "workspace", name, "owner", owner, "err", first.err)
+		slog.Debug("exec: client stream ended", "workspace", name, "owner", owner, "err", end.err)
 	}
 }
 

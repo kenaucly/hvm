@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -292,4 +293,79 @@ func TestExecFrameSentWithRequestReachesGuest(t *testing.T) {
 	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusSwitchingProtocols, resp.StatusCode)
+}
+
+// writeFailingGuest is a guest end whose writes fail, as when the agent has
+// closed its connection after Exit, while its reads still deliver what the
+// test writes to w.
+type writeFailingGuest struct {
+	r           *io.PipeReader
+	w           *io.PipeWriter
+	writeFailed chan struct{}
+	failOnce    sync.Once
+	closed      chan struct{}
+	closeOnce   sync.Once
+}
+
+func newWriteFailingGuest() *writeFailingGuest {
+	r, w := io.Pipe()
+	return &writeFailingGuest{r: r, w: w, writeFailed: make(chan struct{}), closed: make(chan struct{})}
+}
+
+func (g *writeFailingGuest) Read(p []byte) (int, error) { return g.r.Read(p) }
+
+func (g *writeFailingGuest) Write([]byte) (int, error) {
+	g.failOnce.Do(func() { close(g.writeFailed) })
+	return 0, errors.New("broken pipe")
+}
+
+func (g *writeFailingGuest) Close() error {
+	g.closeOnce.Do(func() { close(g.closed) })
+	return g.r.Close()
+}
+
+func TestExecFailedWriteToGuestStillDeliversExit(t *testing.T) {
+	logs := captureLog(t)
+	guest := newWriteFailingGuest()
+	t.Cleanup(func() { guest.w.Close() })
+	fm := &fakeManager{exec: func(int, string, wire.ExecRequest) (io.ReadWriteCloser, error) { return guest, nil }}
+	resp := upgradeExec(t, serve(t, fm), "demo", wire.ExecRequest{Argv: []string{"head", "-1"}}, nil)
+	require.Equal(t, http.StatusSwitchingProtocols, resp.StatusCode)
+	stream, ok := resp.Body.(io.ReadWriteCloser)
+	require.True(t, ok)
+
+	// The client is still sending input after the command has exited.
+	require.NoError(t, wire.NewEncoder(stream).Write(wire.Frame{Type: wire.TypeStdin, Payload: []byte("y\n")}))
+	select {
+	case <-guest.writeFailed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the stdin frame never reached the guest")
+	}
+	select {
+	case <-guest.closed:
+		t.Fatal("the guest was closed before its output was drained")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	genc := wire.NewEncoder(guest.w)
+	require.NoError(t, genc.Write(wire.Frame{Type: wire.TypeStdout, Payload: []byte("y\n")}))
+	require.NoError(t, genc.WriteJSON(wire.TypeExit, wire.Exit{Code: 0}))
+	require.NoError(t, guest.w.Close())
+
+	cdec := wire.NewDecoder(stream)
+	for _, want := range []wire.Type{wire.TypeStdout, wire.TypeExit} {
+		var f wire.Frame
+		err := errWithin(t, func() (err error) { f, err = cdec.Read(); return err })
+		require.NoError(t, err)
+		assert.Equal(t, want, f.Type)
+	}
+	err := errWithin(t, func() error { _, err := cdec.Read(); return err })
+	assert.ErrorIs(t, err, io.EOF)
+	select {
+	case <-guest.closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the guest was not closed after its stream ended")
+	}
+	assert.Never(t, func() bool { return strings.Contains(logs.String(), "level=WARN") },
+		200*time.Millisecond, 10*time.Millisecond, "a failed write toward a guest that ended cleanly is not a warning")
 }
