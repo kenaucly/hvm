@@ -151,7 +151,7 @@ func TestDialRelaysHTTP(t *testing.T) {
 	require.NoError(t, err)
 	c.Close()
 	assert.Equal(t, "dev", v.HVMD)
-	assert.Equal(t, "-T\n-p\n2222\n-l\nme\n--\nbox\nhvm\ndial-stdio\n--socket\n/tmp/x.sock\n", readFile(t, argv))
+	assert.Equal(t, "-T\n-p\n2222\n-l\nme\n--\nbox\nhvm\ndial-stdio\n--socket\n'/tmp/x.sock'\n", readFile(t, argv))
 
 	d.Dest = mustParse(t, "ssh://box")
 	c = client.NewDialer(d.Dial)
@@ -159,7 +159,17 @@ func TestDialRelaysHTTP(t *testing.T) {
 	require.NoError(t, err)
 	c.Close()
 	assert.Equal(t, "dev", v.HVMD)
-	assert.Equal(t, "-T\n--\nbox\nhvm\ndial-stdio\n--socket\n/tmp/x.sock\n", readFile(t, argv))
+	assert.Equal(t, "-T\n--\nbox\nhvm\ndial-stdio\n--socket\n'/tmp/x.sock'\n", readFile(t, argv))
+
+	// The remote shell splits the joined command line again: a path with a
+	// space, or a quote, stays one word.
+	d.Socket = "/tmp/my hvm/it's.sock"
+	c = client.NewDialer(d.Dial)
+	v, err = c.Version(ctx)
+	require.NoError(t, err)
+	c.Close()
+	assert.Equal(t, "dev", v.HVMD)
+	assert.Equal(t, "-T\n--\nbox\nhvm\ndial-stdio\n--socket\n'/tmp/my hvm/it'\\''s.sock'\n", readFile(t, argv))
 	assert.Empty(t, errb.String())
 }
 

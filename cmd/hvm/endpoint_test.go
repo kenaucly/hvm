@@ -32,7 +32,9 @@ func TestMain(m *testing.M) {
 
 // fakeSSHMain is the fake ssh: mode "relay" runs the remote command line ssh
 // was given, `hvm dial-stdio --socket PATH` after `-- HOST`, as sshd would,
-// with PATH replaced by $HVM_FAKE_SOCKET; mode "exitN" exits with status N.
+// with PATH (quoted for the remote shell) replaced by $HVM_FAKE_SOCKET; a
+// command line without --socket fails rather than reach dial-stdio's default
+// socket, a real hvmd. Mode "exitN" exits with status N.
 func fakeSSHMain(mode string) int {
 	if mode == "relay" {
 		args := os.Args[1:]
@@ -42,9 +44,12 @@ func fakeSSHMain(mode string) int {
 			return 2
 		}
 		remote := slices.Clone(args[i+3:])
-		if j := slices.Index(remote, "--socket"); j >= 0 && j+1 < len(remote) {
-			remote[j+1] = os.Getenv("HVM_FAKE_SOCKET")
+		j := slices.Index(remote, "--socket")
+		if j < 0 || j+1 >= len(remote) {
+			fmt.Fprintf(os.Stderr, "fake ssh: no --socket in %q\n", args)
+			return 2
 		}
+		remote[j+1] = os.Getenv("HVM_FAKE_SOCKET")
 		return run(context.Background(), remote, os.Stdout, os.Stderr, os.Getenv)
 	}
 	if n, ok := strings.CutPrefix(mode, "exit"); ok {

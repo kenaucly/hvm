@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"strings"
 )
 
 // Dialer runs the system ssh to reach hvmd on a remote host.
@@ -21,8 +22,9 @@ type Dialer struct {
 	Stderr io.Writer
 }
 
-// Dial starts `ssh -T [-p PORT] [-l USER] -- HOST hvm dial-stdio --socket SOCKET`
-// and returns a net.Conn over its stdio. ctx bounds the start only.
+// Dial starts `ssh -T [-p PORT] [-l USER] -- HOST hvm dial-stdio --socket SOCKET`,
+// SOCKET single-quoted, and returns a net.Conn over its stdio. ctx bounds the
+// start only.
 func (d Dialer) Dial(ctx context.Context) (net.Conn, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -62,6 +64,8 @@ func (d Dialer) Dial(ctx context.Context) (net.Conn, error) {
 }
 
 // args returns ssh's arguments. A port never travels in the host argument.
+// ssh joins the remote command with spaces for the login shell to split
+// again, so the socket path goes single-quoted.
 func (d Dialer) args() []string {
 	args := []string{"-T"}
 	if p := d.Dest.Port(); p != "" {
@@ -70,7 +74,13 @@ func (d Dialer) args() []string {
 	if u := d.Dest.User; u != nil && u.Username() != "" {
 		args = append(args, "-l", u.Username())
 	}
-	return append(args, "--", d.Dest.Hostname(), "hvm", "dial-stdio", "--socket", d.Socket)
+	return append(args, "--", d.Dest.Hostname(), "hvm", "dial-stdio", "--socket", shellQuote(d.Socket))
+}
+
+// shellQuote returns s single-quoted for a POSIX shell or fish: each
+// embedded single quote ends the quoting, is escaped as \' and restarts it.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // ExitError reports an ssh process that exited with a non-zero status.
