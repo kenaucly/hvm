@@ -37,7 +37,7 @@ commands:
   rm NAME [--force]       remove a workspace
   logs NAME [-f]          print the console log
   version                 show daemon and CLI versions
-  exec [--user NAME] [--workdir DIR] [--stdin] NAME -- CMD [ARGS]  run a command in a workspace
+  exec [-t] [--user NAME] [--workdir DIR] [--stdin] NAME -- CMD [ARGS]  run a command in a workspace; -t gives it a terminal
   context add NAME URL [--socket PATH]  store a remote host, URL is ssh://[user@]host[:port]
   context use NAME        make NAME the current context
   context rm NAME         forget NAME

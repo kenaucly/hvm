@@ -189,6 +189,7 @@ func TestUsage(t *testing.T) {
 		assert.Contains(t, errb.String(), usage, "%q", args)
 		assert.Empty(t, out.String(), "%q", args)
 	}
+	assert.Contains(t, usage, "\n  exec [-t] [--user NAME] [--workdir DIR] [--stdin] NAME -- CMD [ARGS]  run a command in a workspace; -t gives it a terminal\n")
 }
 
 func TestStopGraceAndRmForce(t *testing.T) {
@@ -395,6 +396,7 @@ func TestExecUsage(t *testing.T) {
 		{"exec", "--", "id"},           // no NAME
 		{"exec", "a", "b", "--", "id"}, // two names
 		{"exec", "--bogus", "demo", "--", "id"},
+		{"exec", "-t", "demo", "id"}, // -t, still no --
 	} {
 		var out, errb bytes.Buffer
 		assert.Equal(t, 2, run(ctx, args, &out, &errb, noEnv), "%q", args)
@@ -547,4 +549,120 @@ func TestExecInterruptedExits130(t *testing.T) {
 	assert.Equal(t, 130, run(cctx, []string{"--socket", sock, "exec", "demo", "--", "sleep", "60"}, &out, &errb, noEnv))
 	assert.Empty(t, errb.String())
 	assert.Empty(t, out.String())
+}
+
+// fakeTerminal is a terminal for tests: every fd is a terminal when
+// isTerminal, each has size, restored counts the restores of raw mode, and
+// Resizes returns resize.
+type fakeTerminal struct {
+	isTerminal bool
+	size       wire.Size
+	resize     chan wire.Size
+	rawFd      int
+	restored   int
+}
+
+func (f *fakeTerminal) IsTerminal(int) bool { return f.isTerminal }
+
+func (f *fakeTerminal) MakeRaw(fd int) (func(), error) {
+	f.rawFd = fd
+	return func() { f.restored++ }, nil
+}
+
+func (f *fakeTerminal) Size(int) (wire.Size, error) { return f.size, nil }
+
+func (f *fakeTerminal) Resizes(context.Context) <-chan wire.Size { return f.resize }
+
+// fakeTerm makes term ft until t ends.
+func fakeTerm(t *testing.T, ft *fakeTerminal) {
+	t.Helper()
+	orig := term
+	term = ft
+	t.Cleanup(func() { term = orig })
+}
+
+func TestExecTTYNeedsTerminal(t *testing.T) {
+	fakeTerm(t, &fakeTerminal{isTerminal: false})
+	fakeStdin(t, strings.NewReader(""), false)
+	var stderr bytes.Buffer
+	code := run(ctx, []string{"--socket", execStub(t, func(wire.ExecRequest, net.Conn) {}), "exec", "-t", "ws", "--", "sh"}, &bytes.Buffer{}, &stderr, noEnv)
+	assert.Equal(t, 2, code)
+	assert.Equal(t, "hvm: --tty needs a terminal\n", stderr.String())
+}
+
+// exec reads $TERM from the process environment, not run's getenv, so noEnv
+// keeps a stray $HVM_CONTEXT out while t.Setenv still reaches exec.
+func TestExecTTYSendsPtyAndRestores(t *testing.T) {
+	ft := &fakeTerminal{isTerminal: true, size: wire.Size{Rows: 24, Cols: 80}, resize: make(chan wire.Size, 1), rawFd: -1}
+	fakeTerm(t, ft)
+	t.Setenv("TERM", "xterm-256color")
+	pr, pw := io.Pipe()
+	fakeStdin(t, pr, true)
+	var seen wire.ExecRequest
+	sock := execStub(t, func(req wire.ExecRequest, conn net.Conn) {
+		seen = req
+		enc := wire.NewEncoder(conn)
+		require.NoError(t, enc.WriteJSON(wire.TypeCredit, wire.Credit{Bytes: wire.StdinWindow}))
+		require.NoError(t, enc.Write(wire.Frame{Type: wire.TypeStdout, Payload: []byte("$ ")}))
+		require.NoError(t, enc.WriteJSON(wire.TypeExit, wire.Exit{Code: 3}))
+	})
+	var stdout bytes.Buffer
+	code := run(ctx, []string{"--socket", sock, "exec", "--tty", "ws", "--", "sh"}, &stdout, io.Discard, noEnv)
+	pw.Close()
+	assert.Equal(t, 3, code)
+	assert.True(t, seen.Pty)
+	assert.Equal(t, "xterm-256color", seen.Term)
+	assert.Equal(t, wire.Size{Rows: 24, Cols: 80}, wire.Size{Rows: seen.Rows, Cols: seen.Cols})
+	assert.Equal(t, "$ ", stdout.String())
+	assert.Equal(t, 1, ft.restored, "raw mode undone once")
+	assert.Equal(t, int(os.Stdin.Fd()), ft.rawFd, "raw mode is for stdin")
+}
+
+// Typed input reaches the command and a window change becomes a Resize.
+func TestExecTTYForwardsInputAndResizes(t *testing.T) {
+	ft := &fakeTerminal{isTerminal: true, size: wire.Size{Rows: 24, Cols: 80}, resize: make(chan wire.Size, 1)}
+	fakeTerm(t, ft)
+	ft.resize <- wire.Size{Rows: 50, Cols: 132}
+	fakeStdin(t, strings.NewReader("ls\r"), true)
+	sock := execStub(t, func(req wire.ExecRequest, conn net.Conn) {
+		dec, enc := wire.NewDecoder(conn), wire.NewEncoder(conn)
+		f, err := dec.Read()
+		require.NoError(t, err)
+		require.Equal(t, wire.TypeResize, f.Type)
+		var s wire.Size
+		require.NoError(t, json.Unmarshal(f.Payload, &s))
+		assert.Equal(t, wire.Size{Rows: 50, Cols: 132}, s)
+		require.NoError(t, enc.WriteJSON(wire.TypeCredit, wire.Credit{Bytes: wire.StdinWindow}))
+		assert.Equal(t, "ls\r", readStdin(t, dec))
+		require.NoError(t, enc.WriteJSON(wire.TypeExit, wire.Exit{Code: 0}))
+	})
+	var out, errb bytes.Buffer
+	require.Equal(t, 0, run(ctx, []string{"--socket", sock, "exec", "-t", "ws", "--", "sh"}, &out, &errb, noEnv), errb.String())
+	assert.Equal(t, 1, ft.restored)
+}
+
+func TestExecTTYRestoresOnErrorFrame(t *testing.T) {
+	ft := &fakeTerminal{isTerminal: true}
+	fakeTerm(t, ft)
+	fakeStdin(t, strings.NewReader(""), true)
+	sock := execStub(t, func(req wire.ExecRequest, conn net.Conn) {
+		assert.NoError(t, wire.NewEncoder(conn).WriteJSON(wire.TypeError, wire.Error{Message: "no pty"}))
+	})
+	var out, errb bytes.Buffer
+	assert.Equal(t, 125, run(ctx, []string{"--socket", sock, "exec", "-t", "ws", "--", "sh"}, &out, &errb, noEnv))
+	assert.Equal(t, "hvm: no pty\n", errb.String())
+	assert.Empty(t, out.String())
+	assert.Equal(t, 1, ft.restored, "raw mode undone once")
+}
+
+func TestExecTTYRestoresOnLostConnection(t *testing.T) {
+	ft := &fakeTerminal{isTerminal: true}
+	fakeTerm(t, ft)
+	fakeStdin(t, strings.NewReader(""), true)
+	sock := execStub(t, func(req wire.ExecRequest, conn net.Conn) {})
+	var out, errb bytes.Buffer
+	assert.Equal(t, 125, run(ctx, []string{"--socket", sock, "exec", "-t", "ws", "--", "sh"}, &out, &errb, noEnv))
+	assert.Equal(t, "hvm: connection to guest lost\n", errb.String())
+	assert.Empty(t, out.String())
+	assert.Equal(t, 1, ft.restored, "raw mode undone once")
 }

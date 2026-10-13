@@ -192,9 +192,11 @@ var stdinSource = func() (io.Reader, bool) {
 
 // exec runs the command after -- in a workspace, streaming its output to
 // stdout and stderr, and exits with its code. Stdin is forwarded unless it is
-// a terminal, which is read only with --stdin. An agent refusal, a lost
-// connection or a protocol error after the upgrade exits 125; an interrupt
-// exits 130 silently.
+// a terminal, which is read only with --stdin. With -t or --tty the command
+// runs on a pseudo-terminal instead: stdin and stdout must be terminals,
+// stdin is put in raw mode until the session ends and window changes follow
+// the command. An agent refusal, a lost connection or a protocol error after
+// the upgrade exits 125; an interrupt exits 130 silently.
 func exec(ctx context.Context, c *client.Client, args []string, stdout, stderr io.Writer) error {
 	i := slices.Index(args, "--")
 	if i < 0 {
@@ -205,6 +207,9 @@ func exec(ctx context.Context, c *client.Client, args []string, stdout, stderr i
 	user := fs.String("user", "", "run as this user (default root)")
 	workdir := fs.String("workdir", "", "run in this directory (default the user's home)")
 	stdinFlag := fs.Bool("stdin", false, "forward stdin even when it is a terminal")
+	var tty bool
+	fs.BoolVar(&tty, "t", false, "run the command on a terminal")
+	fs.BoolVar(&tty, "tty", false, "run the command on a terminal")
 	pos, err := parseArgs(fs, args[:i], 1, stderr)
 	if err != nil {
 		return err
@@ -215,13 +220,19 @@ func exec(ctx context.Context, c *client.Client, args []string, stdout, stderr i
 		return errUsage
 	}
 
-	// stdin stays an untyped nil when it must not be read: Exec tests it
-	// against nil.
-	var stdin io.Reader
-	if src, isTerminal := stdinSource(); !isTerminal || *stdinFlag {
-		stdin = src
+	req := wire.ExecRequest{Argv: argv, User: *user, Dir: *workdir}
+	var code int
+	if tty {
+		code, err = execTTY(ctx, c, pos[0], req, stdout, stderr)
+	} else {
+		// stdin stays an untyped nil when it must not be read: Exec tests it
+		// against nil.
+		var stdin io.Reader
+		if src, isTerminal := stdinSource(); !isTerminal || *stdinFlag {
+			stdin = src
+		}
+		code, err = c.Exec(ctx, pos[0], req, stdin, stdout, stderr)
 	}
-	code, err := c.Exec(ctx, pos[0], wire.ExecRequest{Argv: argv, User: *user, Dir: *workdir}, stdin, stdout, stderr)
 	var execErr *client.ExecError
 	switch {
 	case err == nil && code != 0:
@@ -235,6 +246,34 @@ func exec(ctx context.Context, c *client.Client, args []string, stdout, stderr i
 	default:
 		return err
 	}
+}
+
+// execTTY runs req on a pseudo-terminal through term, which it holds in raw
+// mode until the session ends: the terminal's type and size go with the
+// request, its window changes follow as Resize frames, and the command's
+// input and output are stdinSource's reader and stdout. Without a terminal on
+// both stdin and stdout it prints "hvm: --tty needs a terminal" and returns
+// errUsage.
+func execTTY(ctx context.Context, c *client.Client, name string, req wire.ExecRequest, stdout, stderr io.Writer) (int, error) {
+	inFd, outFd := int(os.Stdin.Fd()), int(os.Stdout.Fd())
+	if !term.IsTerminal(inFd) || !term.IsTerminal(outFd) {
+		fmt.Fprintln(stderr, "hvm: --tty needs a terminal")
+		return 0, errUsage
+	}
+	req.Term = os.Getenv("TERM")
+	if size, err := term.Size(outFd); err == nil {
+		req.Rows, req.Cols = size.Rows, size.Cols
+	}
+	restore, err := term.MakeRaw(inFd)
+	if err != nil {
+		return 0, fmt.Errorf("terminal raw mode: %w", err)
+	}
+	defer restore()
+	// The resize watch ends with the session, not with ctx.
+	rctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stdin, _ := stdinSource()
+	return c.ExecTTY(ctx, name, req, ttyReadWriter{stdin, stdout}, term.Resizes(rctx))
 }
 
 // interruptGrace is how long exec and logs -f wait, once the stream is lost,
