@@ -28,3 +28,8 @@ func ShortenAgentTimeout(t testing.TB, d time.Duration) {
 	agentReadyTimeout = d
 	t.Cleanup(func() { agentReadyTimeout = was })
 }
+
+// Lock takes ownerUID's workspace lock as an action does.
+func Lock(m *Manager, ownerUID int, name string) (unlock func(), err error) {
+	return m.lock(ownerUID, name)
+}

@@ -4,6 +4,7 @@ import (
 	"io"
 	"net"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,6 +16,23 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// holdOpen is an agent session that never ends: it reads until the peer
+// closes.
+var holdOpen = func(c net.Conn) { _, _ = io.Copy(io.Discard, c) }
+
+// idReq is a valid exec request.
+var idReq = wire.ExecRequest{Argv: []string{"id"}}
+
+// capped returns a fixture whose owners may have n execs open at once and
+// whose agent holds every session open.
+func capped(t *testing.T, n int) *fixture {
+	t.Helper()
+	f := newFixture(t)
+	f.m = New(f.cfgWith(func(c *Config) { c.Quota.Execs = n }), f.st)
+	f.withAgent(t, guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: 1}, holdOpen)))
+	return f
+}
 
 func TestExecOnStoppedIsErrState(t *testing.T) {
 	f := newFixture(t)
@@ -108,7 +126,7 @@ func TestExecProtocolMismatchIsErrGuest(t *testing.T) {
 func TestStopProceedsDuringExec(t *testing.T) {
 	f := newFixture(t)
 	ShortenStopTimings(t, 50*time.Millisecond)
-	f.withAgent(t, guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: 1}, func(c net.Conn) { _, _ = io.Copy(io.Discard, c) }))) // a session that never ends
+	f.withAgent(t, guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: 1}, holdOpen))) // a session that never ends
 	f.running(t, 1000, "demo")
 	stream, err := f.m.Exec(ctx, 1000, "demo", wire.ExecRequest{Argv: []string{"sleep", "300"}})
 	require.NoError(t, err)
@@ -117,4 +135,140 @@ func TestStopProceedsDuringExec(t *testing.T) {
 	w, err := f.m.Stop(ctx, 1000, "demo", 0)
 	require.NoError(t, err)
 	assert.Equal(t, "stopped", w.State)
+}
+
+func TestExecCapRefusesThe33rd(t *testing.T) {
+	f := capped(t, 32)
+	f.running(t, 1000, "demo")
+	var open []io.ReadWriteCloser
+	t.Cleanup(func() {
+		for _, s := range open {
+			_ = s.Close()
+		}
+	})
+	for i := 0; i < 32; i++ {
+		s, err := f.m.Exec(ctx, 1000, "demo", idReq)
+		require.NoError(t, err, "exec %d", i+1)
+		open = append(open, s)
+	}
+	before := f.agent.Connections()
+	_, err := f.m.Exec(ctx, 1000, "demo", idReq)
+	assert.ErrorIs(t, err, ErrQuota)
+	assert.EqualError(t, err, "quota exceeded: execs: 32 open")
+	assert.Equal(t, before, f.agent.Connections(), "not dialed")
+
+	require.NoError(t, open[0].Close()) // closing one frees a slot
+	s, err := f.m.Exec(ctx, 1000, "demo", idReq)
+	require.NoError(t, err)
+	open = append(open, s)
+	_, err = f.m.Exec(ctx, 1000, "demo", idReq)
+	assert.ErrorIs(t, err, ErrQuota)
+}
+
+func TestExecCapIsPerOwnerAcrossWorkspaces(t *testing.T) {
+	f := capped(t, 2)
+	f.running(t, 1000, "a")
+	f.running(t, 1000, "b")
+	f.running(t, 1001, "c")
+	var open []io.ReadWriteCloser
+	t.Cleanup(func() {
+		for _, s := range open {
+			_ = s.Close()
+		}
+	})
+	for _, name := range []string{"a", "b"} {
+		s, err := f.m.Exec(ctx, 1000, name, idReq)
+		require.NoError(t, err, name)
+		open = append(open, s)
+	}
+	for _, name := range []string{"a", "b"} {
+		_, err := f.m.Exec(ctx, 1000, name, idReq)
+		assert.ErrorIs(t, err, ErrQuota, name)
+		assert.EqualError(t, err, "quota exceeded: execs: 2 open", name)
+	}
+	s, err := f.m.Exec(ctx, 1001, "c", idReq) // owner 1000's count is not 1001's
+	require.NoError(t, err)
+	open = append(open, s)
+}
+
+func TestExecStreamCloseTwiceReleasesOnce(t *testing.T) {
+	f := capped(t, 1)
+	f.running(t, 1000, "demo")
+	s, err := f.m.Exec(ctx, 1000, "demo", idReq)
+	require.NoError(t, err)
+	require.NoError(t, s.Close())
+	assert.NoError(t, s.Close())
+	s2, err := f.m.Exec(ctx, 1000, "demo", idReq) // the slot is free again
+	require.NoError(t, err)
+	defer s2.Close()
+	_, err = f.m.Exec(ctx, 1000, "demo", idReq) // and it is counted once, not zero times
+	assert.ErrorIs(t, err, ErrQuota)
+}
+
+func TestExecFailedDialReleasesSlot(t *testing.T) {
+	f := capped(t, 1)
+	f.running(t, 1000, "demo")
+	good := f.agent
+	f.withAgent(t, guesttest.Refusing(t))
+	_, err := f.m.Exec(ctx, 1000, "demo", idReq)
+	require.ErrorIs(t, err, ErrGuest)
+	f.withAgent(t, good)
+	s, err := f.m.Exec(ctx, 1000, "demo", idReq)
+	require.NoError(t, err)
+	_ = s.Close()
+}
+
+func TestExecZeroCapIsUnlimited(t *testing.T) {
+	f := newFixture(t)
+	f.withAgent(t, guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: 1}, holdOpen)))
+	f.running(t, 1000, "demo")
+	var open []io.ReadWriteCloser
+	t.Cleanup(func() {
+		for _, s := range open {
+			_ = s.Close()
+		}
+	})
+	for i := 0; i < 33; i++ {
+		s, err := f.m.Exec(ctx, 1000, "demo", idReq)
+		require.NoError(t, err, "exec %d", i+1)
+		open = append(open, s)
+	}
+}
+
+func TestExecDuringStartIsStarting(t *testing.T) {
+	f := newFixture(t)
+	ShortenAgentTimeout(t, 3*time.Second)
+	var probes atomic.Int32
+	late := guesttest.Listen(t, func(port uint32, c net.Conn) {
+		if probes.Add(1) < 4 { // refuse the first three probes: the start lasts well over half a second
+			_ = c.Close()
+			return
+		}
+		guesttest.Agent(wire.Hello{Protocol: 1}, nil)(port, c)
+	})
+	f.withAgent(t, late)
+	f.create(t, 1000, "demo")
+	f.r.show = []string{showActive}
+	done := make(chan error, 1)
+	go func() { _, err := f.m.Start(ctx, 1000, "demo"); done <- err }()
+	require.Eventually(t, func() bool {
+		w, err := f.m.Get(ctx, 1000, "demo")
+		return err == nil && w.State == "starting"
+	}, 2*time.Second, 10*time.Millisecond)
+	_, err := f.m.Exec(ctx, 1000, "demo", idReq)
+	assert.ErrorIs(t, err, ErrState)
+	assert.ErrorContains(t, err, "workspace is starting")
+	assert.NotErrorIs(t, err, ErrBusy)
+	require.NoError(t, <-done)
+}
+
+func TestExecWhileLockHeldOnRunningRowIsBusy(t *testing.T) {
+	f := newFixture(t)
+	f.running(t, 1000, "demo")
+	unlock, err := Lock(f.m, 1000, "demo")
+	require.NoError(t, err)
+	defer unlock()
+	_, err = f.m.Exec(ctx, 1000, "demo", idReq)
+	assert.ErrorIs(t, err, ErrBusy)
+	assert.ErrorContains(t, err, "workspace busy: demo")
 }
