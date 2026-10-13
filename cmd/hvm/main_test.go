@@ -492,6 +492,17 @@ func TestExecLostConnectionExits125(t *testing.T) {
 	assert.Empty(t, out.String())
 }
 
+func TestExecMalformedExitExits125(t *testing.T) {
+	fakeStdin(t, strings.NewReader(""), true)
+	sock := execStub(t, func(req wire.ExecRequest, conn net.Conn) {
+		assert.NoError(t, wire.NewEncoder(conn).Write(wire.Frame{Type: wire.TypeExit, Payload: []byte("{")}))
+	})
+	var out, errb bytes.Buffer
+	assert.Equal(t, 125, run(ctx, []string{"--socket", sock, "exec", "demo", "--", "id"}, &out, &errb, noEnv))
+	assert.Equal(t, "hvm: exec: protocol error: malformed exit frame: unexpected end of JSON input\n", errb.String())
+	assert.Empty(t, out.String())
+}
+
 func TestExecServerErrorExitsOne(t *testing.T) {
 	fakeStdin(t, strings.NewReader(""), true)
 	mux := http.NewServeMux()

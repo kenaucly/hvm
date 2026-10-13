@@ -188,8 +188,9 @@ var stdinSource = func() (io.Reader, bool) {
 
 // exec runs the command after -- in a workspace, streaming its output to
 // stdout and stderr, and exits with its code. Stdin is forwarded unless it is
-// a terminal, which is read only with --stdin. An agent refusal or a lost
-// connection exits 125; an interrupt exits 130 silently.
+// a terminal, which is read only with --stdin. An agent refusal, a lost
+// connection or a protocol error after the upgrade exits 125; an interrupt
+// exits 130 silently.
 func exec(ctx context.Context, c *client.Client, args []string, stdout, stderr io.Writer) error {
 	i := slices.Index(args, "--")
 	if i < 0 {
@@ -223,7 +224,7 @@ func exec(ctx context.Context, c *client.Client, args []string, stdout, stderr i
 		return &exitError{Code: code}
 	case err == nil:
 		return nil
-	case errors.As(err, &execErr), errors.Is(err, client.ErrConnectionLost):
+	case errors.As(err, &execErr), errors.Is(err, client.ErrConnectionLost), errors.Is(err, client.ErrProtocol):
 		return &exitError{Code: 125, Err: err}
 	case ctx.Err() != nil:
 		return &exitError{Code: 130} // interrupted
