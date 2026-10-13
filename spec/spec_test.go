@@ -30,17 +30,31 @@ func TestValidateRejects(t *testing.T) {
 		return Workspace{Name: "demo", Resources: Resources{2, 2048, 10}, Network: Network{DNS: []string{"1.1.1.1"}}}
 	}
 	cases := map[string]func(*Workspace){
-		"uppercase name": func(w *Workspace) { w.Name = "My_Workspace" },
-		"32-char name":   func(w *Workspace) { w.Name = "a" + strings.Repeat("b", 31) },
-		"zero vcpus":     func(w *Workspace) { w.Resources.VCPUs = 0 },
-		"33 vcpus":       func(w *Workspace) { w.Resources.VCPUs = 33 },
-		"128 MiB memory": func(w *Workspace) { w.Resources.MemoryMiB = 128 },
-		"zero disk":      func(w *Workspace) { w.Resources.DiskGiB = 0 },
-		"bad dns":        func(w *Workspace) { w.Network.DNS = []string{"dns.google"} },
+		"uppercase name":  func(w *Workspace) { w.Name = "My_Workspace" },
+		"32-char name":    func(w *Workspace) { w.Name = "a" + strings.Repeat("b", 31) },
+		"trailing hyphen": func(w *Workspace) { w.Name = "demo-" },
+		"only a hyphen":   func(w *Workspace) { w.Name = "-" },
+		"zero vcpus":      func(w *Workspace) { w.Resources.VCPUs = 0 },
+		"33 vcpus":        func(w *Workspace) { w.Resources.VCPUs = 33 },
+		"128 MiB memory":  func(w *Workspace) { w.Resources.MemoryMiB = 128 },
+		"zero disk":       func(w *Workspace) { w.Resources.DiskGiB = 0 },
+		"bad dns":         func(w *Workspace) { w.Network.DNS = []string{"dns.google"} },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) { w := base(); mutate(&w); assert.Error(t, w.Validate()) })
 	}
+}
+
+func TestValidateAcceptsNameBoundaries(t *testing.T) {
+	for _, name := range []string{"a", "a-b", "a1", "a" + strings.Repeat("-", 29) + "z", "a" + strings.Repeat("b", 30)} {
+		w := Workspace{Name: name, Resources: Resources{2, 2048, 10}, Network: Network{DNS: []string{"1.1.1.1"}}}
+		assert.NoError(t, w.Validate(), name)
+	}
+}
+
+func TestLoadRejectsMultipleDocuments(t *testing.T) {
+	_, err := Load("testdata/multi-doc/hvm.yaml") // name: demo, then a second document
+	require.ErrorContains(t, err, "more than one YAML document")
 }
 
 func TestValidateNamesField(t *testing.T) {

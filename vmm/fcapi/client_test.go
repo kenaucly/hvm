@@ -3,6 +3,7 @@ package fcapi
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -79,6 +80,24 @@ func TestGetInstanceInfo(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, InstanceInfo{ID: "demo", State: "Running", VMMVersion: "1.17.0"}, info)
 	assert.Equal(t, "GET /", srv.Last().Line())
+}
+
+func TestResponseOverLimitIsRefused(t *testing.T) {
+	srv := fcapitest.NewRecorderBody(t, 200, strings.Repeat("x", 1<<20+1))
+	c := New(srv.Socket)
+	_, err := c.GetInstanceInfo(ctx)
+	require.ErrorIs(t, err, ErrResponseTooLarge)
+	err = c.PutMachineConfig(ctx, MachineConfig{VCPUCount: 1, MemSizeMiB: 256})
+	require.ErrorIs(t, err, ErrResponseTooLarge)
+}
+
+func TestResponseAtLimitIsRead(t *testing.T) {
+	srv := fcapitest.NewRecorderBody(t, 400, strings.Repeat("x", 1<<20))
+	c := New(srv.Socket)
+	var apiErr *APIError
+	require.ErrorAs(t, c.PutMachineConfig(ctx, MachineConfig{VCPUCount: 1, MemSizeMiB: 256}), &apiErr)
+	assert.Equal(t, 400, apiErr.Status)
+	assert.Len(t, apiErr.FaultMessage, 1<<20)
 }
 
 func TestGetInstanceInfoError(t *testing.T) {

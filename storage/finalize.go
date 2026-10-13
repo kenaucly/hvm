@@ -46,7 +46,7 @@ func Finalize(rootDir string, id GuestIdentity) error {
 		mode    fs.FileMode
 	}{
 		{"etc/hostname", id.Hostname + "\n", 0o644},
-		{"etc/hosts", "127.0.0.1 localhost\n127.0.1.1 " + id.Hostname + "\n", 0o644},
+		{"etc/hosts", "127.0.0.1 localhost\n::1 localhost ip6-localhost ip6-loopback\n127.0.1.1 " + id.Hostname + "\n", 0o644},
 		{"etc/resolv.conf", resolv.String(), 0o644},
 		{"etc/machine-id", "", 0o444}, // systemd fills it on first boot
 		{"etc/systemd/network/10-eth0.network",

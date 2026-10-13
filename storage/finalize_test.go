@@ -28,7 +28,7 @@ func TestFinalizeWritesGuestIdentity(t *testing.T) {
 	id := GuestIdentity{Hostname: "demo", Addr: netip.MustParsePrefix("172.16.0.2/30"), Gateway: netip.MustParseAddr("172.16.0.1"), DNS: []string{"1.1.1.1", "9.9.9.9"}}
 	require.NoError(t, Finalize(root, id))
 	assertFile(t, root, "etc/hostname", "demo\n")
-	assertFile(t, root, "etc/hosts", "127.0.0.1 localhost\n127.0.1.1 demo\n")
+	assertFile(t, root, "etc/hosts", "127.0.0.1 localhost\n::1 localhost ip6-localhost ip6-loopback\n127.0.1.1 demo\n")
 	assertFile(t, root, "etc/resolv.conf", "nameserver 1.1.1.1\nnameserver 9.9.9.9\n")
 	assertFile(t, root, "etc/machine-id", "")
 	assertFile(t, root, "etc/systemd/network/10-eth0.network",

@@ -43,3 +43,11 @@ Findings deferred during the phase 1 review loop, plus the final reviewer's note
 - The jailer with `--cgroup-version 2` and no `--cgroup` settings creates no cgroup of its own; Firecracker stays in the invoking session scope.
 - Firecracker appends `pci=off root=/dev/vda rw` to the kernel command line itself, so those appear twice. Harmless.
 - `mkfs.ext4 -d` accepts a tar archive directly from e2fsprogs 1.47.1 on, which could remove the root-only extraction step once `Finalize` no longer needs to edit the tree.
+
+## Status on 2026-10-13
+
+Resolved by phase 2a replacing the spike with hvmd: the single log writer, the stdin copier, the `Machine.Stop` sentinel, orphaned Firecracker processes, adopting a running VM, hvmd-generated jail IDs, recording the Firecracker version and kernel, the `RemoveJail` guard, the `Finalize` symlink hardening (`os.Root`), the stale ext4 image and the `run.Exec` trailing `: `.
+
+Resolved in the hygiene commit after 2a: the name pattern no longer accepts a trailing hyphen, multi-document YAML is rejected, `/etc/hosts` has `::1 localhost`, `fetch-firecracker.sh` verifies the published SHA-256, the Firecracker API client bounds response bodies at 1 MiB and keeps no idle connections, and a failed `create` removes the `<tag>:user` image it may have built.
+
+Still open, deliberately: `vcpus: 0` takes the default (int fields), `JailConfig.ChrootBase` is not validated, image retention for a successful workspace is decided by `Remove` only, and the per-package test-coverage minors.

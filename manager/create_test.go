@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -92,6 +93,14 @@ func TestCreateFailureLeavesNothing(t *testing.T) {
 	assert.ErrorIs(t, err, store.ErrNotFound)
 	entries, _ := os.ReadDir(filepath.Join(f.data, "vms"))
 	assert.Empty(t, entries)
+	assert.Contains(t, f.r.calls(), "docker rmi hvm/1000/demo:user", "the user image is dropped")
+}
+
+func TestCreateFailureBeforeBuildSkipsImageRemoval(t *testing.T) {
+	f := newFixture(t)
+	_, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo", Dockerfile: "missing"}, contextTar(t), io.Discard)
+	require.Error(t, err)
+	assert.NotContains(t, strings.Join(f.r.calls(), "\n"), "docker rmi")
 }
 
 func TestCreateBadContextIsInvalid(t *testing.T) {

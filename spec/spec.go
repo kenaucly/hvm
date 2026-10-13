@@ -49,7 +49,7 @@ const (
 
 var (
 	defaultDNS  = []string{"1.1.1.1"}
-	namePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,30}$`)
+	namePattern = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,29}[a-z0-9])?$`) // a DNS label of at most 31 characters
 )
 
 // Load reads the hvm.yaml at path, rejects unknown keys, applies defaults,
@@ -71,6 +71,13 @@ func Load(path string) (*Workspace, error) {
 	dec := yaml.NewDecoder(f)
 	dec.KnownFields(true)
 	if err := dec.Decode(&w); err != nil && !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	// A second document would be ignored silently; refuse it instead.
+	var extra any
+	if err := dec.Decode(&extra); err == nil {
+		return nil, fmt.Errorf("%s: more than one YAML document", path)
+	} else if !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 

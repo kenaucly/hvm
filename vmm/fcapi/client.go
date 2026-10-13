@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -16,7 +17,16 @@ import (
 	"time"
 )
 
-// Client talks to one Firecracker process through its API socket.
+// maxResponseBytes bounds a response body; a Firecracker answer is at most
+// a few KiB, so a larger one is not Firecracker.
+const maxResponseBytes = 1 << 20
+
+// ErrResponseTooLarge reports a response body over 1 MiB.
+var ErrResponseTooLarge = errors.New("response body over 1 MiB")
+
+// Client talks to one Firecracker process through its API socket. Each
+// request opens its own connection, so a Client holds nothing open between
+// calls and needs no closing.
 type Client struct {
 	http *http.Client
 }
@@ -28,6 +38,7 @@ func New(socketPath string) *Client {
 			var d net.Dialer
 			return d.DialContext(ctx, "unix", socketPath)
 		},
+		DisableKeepAlives: true,
 	}}}
 }
 
@@ -161,7 +172,8 @@ func (c *Client) put(ctx context.Context, path string, v any) error {
 	return nil
 }
 
-// send performs one request and returns the status code and response body.
+// send performs one request and returns the status code and response body,
+// failing with ErrResponseTooLarge past maxResponseBytes.
 func (c *Client) send(ctx context.Context, method, path string, body []byte) (int, []byte, error) {
 	req, err := http.NewRequestWithContext(ctx, method, "http://firecracker"+path, bytes.NewReader(body))
 	if err != nil {
@@ -174,9 +186,12 @@ func (c *Client) send(ctx context.Context, method, path string, body []byte) (in
 		return 0, nil, err
 	}
 	defer resp.Body.Close()
-	b, err := io.ReadAll(resp.Body)
+	b, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
 		return 0, nil, err
+	}
+	if len(b) > maxResponseBytes {
+		return 0, nil, ErrResponseTooLarge
 	}
 	return resp.StatusCode, b, nil
 }
