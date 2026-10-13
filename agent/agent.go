@@ -433,7 +433,10 @@ func (q *stdinQueue) credit(n int) {
 
 // stopCredits keeps credit from sending any further Credit frame. It
 // returns once a Credit write in progress has finished, so a frame written
-// after it, such as Exit or Error, is the last one on the connection.
+// after it, such as Exit or Error, is the last one on the connection. That
+// write, made under sendMu, blocks while the peer is not reading, which
+// delays stopCredits on the window-exceeded path; the agent's own shutdown
+// bounds the wait, as it bounds a stuck Exit write.
 func (q *stdinQueue) stopCredits() {
 	q.sendMu.Lock()
 	q.stopped = true
