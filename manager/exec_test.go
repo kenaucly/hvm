@@ -193,17 +193,23 @@ func TestExecCapIsPerOwnerAcrossWorkspaces(t *testing.T) {
 }
 
 func TestExecStreamCloseTwiceReleasesOnce(t *testing.T) {
-	f := capped(t, 1)
+	// With a cap of 2 and another stream held open, a double release would
+	// bring the count to 0 and let two more execs in; a single one lets one.
+	f := capped(t, 2)
 	f.running(t, 1000, "demo")
 	s, err := f.m.Exec(ctx, 1000, "demo", idReq)
 	require.NoError(t, err)
+	other, err := f.m.Exec(ctx, 1000, "demo", idReq)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = other.Close() })
 	require.NoError(t, s.Close())
 	assert.NoError(t, s.Close())
-	s2, err := f.m.Exec(ctx, 1000, "demo", idReq) // the slot is free again
+	s2, err := f.m.Exec(ctx, 1000, "demo", idReq) // s's slot is free again
 	require.NoError(t, err)
-	defer s2.Close()
-	_, err = f.m.Exec(ctx, 1000, "demo", idReq) // and it is counted once, not zero times
+	t.Cleanup(func() { _ = s2.Close() })
+	_, err = f.m.Exec(ctx, 1000, "demo", idReq) // and it was given back once
 	assert.ErrorIs(t, err, ErrQuota)
+	assert.ErrorContains(t, err, "quota exceeded: execs: 2 open")
 }
 
 func TestExecFailedDialReleasesSlot(t *testing.T) {
