@@ -259,6 +259,26 @@ func TestConnectMessages(t *testing.T) {
 	}
 }
 
+// exec through an ssh that fails before the stream starts exits 1 with the
+// ssh mapping, not 125.
+func TestExecConnectMessages(t *testing.T) {
+	for mode, want := range map[string]string{
+		"exit127": "hvm: hvm is not installed on localhost\n",
+		"exit255": "hvm: connect to localhost: ssh exited with status 255\n",
+	} {
+		t.Run(mode, func(t *testing.T) {
+			fakeStdin(t, strings.NewReader(""), true)
+			fakeSSH(t, mode, "")
+			getenv, path := remoteEnv(t, nil)
+			writeContexts(t, path, "box")
+			code, out, errb := runHVM(getenv, "exec", "demo", "--", "id")
+			assert.Equal(t, 1, code)
+			assert.Equal(t, want, errb)
+			assert.Empty(t, out)
+		})
+	}
+}
+
 // A stream that ends without Exit through the tunnel exits 125: exec's own
 // status wins over the ssh mapping.
 func TestExecThroughTunnelLostConnection(t *testing.T) {
