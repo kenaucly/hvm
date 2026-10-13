@@ -79,8 +79,9 @@ workspaces; `hvm ls` as root lists everyone's, with an OWNER column.
 systemd has mounted the root disk; a command run right after it may find the
 network still coming up. `exec` has no PTY: the command's flags are never
 parsed by `hvm` because `--` is required; `hvm` exits with the command's
-code, 125 when the agent refuses the command or the connection to the guest
-is lost, 1 for any error before the stream starts.
+code, 125 when the agent refuses the command, the connection to the guest is
+lost or the stream breaks the protocol, 1 for any error before the stream
+starts, 2 for a usage error, 130 silently when interrupted.
 
 ## What lives on the host
 
@@ -120,9 +121,9 @@ workspace comes back `stopped`; start them again with `hvm start`. While hvmd
 runs, a VM that exits on its own (a guest `reboot` or power-off, a crash) is
 noticed within one poll interval and recorded `stopped`, with the unit's exit
 as `last_error` when it was not clean. An `hvm exec` in flight when hvmd
-restarts ends with `connection to guest lost`; the VM and the command's guest
-keep running until the agent sees the dropped connection and terminates the
-command.
+restarts ends with `connection to guest lost`; the VM keeps running, and so
+does the command until the agent sees the dropped connection and terminates
+it.
 
 ## Smoke checks
 
@@ -131,9 +132,9 @@ repository root:
 
 1. `hvm create -f examples/ubuntu/hvm.yaml` bakes the agent in: the build log
    shows `COPY hvm-agent` and `RUN systemctl enable hvm-agent`.
-2. `hvm start demo` returns once the agent has answered; if it never does,
-   the start fails with the reason in `last_error` (`hvm inspect demo`) and
-   the boot in `console.log`.
+2. `hvm start demo` returns once the agent has answered, within 30 s; if it
+   never does, the start fails with the reason in `last_error`
+   (`hvm inspect demo`) and the boot in `console.log`.
 3. `hvm exec demo -- id` prints `uid=0(root) gid=0(root) groups=0(root)`.
 4. `hvm exec demo -- sh -c 'exit 3'` exits 3.
 5. `hvm exec demo -- cat < README.md | cmp - README.md` passes.
@@ -164,6 +165,10 @@ Measured in phase 1 on the development KVM host (Firecracker v1.17.0, kernel
   PTY.
 - A workspace keeps the agent it was built with; rebuilding (phase 4) is how
   an agent upgrade reaches it.
+- Workspaces created before phase 2b have images without the agent, so
+  `hvm start` fails after 30 s with
+  `agent: guest agent did not answer within 30s`; remove and re-create them
+  (rebuild arrives in phase 4).
 - No port forwarding: guests are reachable from the host at their address
   only.
 - Quotas are host-wide per user; there is no per-user override.
