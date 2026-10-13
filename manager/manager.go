@@ -40,6 +40,9 @@ var (
 	// past a Quota limit; it is wrapped as "quota exceeded: <limit>: <n> in
 	// use, <m> requested, limit <l>".
 	ErrQuota = errors.New("quota exceeded")
+	// ErrGuest reports that the workspace's agent could not be reached or
+	// did not speak the protocol: "guest unreachable: <detail>".
+	ErrGuest = errors.New("guest unreachable")
 )
 
 // Quota limits what one owner's workspaces may add up to, counted over all
