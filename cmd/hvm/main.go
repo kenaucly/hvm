@@ -34,7 +34,23 @@ commands:
   rm NAME [--force]       remove a workspace
   logs NAME [-f]          print the console log
   version                 show daemon and CLI versions
+  exec [--user NAME] [--workdir DIR] [--stdin] NAME -- CMD [ARGS]  run a command in a workspace
 `
+
+// exitError carries an exit status for run: Code is returned, and Err, when
+// set, is printed first as "hvm: <err>".
+type exitError struct {
+	Code int
+	Err  error
+}
+
+// Error returns Err's message, or the exit status when Err is nil.
+func (e *exitError) Error() string {
+	if e.Err != nil {
+		return e.Err.Error()
+	}
+	return fmt.Sprintf("exit status %d", e.Code)
+}
 
 // errUsage reports a command line that does not parse; run prints the usage
 // and returns 2 for it.
@@ -53,6 +69,7 @@ var commands = map[string]command{
 	"rm":      rm,
 	"logs":    logs,
 	"version": showVersion,
+	"exec":    exec,
 }
 
 func main() {
@@ -63,8 +80,8 @@ func main() {
 }
 
 // run executes the command line args and returns the exit status: 0 on
-// success, 1 when the command fails, 2 on a usage error. getenv reads the
-// environment.
+// success, 1 when the command fails, 2 on a usage error, or the status an
+// *exitError carries. getenv reads the environment.
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string) int {
 	fs := newFlagSet("hvm", stderr)
 	socket := fs.String("socket", "", "hvmd API socket (default $HVM_SOCKET, then "+defaultSocket+")")
@@ -91,6 +108,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, getenv fu
 	c.Owner = *owner
 
 	err := cmd(ctx, c, fs.Args()[1:], stdout, stderr)
+	var ee *exitError
+	if errors.As(err, &ee) {
+		if ee.Err != nil {
+			fmt.Fprintf(stderr, "hvm: %v\n", ee.Err)
+		}
+		return ee.Code
+	}
 	switch {
 	case err == nil:
 		return 0

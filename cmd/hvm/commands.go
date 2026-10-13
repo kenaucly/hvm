@@ -9,7 +9,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 
+	"github.com/kenaucly/hvm/agent/wire"
 	"github.com/kenaucly/hvm/api"
 	"github.com/kenaucly/hvm/buildctx"
 	"github.com/kenaucly/hvm/client"
@@ -175,6 +177,59 @@ func logs(ctx context.Context, c *client.Client, args []string, stdout, stderr i
 		return nil // interrupted: Ctrl-C is how a follow ends
 	}
 	return err
+}
+
+// stdinSource returns hvm's stdin and whether it is a terminal; tests
+// replace it. A stdin whose Stat fails counts as not a terminal.
+var stdinSource = func() (io.Reader, bool) {
+	fi, err := os.Stdin.Stat()
+	return os.Stdin, err == nil && fi.Mode()&os.ModeCharDevice != 0
+}
+
+// exec runs the command after -- in a workspace, streaming its output to
+// stdout and stderr, and exits with its code. Stdin is forwarded unless it is
+// a terminal, which is read only with --stdin. An agent refusal or a lost
+// connection exits 125; an interrupt exits 130 silently.
+func exec(ctx context.Context, c *client.Client, args []string, stdout, stderr io.Writer) error {
+	i := slices.Index(args, "--")
+	if i < 0 {
+		fmt.Fprint(stderr, usage)
+		return errUsage
+	}
+	fs := newFlagSet("exec", stderr)
+	user := fs.String("user", "", "run as this user (default root)")
+	workdir := fs.String("workdir", "", "run in this directory (default the user's home)")
+	stdinFlag := fs.Bool("stdin", false, "forward stdin even when it is a terminal")
+	pos, err := parseArgs(fs, args[:i], 1, stderr)
+	if err != nil {
+		return err
+	}
+	argv := args[i+1:]
+	if len(argv) == 0 {
+		fmt.Fprint(stderr, usage)
+		return errUsage
+	}
+
+	// stdin stays an untyped nil when it must not be read: Exec tests it
+	// against nil.
+	var stdin io.Reader
+	if src, isTerminal := stdinSource(); !isTerminal || *stdinFlag {
+		stdin = src
+	}
+	code, err := c.Exec(ctx, pos[0], wire.ExecRequest{Argv: argv, User: *user, Dir: *workdir}, stdin, stdout, stderr)
+	var execErr *client.ExecError
+	switch {
+	case err == nil && code != 0:
+		return &exitError{Code: code}
+	case err == nil:
+		return nil
+	case errors.As(err, &execErr), errors.Is(err, client.ErrConnectionLost):
+		return &exitError{Code: 125, Err: err}
+	case ctx.Err() != nil:
+		return &exitError{Code: 130} // interrupted
+	default:
+		return err
+	}
 }
 
 // showVersion prints the CLI's version and those hvmd reports.

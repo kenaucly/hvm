@@ -2,6 +2,7 @@ package main
 
 import (
 	"archive/tar"
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -11,8 +12,11 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/kenaucly/hvm/agent/wire"
 	"github.com/kenaucly/hvm/api"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -323,4 +327,194 @@ func TestUnreachableSocket(t *testing.T) {
 	assert.Equal(t, 1, code)
 	assert.Contains(t, errb.String(), "hvm: ")
 	assert.Contains(t, errb.String(), "absent.sock")
+}
+
+// bufConn is a hijacked connection read through the server's buffered
+// reader, which may already hold bytes the client sent after its request.
+type bufConn struct {
+	net.Conn
+	r *bufio.Reader
+}
+
+func (c bufConn) Read(p []byte) (int, error) { return c.r.Read(p) }
+
+// execStub starts a stub hvmd whose POST /v1/workspaces/{name}/exec decodes
+// the request, hijacks the connection, writes the 101 and runs h on the raw
+// connection, which it closes when h returns; it returns the socket's path
+// (helper duplicated from the client tests, kept local).
+func execStub(t *testing.T, h func(req wire.ExecRequest, conn net.Conn)) string {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/workspaces/{name}/exec", func(w http.ResponseWriter, r *http.Request) {
+		var req wire.ExecRequest
+		if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&req)) {
+			http.Error(w, "bad body", http.StatusBadRequest)
+			return
+		}
+		conn, rw, err := http.NewResponseController(w).Hijack()
+		if !assert.NoError(t, err) {
+			return
+		}
+		defer conn.Close()
+		_, err = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: " + api.ExecUpgrade + "\r\nConnection: Upgrade\r\n\r\n")
+		if !assert.NoError(t, err) || !assert.NoError(t, rw.Flush()) {
+			return
+		}
+		h(req, bufConn{Conn: conn, r: rw.Reader})
+	})
+	return stubServer(t, mux)
+}
+
+// fakeStdin makes stdinSource return r and isTerminal until t ends.
+func fakeStdin(t *testing.T, r io.Reader, isTerminal bool) {
+	t.Helper()
+	orig := stdinSource
+	stdinSource = func() (io.Reader, bool) { return r, isTerminal }
+	t.Cleanup(func() { stdinSource = orig })
+}
+
+// readStdin reads frames from dec up to and including StdinEOF and returns
+// the concatenated Stdin payloads.
+func readStdin(t *testing.T, dec *wire.Decoder) string {
+	t.Helper()
+	var in bytes.Buffer
+	for {
+		f, err := dec.Read()
+		if !assert.NoError(t, err) || f.Type == wire.TypeStdinEOF {
+			return in.String()
+		}
+		assert.Equal(t, wire.TypeStdin, f.Type)
+		in.Write(f.Payload)
+	}
+}
+
+func TestExecUsage(t *testing.T) {
+	for _, args := range [][]string{
+		{"exec", "demo", "id"},         // no --
+		{"exec", "demo", "--"},         // nothing after --
+		{"exec", "--", "id"},           // no NAME
+		{"exec", "a", "b", "--", "id"}, // two names
+		{"exec", "--bogus", "demo", "--", "id"},
+	} {
+		var out, errb bytes.Buffer
+		assert.Equal(t, 2, run(ctx, args, &out, &errb, noEnv), "%q", args)
+		assert.Contains(t, errb.String(), usage, "%q", args)
+		assert.Empty(t, out.String(), "%q", args)
+	}
+}
+
+func TestExecFlagsAndExitCode(t *testing.T) {
+	fakeStdin(t, strings.NewReader("ignored"), true)
+	sock := execStub(t, func(req wire.ExecRequest, conn net.Conn) {
+		assert.Equal(t, wire.ExecRequest{Argv: []string{"ls", "-l", "--all"}, User: "bob", Dir: "/srv"}, req)
+		dec, enc := wire.NewDecoder(conn), wire.NewEncoder(conn)
+		f, err := dec.Read()
+		assert.NoError(t, err)
+		assert.Equal(t, wire.TypeStdinEOF, f.Type, "terminal stdin is not read")
+		assert.NoError(t, enc.Write(wire.Frame{Type: wire.TypeStdout, Payload: []byte("listing\n")}))
+		assert.NoError(t, enc.Write(wire.Frame{Type: wire.TypeStderr, Payload: []byte("warn\n")}))
+		assert.NoError(t, enc.WriteJSON(wire.TypeExit, wire.Exit{Code: 3}))
+	})
+	var out, errb bytes.Buffer
+	code := run(ctx, []string{"--socket", sock, "exec", "--user", "bob", "demo", "--workdir", "/srv", "--", "ls", "-l", "--all"}, &out, &errb, noEnv)
+	assert.Equal(t, 3, code)
+	assert.Equal(t, "listing\n", out.String())
+	assert.Equal(t, "warn\n", errb.String())
+}
+
+// A command after -- is passed verbatim, a second -- and flag-like words
+// included.
+func TestExecArgvVerbatim(t *testing.T) {
+	fakeStdin(t, strings.NewReader(""), true)
+	sock := execStub(t, func(req wire.ExecRequest, conn net.Conn) {
+		assert.Equal(t, wire.ExecRequest{Argv: []string{"sh", "-c", "echo", "--", "--user", "x"}}, req)
+		readStdin(t, wire.NewDecoder(conn))
+		assert.NoError(t, wire.NewEncoder(conn).WriteJSON(wire.TypeExit, wire.Exit{Code: 0}))
+	})
+	var out, errb bytes.Buffer
+	require.Equal(t, 0, run(ctx, []string{"--socket", sock, "exec", "demo", "--", "sh", "-c", "echo", "--", "--user", "x"}, &out, &errb, noEnv), errb.String())
+	assert.Empty(t, out.String())
+	assert.Empty(t, errb.String())
+}
+
+func TestExecStdinFlagReadsTerminal(t *testing.T) {
+	fakeStdin(t, strings.NewReader("typed"), true)
+	sock := execStub(t, func(req wire.ExecRequest, conn net.Conn) {
+		dec, enc := wire.NewDecoder(conn), wire.NewEncoder(conn)
+		f, err := dec.Read()
+		assert.NoError(t, err)
+		assert.Equal(t, wire.Frame{Type: wire.TypeStdin, Payload: []byte("typed")}, f)
+		f, err = dec.Read()
+		assert.NoError(t, err)
+		assert.Equal(t, wire.TypeStdinEOF, f.Type)
+		assert.NoError(t, enc.WriteJSON(wire.TypeExit, wire.Exit{Code: 0}))
+	})
+	var out, errb bytes.Buffer
+	require.Equal(t, 0, run(ctx, []string{"--socket", sock, "exec", "--stdin", "demo", "--", "cat"}, &out, &errb, noEnv), errb.String())
+	assert.Empty(t, out.String())
+	assert.Empty(t, errb.String())
+}
+
+func TestExecPipedStdinIsForwarded(t *testing.T) {
+	fakeStdin(t, strings.NewReader("piped"), false)
+	sock := execStub(t, func(req wire.ExecRequest, conn net.Conn) {
+		dec, enc := wire.NewDecoder(conn), wire.NewEncoder(conn)
+		f, err := dec.Read()
+		assert.NoError(t, err)
+		assert.Equal(t, wire.Frame{Type: wire.TypeStdin, Payload: []byte("piped")}, f)
+		f, err = dec.Read()
+		assert.NoError(t, err)
+		assert.Equal(t, wire.TypeStdinEOF, f.Type)
+		assert.NoError(t, enc.WriteJSON(wire.TypeExit, wire.Exit{Code: 0}))
+	})
+	var out, errb bytes.Buffer
+	require.Equal(t, 0, run(ctx, []string{"--socket", sock, "exec", "demo", "--", "cat"}, &out, &errb, noEnv), errb.String())
+	assert.Empty(t, errb.String())
+}
+
+func TestExecErrorFrameExits125(t *testing.T) {
+	fakeStdin(t, strings.NewReader(""), true)
+	sock := execStub(t, func(req wire.ExecRequest, conn net.Conn) {
+		assert.NoError(t, wire.NewEncoder(conn).WriteJSON(wire.TypeError, wire.Error{Message: `unknown user "bob"`}))
+	})
+	var out, errb bytes.Buffer
+	assert.Equal(t, 125, run(ctx, []string{"--socket", sock, "exec", "--user", "bob", "demo", "--", "id"}, &out, &errb, noEnv))
+	assert.Equal(t, "hvm: unknown user \"bob\"\n", errb.String())
+	assert.Empty(t, out.String())
+}
+
+func TestExecLostConnectionExits125(t *testing.T) {
+	fakeStdin(t, strings.NewReader(""), true)
+	sock := execStub(t, func(req wire.ExecRequest, conn net.Conn) {})
+	var out, errb bytes.Buffer
+	assert.Equal(t, 125, run(ctx, []string{"--socket", sock, "exec", "demo", "--", "id"}, &out, &errb, noEnv))
+	assert.Equal(t, "hvm: connection to guest lost\n", errb.String())
+	assert.Empty(t, out.String())
+}
+
+func TestExecServerErrorExitsOne(t *testing.T) {
+	fakeStdin(t, strings.NewReader(""), true)
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/workspaces/{name}/exec", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusConflict)
+		w.Write([]byte(`{"error":"wrong workspace state: workspace is stopped"}`))
+	})
+	var out, errb bytes.Buffer
+	assert.Equal(t, 1, run(ctx, []string{"--socket", stubServer(t, mux), "exec", "demo", "--", "id"}, &out, &errb, noEnv))
+	assert.Equal(t, "hvm: wrong workspace state: workspace is stopped\n", errb.String())
+	assert.Empty(t, out.String())
+}
+
+func TestExecInterruptedExits130(t *testing.T) {
+	fakeStdin(t, strings.NewReader(""), true)
+	sock := execStub(t, func(req wire.ExecRequest, conn net.Conn) {
+		io.Copy(io.Discard, conn) // until the client closes the stream
+	})
+	cctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	time.AfterFunc(100*time.Millisecond, cancel)
+	var out, errb bytes.Buffer
+	assert.Equal(t, 130, run(cctx, []string{"--socket", sock, "exec", "demo", "--", "sleep", "60"}, &out, &errb, noEnv))
+	assert.Empty(t, errb.String())
+	assert.Empty(t, out.String())
 }
