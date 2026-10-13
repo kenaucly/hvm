@@ -69,6 +69,14 @@ phase 2b deferred (what `--user` defaults to, how the data disk is owned).
 Nothing in 4a depends on phase 3; it can be pulled ahead of it if daily work
 stays on the host itself.
 
+The agent's shutdown ordering is a 4a design item. On guest shutdown systemd
+SIGTERMs the agent and the command together, so `hvm stop` during an exec
+sometimes yields the command's own exit (143) instead of `connection to guest
+lost` (README smoke check 9). The options are `KillMode=mixed` in
+`hvm-agent.service`, the agent dropping its sessions without `Exit` once its
+context is cancelled, or rewording check 9 and the phase 2b spec's row to
+accept the command's own signal exit.
+
 ### 4b: durable workspaces
 
 The separate data disk, rebuild without losing work (which is also how an

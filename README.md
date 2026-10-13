@@ -43,11 +43,11 @@ guest agent baked into every image at create; hvmd refuses to start without
 it), `--poll-interval` (`2s`, how often running
 VMs are checked), `--max-context` (1 GiB, the build context limit) and the
 per-user quotas `--max-workspaces`, `--max-vcpus`, `--max-memory-mib` and
-`--max-disk-gib` (all unlimited by default) and `--max-execs` (32, the exec
-sessions one user may have open at once across their workspaces; 0 for
-unlimited). A quota counts every workspace the user has, running or stopped;
-a create that would pass one fails with `quota exceeded`. An exec past the cap
-fails with `quota exceeded: execs: 32 open`.
+`--max-disk-gib` (all unlimited by default). A workspace quota counts every
+workspace the user has, running or stopped; a create that would pass one fails
+with `quota exceeded`. `--max-execs` (32 by default, 0 for unlimited) caps the
+exec sessions one user may have open at once across their workspaces; an exec
+past the cap fails with `quota exceeded: execs: 32 open`.
 
 ## Use the CLI
 
@@ -146,7 +146,10 @@ repository root:
 8. After `sudo systemctl restart hvmd`, `hvm exec demo -- id` works again and
    the workspace is still `running`.
 9. `hvm stop demo` during `hvm exec demo -- sleep 300` ends the exec with
-   `hvm: connection to guest lost` and exit code 125.
+   `hvm: connection to guest lost` and exit code 125. (It may instead end with
+   the command's own exit code 143 and no message: the guest's shutdown
+   signals the agent and the command together. This is a known gap, fixed in
+   phase 4a; see `docs/ROADMAP.md`.)
 10. Open 32 execs,
     `for i in $(seq 32); do hvm exec demo -- sleep 300 & done; sleep 2`; a
     33rd, `hvm exec demo -- id`, fails with
@@ -155,9 +158,11 @@ repository root:
 11. `hvm stop demo; hvm start demo & sleep 0.5; hvm exec demo -- id` fails
     with `hvm: wrong workspace state: workspace is starting` and exit 1;
     `wait` and the start succeeds.
-12. `hvm exec demo -- sh -c 'setsid sleep 300 & wait' &` then `kill -INT %1`;
-    within 12 s `hvm exec demo -- journalctl -u hvm-agent --no-pager | tail -3`
-    shows the session ending with `peer closed before the command exited`,
+12. `hvm exec demo -- sh -c 'setsid sleep 300 & wait' &` then `kill -INT %1`
+    (in an interactive shell, or after `set -m`, since `%1` needs job
+    control); within 12 s
+    `hvm exec demo -- journalctl -u hvm-agent --no-pager | tail -3` shows the
+    session ending with `peer closed before the command exited`,
     `hvm exec demo -- id` works, and `hvm exec demo -- pgrep -x sleep` exits
     0: the escaped `sleep` lives, the session does not.
 
