@@ -691,6 +691,24 @@ func TestServeCancelWhileStdinBlockedTerminates(t *testing.T) {
 	assert.Contains(t, err.Error(), "peer closed before the command exited")
 }
 
+func TestServeCancelClosesWithoutExit(t *testing.T) {
+	agent.SetTimings(t, time.Second, 50*time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
+	r := newFakeRunner()
+	conn, enc, dec, done := sessionContext(t, ctx, r)
+	sendExec(t, enc, wire.ExecRequest{Argv: []string{"sleep"}})
+	readCredit(t, dec)
+	waitStarted(t, r)
+	p := r.proc
+	cancel()
+	waitSignals(t, p, []syscall.Signal{syscall.SIGTERM})
+	p.finish(143) // the command dies of the SIGTERM the agent sent, as sleep would
+	_, err := dec.Read()
+	assert.True(t, errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF), "the stream ends with no Exit frame, got %v", err)
+	assert.ErrorIs(t, waitDone(t, done), context.Canceled)
+	_ = conn
+}
+
 func TestServeGrantsInitialWindow(t *testing.T) {
 	r := newFakeRunner()
 	_, enc, dec, done := session(t, r)

@@ -75,7 +75,8 @@ type Runner interface {
 // ending closes it early. It returns nil after a normal Exit, after a
 // connect relay that ended, after a probe (the peer closed without a
 // request) and after a request it answered with an Error frame; otherwise it
-// returns why the session ended early.
+// returns why the session ended early, wrapping ctx.Err() when ctx ending was
+// the reason.
 func Serve(ctx context.Context, conn io.ReadWriteCloser, r Runner, version string) error {
 	var closeOnce sync.Once
 	closeConn := func() { closeOnce.Do(func() { conn.Close() }) }
@@ -107,7 +108,13 @@ func Serve(ctx context.Context, conn io.ReadWriteCloser, r Runner, version strin
 		if err != nil {
 			return sendError(enc, err.Error())
 		}
-		return pump(enc, dec, p, closeConn)
+		err = pump(enc, dec, p, closeConn)
+		if errors.Is(err, errDisconnected) && ctx.Err() != nil {
+			// The agent is stopping: the cancel closed the connection, so
+			// the error carries ctx.Err() as a connect session's does.
+			return fmt.Errorf("%w: %w", err, ctx.Err())
+		}
+		return err
 	case wire.TypeConnect:
 		var req wire.Connect
 		if err := f.Unmarshal(&req); err != nil {

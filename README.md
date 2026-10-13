@@ -197,10 +197,7 @@ repository root:
 8. After `sudo systemctl restart hvmd`, `hvm exec demo -- id` works again and
    the workspace is still `running`.
 9. `hvm stop demo` during `hvm exec demo -- sleep 300` ends the exec with
-   `hvm: connection to guest lost` and exit code 125. (It may instead end with
-   the command's own exit code 143 and no message: the guest's shutdown
-   signals the agent and the command together. This is a known gap, fixed in
-   phase 4a; see `docs/ROADMAP.md`.)
+   `hvm: connection to guest lost` and exit code 125.
 10. Open 32 execs,
     `for i in $(seq 32); do hvm exec demo -- sleep 300 & done; sleep 2`; a
     33rd, `hvm exec demo -- id`, fails with

@@ -94,6 +94,8 @@ StartLimitIntervalSec=0
 ExecStart=/usr/local/sbin/hvm-agent
 Restart=always
 RestartSec=1
+KillMode=mixed
+TimeoutStopSec=10
 
 [Install]
 WantedBy=sysinit.target
