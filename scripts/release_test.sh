@@ -1,7 +1,8 @@
 #!/bin/sh
-# Tests release.sh: it refuses a bad version before building anything, then
-# packs a vtest release into a temporary DIST and checks the archive names,
-# their contents, modes and owners, SHA256SUMS and the built binaries.
+# Tests release.sh: it refuses a bad version or a run from outside the
+# repository root before building anything, then packs a vtest release into a
+# temporary DIST and checks the archive names, their contents, modes and
+# owners, SHA256SUMS and the built binaries.
 set -eu
 LC_ALL=C
 export LC_ALL
@@ -37,7 +38,25 @@ refuse 'v0.1/x'
 refuse 'v0.1 x'
 refuse ''
 
-# 2. A good version prints the five archive paths in release order.
+# 2. Run from outside the repository root, release.sh exits 1 with
+# release: run from the repository root on stderr and creates nothing.
+repo=$(pwd)
+away=$tmp/away
+mkdir "$away"
+rc=0
+(cd "$away" && sh "$repo/scripts/release.sh" vtest) >"$tmp/out" 2>"$tmp/err" || rc=$?
+[ "$rc" = 1 ] || fail "outside the repository root: exit $rc, want 1"
+[ ! -s "$tmp/out" ] || fail "outside the repository root: unexpected stdout:
+$(cat "$tmp/out")"
+echo 'release: run from the repository root' >"$tmp/want"
+cmp -s "$tmp/err" "$tmp/want" || fail "outside the repository root: stderr:
+$(cat "$tmp/err")
+want:
+$(cat "$tmp/want")"
+[ -z "$(ls -A "$away")" ] || fail "outside the repository root: created $(ls -A "$away")"
+[ ! -e "$DIST" ] || fail "outside the repository root: created $DIST"
+
+# 3. A good version prints the five archive paths in release order.
 sh scripts/release.sh vtest >"$tmp/out" 2>"$tmp/err" || fail "release.sh vtest failed:
 $(cat "$tmp/err")"
 host=hvm-vtest-linux-amd64.tar.gz
@@ -51,7 +70,7 @@ $(cat "$tmp/out")
 want:
 $(cat "$tmp/want")"
 
-# 3. DIST holds exactly the five archives and SHA256SUMS.
+# 4. DIST holds exactly the five archives and SHA256SUMS.
 ls "$DIST" >"$tmp/ls"
 { for a in $host $clients SHA256SUMS; do echo "$a"; done; } | sort >"$tmp/want"
 cmp -s "$tmp/ls" "$tmp/want" || fail "ls DIST:
@@ -59,7 +78,7 @@ $(cat "$tmp/ls")
 want:
 $(cat "$tmp/want")"
 
-# 4. The host archive unpacks into hvm-vtest/ with exactly these entries.
+# 5. The host archive unpacks into hvm-vtest/ with exactly these entries.
 tar tzf "$DIST/$host" | sort >"$tmp/list"
 cat >"$tmp/want" <<'LIST'
 hvm-vtest/
@@ -78,19 +97,20 @@ $(cat "$tmp/list")
 want:
 $(cat "$tmp/want")"
 
-# 5. Host archive owners and modes.
+# 6. Host archive owners and modes.
 tar tvzf "$DIST/$host" >"$tmp/tv"
 while read -r mode owner _ _ _ name; do
 	[ "$owner" = 0/0 ] || fail "host archive: $name owned by $owner, want 0/0"
 	case $name in
 	*/bin/?* | *.sh) want=-rwxr-xr-x ;;
 	*/INSTALL.md | */hvmd.service) want=-rw-r--r-- ;;
+	hvm-vtest/ | hvm-vtest/bin/) want=drwxr-xr-x ;;
 	*) continue ;;
 	esac
 	[ "$mode" = "$want" ] || fail "host archive: $name mode $mode, want $want"
 done <"$tmp/tv"
 
-# 6. Each client archive holds exactly hvm, 0755, owned by 0/0.
+# 7. Each client archive holds exactly hvm, 0755, owned by 0/0.
 for a in $clients; do
 	list=$(tar tzf "$DIST/$a")
 	[ "$list" = hvm ] || fail "$a entries:
@@ -101,14 +121,14 @@ want: hvm"
 	[ "$2" = 0/0 ] || fail "$a: hvm owned by $2, want 0/0"
 done
 
-# 7. SHA256SUMS verifies from inside DIST and names five bare files.
+# 8. SHA256SUMS verifies from inside DIST and names five bare files.
 (cd "$DIST" && sha256sum -c --quiet SHA256SUMS) || fail "SHA256SUMS does not verify"
 n=$(wc -l <"$DIST/SHA256SUMS")
 [ "$n" -eq 5 ] || fail "SHA256SUMS has $n lines, want 5"
 ! grep -q / "$DIST/SHA256SUMS" || fail "SHA256SUMS names a path:
 $(cat "$DIST/SHA256SUMS")"
 
-# 8. The binaries carry the version, and host and client hvm are one build.
+# 9. The binaries carry the version, and host and client hvm are one build.
 x=$tmp/x
 mkdir "$x"
 tar -C "$x" -xzf "$DIST/$host"
@@ -121,7 +141,7 @@ out=$("$x/hvm" --version)
 [ "$out" = 'hvm vtest' ] || fail "client hvm --version: $out, want hvm vtest"
 cmp -s "$x/hvm-vtest/bin/hvm" "$x/hvm" || fail "host and client linux-amd64 hvm differ"
 
-# 9. hvmd is static.
+# 10. hvmd is static.
 if command -v file >/dev/null; then
 	case $(file "$x/hvm-vtest/bin/hvmd") in
 	*'statically linked'*) ;;

@@ -15,6 +15,7 @@ case $version in
 	exit 1
 	;;
 esac
+[ -f go.mod ] || { echo 'release: run from the repository root' >&2; exit 1; }
 dist=${DIST:-dist}
 mkdir -p "$dist"
 stage=$dist/hvm-$version
@@ -33,7 +34,7 @@ build darwin arm64 hvm
 build darwin amd64 hvm
 build linux arm64 hvm
 
-mkdir -p "$stage/bin"
+install -d -m 0755 "$stage" "$stage/bin"
 for name in hvmd hvm-agent hvm; do
 	install -m 0755 "$dist/build/linux-amd64/$name" "$stage/bin/$name"
 done
