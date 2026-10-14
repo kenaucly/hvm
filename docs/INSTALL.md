@@ -1,9 +1,9 @@
 # HVM installation manual
 
-This manual covers the first released version (phase 4a complete: build,
-run, `hvm exec`, `hvm ssh`, remote contexts). It installs `hvmd`, the root
-daemon, on one Linux host, and the `hvm` command on that host and optionally
-on your laptop. The README in the repository describes how to use HVM once
+This manual covers the first released version (phase 4b complete: build,
+run, `hvm exec`, `hvm ssh`, remote contexts, data disks, port forwarding,
+secrets). It installs `hvmd`, the root daemon, on one Linux host, and the
+`hvm` command on that host and optionally on your laptop. The README in the repository describes how to use HVM once
 it is installed; this manual stops at a working first workspace.
 
 Re-creating a workspace discards everything inside it. A workspace whose
@@ -227,6 +227,7 @@ code archive on the same Releases page, copy it to the host, and run the
 commands from the directory holding `examples/`.
 
 ```sh
+export GITHUB_TOKEN=x                    # the example's one secret, read from this variable; any value does
 hvm create -f examples/ubuntu/hvm.yaml   # builds ubuntu:24.04 with a hello service; the build streams
 hvm start demo                           # returns when the agent and the guest's sshd answer, under 30 s
 hvm exec demo -- id                      # uid=0(root) ...
@@ -240,6 +241,13 @@ so it takes a minute or two; later builds are cached. `hvm ls` shows the
 state and address, `hvm logs -f demo` the serial console, and
 `hvm inspect demo` everything as JSON, including `last_error` when a start
 failed.
+
+The example declares one secret, `GITHUB_TOKEN`, which its
+`hvm.secrets.yaml` reads from the variable of the same name; without the
+`export` the create fails with
+`hvm: secret GITHUB_TOKEN: variable GITHUB_TOKEN is not set`. The guest finds
+the value in `/run/hvm/secrets/GITHUB_TOKEN` and, since the example exports
+it, in login shells and `hvm exec`; the README describes secrets.
 
 To open a shell from an editor, add the ssh stanza once:
 
@@ -264,7 +272,7 @@ and point the editor's remote-SSH feature at `demo.default.hvm`.
 | `--poll-interval` | `2s` | how often running VMs are checked |
 | `--max-context` | 1 GiB | build context size limit |
 | `--max-workspaces`, `--max-vcpus`, `--max-memory-mib`, `--max-disk-gib` | unlimited | per-user quotas, counting stopped workspaces too |
-| `--max-sessions` | 32 | open exec and ssh sessions per user; 0 for unlimited |
+| `--max-sessions` | 32 | open exec, ssh and forward sessions per user; 0 for unlimited |
 
 To change them, override the unit's command line with a drop-in rather than
 editing the installed unit file, which the next `install.sh` replaces:

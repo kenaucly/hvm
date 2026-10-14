@@ -16,7 +16,7 @@ earlier phases parked. Update it when a phase starts or ends.
 | 3 | Remote contexts | Done 2026-10-13 |
 | 4a | Interactive shell: PTY exec, `hvm ssh`, guest user convention | Done 2026-10-13 |
 | 4b-1 | Durable disks: data disk, rebuild, resize | Done 2026-10-14 |
-| 4b-2 | Runtime: port forwarding, secrets | Not started |
+| 4b-2 | Runtime: port forwarding, secrets | Done 2026-10-14 |
 | 5 | Later: snapshots, egress policies, `devcontainer.json`, prebuilt bases, multi-host | Not started |
 
 Each phase gets its own design spec under `docs/superpowers/specs/` and plan
@@ -113,13 +113,25 @@ and a data disk is never dropped (README smoke checks 20 and 21).
 
 ### 4b-2: runtime
 
-Port forwarding and secrets delivery, designed separately now that rebuild has
-shipped, so that its protocol bump reaches existing workspaces through
-`hvm rebuild` instead of forcing re-creates. Done when working in a workspace
-daily is pleasant.
+Done; spec at `docs/superpowers/specs/2026-10-14-phase4b2-runtime-design.md`,
+plan at `docs/superpowers/plans/2026-10-14-phase4b2-runtime.md`. 4b-2 shipped
+`hvm forward [-R] NAME SPEC...`, a thin layer over the system `ssh -N` with
+`hvm ssh`'s `ProxyCommand`, keys and login user, forwarding laptop ports to
+the guest's loopback or, with `-R`, guest ports to the laptop's; and runtime
+secrets: `hvm.yaml` declares names and export flags, a machine-specific
+`hvm.secrets.yaml` kept out of git says where each value comes from (`env`,
+`file`, `command` or `value`), and the CLI resolves them at `hvm create`,
+`hvm rebuild` and `hvm secrets` without ever packing the secrets file into
+the build context. hvmd keeps the values in its root-only SQLite file and
+delivers them in the `Setup` request at every start, which bumped the
+protocol to 4, so a host reboot or a start from another machine needs no
+laptop; `hvm secrets` rotates them in a running workspace without a restart.
+In the guest each secret is a 0400 file under `/run/hvm/secrets` on a tmpfs,
+and the exported ones reach login shells through `/etc/profile.d` and every
+`hvm exec` (README smoke checks 22 to 25).
 
-yamux inside `dial-stdio` when port forwarding needs parallel streams: phase 3
-runs one request per ssh session, and a forwarded port needs several at once.
+Port forwarding rides the system ssh through `hvm forward`, one ssh session
+per command as `hvm ssh`, so yamux inside `dial-stdio` is not needed.
 
 ### 5: later
 

@@ -26,7 +26,7 @@ Out of scope: forwarding through the agent, yamux inside `dial-stdio`, a guest w
 
 - A SPEC is `PORT` or `LOCAL:REMOTE`. `8080` forwards laptop `127.0.0.1:8080` to guest `127.0.0.1:8080`; `8080:3000` to guest port 3000. Both ports are checked as 1 to 65535 before ssh runs, with `port must be 1 to 65535`; anything else, such as `a:b` or `1:2:3`, is `bad forward spec "1:2:3"; want PORT or LOCAL:REMOTE`. At least one SPEC is required (usage error).
 - `-R` reverses every SPEC of the command: `hvm forward -R demo 5432` makes guest `127.0.0.1:5432` reach laptop `127.0.0.1:5432`, and `5432:15432` makes guest 5432 reach laptop 15432. One command is one direction; run two for both.
-- Each SPEC becomes `-L 127.0.0.1:LOCAL:127.0.0.1:REMOTE` or `-R 127.0.0.1:REMOTE:127.0.0.1:LOCAL`. Arguments after `--` go to ssh unchanged, after the alias, as with `hvm ssh`, so a bind address or a Unix socket forward stays available through ssh's own `-L` and `-R`.
+- Each SPEC becomes `-L 127.0.0.1:LOCAL:127.0.0.1:REMOTE` or `-R 127.0.0.1:REMOTE:127.0.0.1:LOCAL`. Amended in 4b-2: a SPEC is listen-port:target-port in both directions, so the option string is the same with and without `-R`; under `-R` the guest listens on the first port and reaches the laptop's second. Arguments after `--` go to ssh unchanged, after the alias, as with `hvm ssh`, so a bind address or a Unix socket forward stays available through ssh's own `-L` and `-R`.
 - Before handing over, hvm prints one line per SPEC on stderr, `forwarding 127.0.0.1:8080 to demo:3000` or `forwarding demo:5432 to 127.0.0.1:5432`, and nothing else. A port already in use is ssh's error and a non-zero exit, which `ExitOnForwardFailure` guarantees.
 - A forward holds one connect session under the per-owner cap, as an `hvm ssh` does, and one ssh session on a remote context. The guest sshd drop-in is unchanged: `AllowTcpForwarding` stays at its default `yes`, `GatewayPorts` at `no`, so a reverse forward listens on the guest's loopback only.
 
@@ -61,8 +61,8 @@ DEPLOY_KEY:
 
 Rules, checked at load with strict field names as the rest of the YAML:
 
-- `name` matches `[A-Za-z_][A-Za-z0-9_]*`, is at most 64 bytes and unique in the list: `secrets[1].name: "my-token" is not a valid name; use letters, digits and _`, `secrets[2].name: GITHUB_TOKEN is declared twice`.
-- A source is exactly one of `env`, `file`, `command` or, in `hvm.secrets.yaml` only, `value`: `secret npmrc: one of env, file, command is required`, `secret npmrc: env and file given; use one`, `hvm.yaml: secret DEPLOY_KEY: value is not allowed here; put it in hvm.secrets.yaml`. `env` names a variable under the same character rules. `file` expands a leading `~` to the home directory and resolves a relative path against the directory of the file that names it. `command` is a non-empty string.
+- `name` matches `[A-Za-z_][A-Za-z0-9_]*`, is at most 64 bytes and unique in the list: `secrets[1].name: "my-token" is not a valid name; use letters, digits and _`, `secrets[2].name: GITHUB_TOKEN is declared twice`. Amended in 4b-2: the names `PATH`, `HOME`, `USER`, `LANG`, `TERM` and `HVM_WORKSPACE` are reserved, since the agent sets them for every exec; an exported value may not contain a NUL byte, since a shell cannot export one.
+- A source is exactly one of `env`, `file`, `command` or, in `hvm.secrets.yaml` only, `value`: `secret npmrc: one of env, file, command is required`, `secret npmrc: env and file given; use one`, `hvm.yaml: secret DEPLOY_KEY: value is not allowed here; put it in hvm.secrets.yaml`. `env` names a variable under the same character rules. `file` expands a leading `~` to the home directory and resolves a relative path against the directory of the file that names it. `command` is a non-empty string. Amended in 4b-2: an `env` source must name a valid variable; `hvm.yaml` reports `secrets[0].env: "a b" is not a valid variable name; use letters, digits and _`, the secrets file `secret npmrc: env "a b" is not a valid variable name; use letters, digits and _`; a name over 64 bytes is `secrets[0].name: NAME is longer than 64 bytes`; the two-sources message carries no `secrets[i]` prefix in either file.
 - `export` is a boolean, default false, and lives in `hvm.yaml` only: whether a secret is a variable inside the guest is a property of the workspace, not of the machine that supplies the value. `hvm.secrets.yaml` entries carry a source and nothing else.
 - An entry in `hvm.secrets.yaml` whose name `hvm.yaml` does not declare is an error, so a typo cannot drop a secret silently: `hvm.secrets.yaml: secret DEPLOY_KEY is not declared in hvm.yaml`.
 
@@ -70,7 +70,7 @@ Resolution, per declared name, first match wins: the `hvm.secrets.yaml` entry, t
 
 - `env`: the variable's value; unset or empty fails with `secret GITHUB_TOKEN: variable GH_TOKEN_WORK is not set`.
 - `file`: the file's bytes; `secret npmrc: open /home/me/.npmrc: no such file or directory`.
-- `command`: run as `sh -c COMMAND` on the laptop with stdin from `/dev/null`, stderr passed through, and the YAML's directory as the working directory; stdout minus one trailing newline is the value. Failures: `secret OPENAI_API_KEY: command exited with status 1`, `secret OPENAI_API_KEY: command printed nothing`.
+- `command`: run as `sh -c COMMAND` on the laptop with stdin from `/dev/null`, stderr passed through, and the YAML's directory as the working directory; stdout minus one trailing newline is the value. Failures: `secret OPENAI_API_KEY: command exited with status 1`, `secret OPENAI_API_KEY: command printed nothing`. Amended in 4b-2: a command that cannot be started or that a signal killed is reported as `secret X: command: <error>`.
 - `value`: the string as given.
 - A value is at most 64 KiB and a workspace's set at most 1 MiB in values: `secret DEPLOY_KEY: 70 KiB is over the 64 KiB limit`, `secrets: 1.2 MiB in all is over the 1 MiB limit`. hvmd checks the same limits again.
 
@@ -102,7 +102,7 @@ type Secret struct {
 }
 ```
 
-and its meaning becomes "make the guest match this": mount what is not mounted, write exactly this secret set. The reply is `Done` or `Error` as before, and a repeated `Setup` is still answered with `Done`. No frame type is added or removed. `wire.Protocol` is 4; the compatibility story is 4b-1's unchanged: hvmd refuses an agent announcing another protocol at `hvm start` (`agent: protocol 3 not supported; run hvm rebuild`), `exec` and `ssh` (`guest unreachable: protocol 3 not supported; run hvm rebuild`), and `hvm rebuild` bakes the new agent.
+and its meaning becomes "make the guest match this": mount what is not mounted, write exactly this secret set. The reply is `Done` or `Error` as before, and a repeated `Setup` is still answered with `Done`. No frame type is added or removed. `wire.Protocol` is 4; the compatibility story is 4b-1's unchanged: hvmd refuses an agent announcing another protocol at `hvm start` (`agent: protocol 3 not supported; run hvm rebuild`), `exec` and `ssh` (`guest unreachable: protocol 3 not supported; run hvm rebuild`), and `hvm rebuild` bakes the new agent. Amended in 4b-2: protocol 4 also raises the frame limit, `wire.MaxPayload`, to 2 MiB so a `Setup` carrying a full secret set fits one frame; `Stdin`, `Stdout` and `Stderr` stay in 64 KiB chunks, `wire.ChunkSize`.
 
 ## The agent (`agent`, `cmd/hvm-agent`)
 
@@ -111,7 +111,7 @@ and its meaning becomes "make the guest match this": mount what is not mounted, 
 - `/run/hvm` is created root-owned with mode 0755, and `/run/hvm/secrets` under it with mode 0700, owned by the request's user, resolved through the guest's passwd file by the agent's existing `lookupUser`; `""` is root. An unknown user is `user dev: unknown user`.
 - Before the first write the agent checks with `statfs` that `/run` is a tmpfs, which it is under systemd on every image HVM boots; otherwise `setup failed: /run is not a tmpfs` and nothing is written, so a secret never reaches the root disk even on an odd image.
 - Each secret is written to a temporary file in the directory, mode 0400, owned by the user, and renamed to `/run/hvm/secrets/NAME`, so a rotated value is replaced without a window where it is missing or half-written. Any file in the directory the set does not name is removed. An empty set empties the directory and removes the env file.
-- Exported secrets also go to `/run/hvm/env`, mode 0400, same owner, written the same way: one `export NAME='value'` line each, with every `'` in the value written as `'\''`, so a multi-line key exports correctly. No exported secret, no file.
+- Exported secrets also go to `/run/hvm/env`, mode 0400, same owner, written the same way: one `export NAME='value'` line each, with every `'` in the value written as `'\''`, so a multi-line key exports correctly. No exported secret, no file. Amended in 4b-2: `/run/hvm/env` is root-owned, group the default user's gid, mode 0440, so the user can read and source it but cannot change what root login shells and `hvm exec` trust; the secret files stay user-owned 0400.
 - Errors name the secret and the step: `secret npmrc: write: no space left on device`.
 - `hvm exec` sees exported secrets: when the agent runs a command it reads `/run/hvm/env` back, parses its own format, and appends the variables to the fixed environment it builds today. Reading the file rather than remembering the set means an agent restarted by systemd mid-life exports correctly. A missing file is no variables.
 
@@ -120,14 +120,14 @@ The provisioning layer adds `/etc/profile.d/hvm-secrets.sh`, which sources `/run
 ## hvmd (`manager`, `daemon`, `guest`)
 
 - `Start` loads the workspace's rows and puts them, with the default user, in the `Setup` it already sends; there is no new stage and no new timeout. The stage named `data disk` in the deadline message becomes `setup`, as in `setup did not answer within 30s`; an agent error reads `agent: setup failed: <message>` as today.
-- `Manager.SetSecrets(ctx, owner, name, secrets) (api.Workspace, error)` takes the workspace lock as `Start` and `Stop` do, so it never interleaves with a boot and a concurrent start makes it fail with the existing busy error; checks the size limits (`ErrInvalid`, 400); replaces the rows; then, if the workspace is running, sends the same `Setup` a start would send, mounts included, under the usual reply timeout, and returns the workspace. A delivery failure after the rows are replaced is `secrets stored; delivery failed: <message>; they apply at the next start` (`ErrGuest`, 502), since the store is the truth and the next boot delivers it. A stopped workspace just stores.
+- `Manager.SetSecrets(ctx, owner, name, secrets) (api.Workspace, error)` takes the workspace lock as `Start` and `Stop` do, so it never interleaves with a boot and a concurrent start makes it fail with the existing busy error; checks the size limits (`ErrInvalid`, 400); replaces the rows; then, if the workspace is running, sends the same `Setup` a start would send, mounts included, under the usual reply timeout, and returns the workspace. A delivery failure after the rows are replaced is `secrets stored; delivery failed: <message>; they apply at the next start` (`ErrGuest`, 502), since the store is the truth and the next boot delivers it. A stopped workspace just stores. Amended in 4b-2: the daemon accepts a 2 MiB body on the secrets route and a 2 MiB spec part on create and rebuild, since a 1 MiB set is about 1.4 MiB as base64 JSON.
 - `Create` stores the request's secrets with the row. `Rebuild` replaces them from the spec it was given, because it re-resolves the whole YAML anyway. `Resize` leaves them alone; the README says resize changes sizes, DNS and the mount, and secrets change through `hvm secrets` and `hvm rebuild`.
 - `guest.Setup` gains the secrets and the user as parameters; `guesttest` records the `Setup` it received so manager tests can assert on it.
 
 ## CLI (`cmd/hvm`, `client`)
 
 - `hvm secrets -f hvm.yaml [--secrets FILE]`: the name comes from the YAML as with `resize`; the CLI loads both files, resolves, calls `PUT .../secrets`, and prints `secrets of demo updated` and, when the workspace was running, `delivered` on the next line. The resolve errors above are printed as `hvm: <message>` and exit 1 before anything is sent.
-- `hvm create -f hvm.yaml [--secrets FILE]` and `hvm rebuild -f hvm.yaml [--secrets FILE]` resolve before the build context is packed, so a missing variable fails fast. `loadBuildSpec` gains the resolved list.
+- `hvm create -f hvm.yaml [--secrets FILE]` and `hvm rebuild -f hvm.yaml [--secrets FILE]` resolve before the build context is packed, so a missing variable fails fast. `loadBuildSpec` gains the resolved list. Amended in 4b-2: create and rebuild never pack the secrets file into the build context, whether it is the default `hvm.secrets.yaml` next to `hvm.yaml` or the `--secrets` file, when it lies under `build.context`; `.dockerignore` is not needed for it.
 - `hvm inspect` shows `secrets` as the API returns it. `hvm ls` shows nothing about secrets.
 - `hvm forward` as above. The usage text gains both commands.
 
@@ -140,6 +140,9 @@ The provisioning layer adds `/etc/profile.d/hvm-secrets.sh`, which sources `/run
 | CLI | forward of a stopped or keyless workspace | `hvm ssh`'s messages |
 | CLI | invalid name | `secrets[1].name: "my-token" is not a valid name; use letters, digits and _` |
 | CLI | duplicate name | `secrets[2].name: GITHUB_TOKEN is declared twice` |
+| CLI | name too long | Amended in 4b-2: `secrets[0].name: NAME is longer than 64 bytes` |
+| CLI | invalid env variable in hvm.yaml | Amended in 4b-2: `secrets[0].env: "a b" is not a valid variable name; use letters, digits and _` |
+| CLI | invalid env variable in hvm.secrets.yaml | Amended in 4b-2: `secret npmrc: env "a b" is not a valid variable name; use letters, digits and _` |
 | CLI | no source | `secret npmrc: one of env, file, command is required` |
 | CLI | two sources | `secret npmrc: env and file given; use one` |
 | CLI | inline value in hvm.yaml | `hvm.yaml: secret DEPLOY_KEY: value is not allowed here; put it in hvm.secrets.yaml` |
@@ -167,7 +170,7 @@ The provisioning layer adds `/etc/profile.d/hvm-secrets.sh`, which sources `/run
 ## Security notes
 
 - Values rest in plaintext in hvmd's SQLite file, which is root-owned and readable by nobody else. Encrypting them with a key next to the database would protect nothing from root, who can read the guest's memory anyway, and root is the only reader. Other users on the host see only names and export flags, through routes that already filter by owner.
-- Inside the guest, secrets live on a tmpfs, owned by the default user with mode 0400, so another guest user cannot read them and a root disk image never contains them. A guest `reboot` or `hvm stop` discards the tmpfs; the next start delivers again from the store.
+- Inside the guest, secrets live on a tmpfs, owned by the default user with mode 0400, so another guest user cannot read them and a root disk image never contains them. A guest `reboot` or `hvm stop` discards the tmpfs; the next start delivers again from the store. Amended in 4b-2: a default user whose primary group is shared, such as `users`, lets the other members of that group read `/run/hvm/env`; Debian and Ubuntu give each user a group of its own.
 - A non-login shell does not source profile.d, so `ssh demo.ctx.hvm cmd` and a service's shell see the variables only through `bash -l` or by sourcing `/run/hvm/env`; a shell already open keeps the values it exported at login until the next login, while the files change at once. Shells that do not read profile.d, such as fish, source the file in their own config. The README states all three.
 - `hvm forward -R` lets the guest reach a laptop port on purpose; the host itself stays unreachable from guests as before, since the forward is the laptop's ssh listening inside the guest.
 - The command source runs arbitrary laptop commands from a YAML the user wrote or cloned; the README says to read a cloned `hvm.yaml` before running it, as one would a Makefile.
