@@ -108,7 +108,7 @@ ssh -o ProxyCommand=hvm [--context X] dial-guest NAME
 ```
 Host demo.default.hvm
     User root
-    ProxyCommand hvm dial-guest demo
+    ProxyCommand /usr/local/bin/hvm --context default dial-guest demo
     HostKeyAlias demo.default.hvm
     UserKnownHostsFile /home/me/.config/hvm/ssh/known_hosts
     StrictHostKeyChecking yes

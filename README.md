@@ -93,9 +93,10 @@ workspaces; `hvm ls` as root lists everyone's, with an OWNER column, which
 is always shown through a context, where the local uid says nothing about the
 user the context logs in as.
 
-`hvm start` returns once the guest agent has answered, which is as soon as
-systemd has mounted the root disk; a command run right after it may find the
-network still coming up. `exec` runs the command without a terminal unless
+`hvm start` returns once the guest agent has answered and the guest's sshd
+accepts a connection through it, within 30 s, so a `running` workspace takes
+`hvm ssh` at once; a command run right after it may find the network still
+coming up. `exec` runs the command without a terminal unless
 `-t` is given, which needs a terminal on `hvm`'s stdin and stdout. The
 command's flags are never parsed by `hvm` because `--` is required; `hvm`
 exits with the command's code, 125 when the agent refuses the command, the
@@ -232,8 +233,9 @@ repository root:
 
 1. `hvm create -f examples/ubuntu/hvm.yaml` bakes the agent in: the build log
    shows `COPY hvm-agent` and `RUN systemctl enable hvm-agent`.
-2. `hvm start demo` returns once the agent has answered, within 30 s; if it
-   never does, the start fails with the reason in `last_error`
+2. `hvm start demo` returns once the agent has answered and the guest's sshd
+   accepts a connection through it, within 30 s; if it never does, the start
+   fails with the reason in `last_error`
    (`hvm inspect demo`) and the boot in `console.log`.
 3. `hvm exec demo -- id` prints `uid=0(root) gid=0(root) groups=0(root)`.
 4. `hvm exec demo -- sh -c 'exit 3'` exits 3.
@@ -306,10 +308,12 @@ Measured in phase 1 on the development KVM host (Firecracker v1.17.0, kernel
 - Workspaces created before phase 4a-2 cannot start: an agent speaking
   protocol 1 fails `hvm start` with `agent: protocol 1 not supported`, an
   image without sshd with `agent: sshd did not answer within 30s`; remove and
-  re-create them (rebuild arrives in 4b). One that was running when hvmd was
-  upgraded stays `running` and every exec fails with
-  `guest unreachable: protocol 1 not supported` until `hvm stop`; then remove
-  and re-create it.
+  re-create them (rebuild arrives in 4b). A pre-4a one that was running when
+  hvmd was upgraded stays `running` and every exec fails with
+  `guest unreachable: protocol 1 not supported` until `hvm stop`; a 4a-1 one
+  keeps working for `hvm exec`, and `hvm ssh` fails with
+  `hvm: workspace NAME has no host key; re-create it`. Then remove and
+  re-create it.
 - An image whose `USER` is numeric, such as `USER 1001`, makes `hvm ssh`
   pass `-l 1001`, which sshd rejects because it looks users up by name; pass
   `--user NAME` or set a context `user`. The create still checks that the
