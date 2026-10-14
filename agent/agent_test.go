@@ -556,13 +556,13 @@ func TestServeIgnoresStdinAfterEOF(t *testing.T) {
 	assert.NoError(t, waitDone(t, done))
 }
 
-func TestServeOutputChunksFitMaxPayload(t *testing.T) {
+func TestServeOutputChunksFitChunkSize(t *testing.T) {
 	r := newFakeRunner()
 	_, enc, dec, done := session(t, r)
 	sendExec(t, enc, wire.ExecRequest{Argv: []string{"yes"}})
 	waitStarted(t, r)
 
-	input := make([]byte, 3*wire.MaxPayload)
+	input := make([]byte, 3*wire.ChunkSize)
 	for i := range input {
 		input[i] = byte(i % 251)
 	}
@@ -575,7 +575,7 @@ func TestServeOutputChunksFitMaxPayload(t *testing.T) {
 	for got.Len() < len(input) {
 		f := readFrameSkippingCredit(t, dec)
 		require.Equal(t, wire.TypeStdout, f.Type)
-		require.LessOrEqual(t, len(f.Payload), wire.MaxPayload)
+		require.LessOrEqual(t, len(f.Payload), wire.ChunkSize)
 		got.Write(f.Payload)
 	}
 	assert.Equal(t, input, got.Bytes())
@@ -637,8 +637,8 @@ func TestServeDisconnectWhileStdinBlockedTerminates(t *testing.T) {
 	// still see the disconnect.
 	sent := make(chan error, 1)
 	go func() {
-		chunk := bytes.Repeat([]byte("y\n"), wire.MaxPayload/2)
-		for range wire.StdinWindow / wire.MaxPayload {
+		chunk := bytes.Repeat([]byte("y\n"), wire.ChunkSize/2)
+		for range wire.StdinWindow / wire.ChunkSize {
 			if err := enc.Write(wire.Frame{Type: wire.TypeStdin, Payload: chunk}); err != nil {
 				sent <- err
 				return
@@ -735,7 +735,7 @@ func TestServeGrantsMoreAfterConsumption(t *testing.T) {
 	readCredit(t, dec)
 	waitStarted(t, r)
 	p := r.proc
-	chunk := bytes.Repeat([]byte("x"), wire.MaxPayload)
+	chunk := bytes.Repeat([]byte("x"), wire.ChunkSize)
 	// 64 KiB in one frame; the fake's stdin must be drained for write to proceed.
 	go func() { _, _ = io.CopyN(io.Discard, p.stdinR, int64(wire.CreditStep)) }()
 	require.NoError(t, enc.Write(wire.Frame{Type: wire.TypeStdin, Payload: chunk}))
@@ -753,8 +753,8 @@ func TestServeWindowExceededIsError(t *testing.T) {
 	readCredit(t, dec)
 	waitStarted(t, r)
 	p := r.proc
-	chunk := bytes.Repeat([]byte("x"), wire.MaxPayload)
-	for i := 0; i < wire.StdinWindow/wire.MaxPayload; i++ {
+	chunk := bytes.Repeat([]byte("x"), wire.ChunkSize)
+	for i := 0; i < wire.StdinWindow/wire.ChunkSize; i++ {
 		require.NoError(t, enc.Write(wire.Frame{Type: wire.TypeStdin, Payload: chunk}))
 	}
 	require.NoError(t, enc.Write(wire.Frame{Type: wire.TypeStdin, Payload: []byte("y")})) // 256 KiB + 1

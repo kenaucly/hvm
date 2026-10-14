@@ -228,14 +228,14 @@ func (w *window) close() {
 }
 
 // sendStdin copies stdin, unless nil, to enc as Stdin frames, each at most
-// wire.MaxPayload bytes and within the credit win holds, then sends
+// wire.ChunkSize bytes and within the credit win holds, then sends
 // StdinEOF. It waits for credit before each read, so a reader is not read
 // further than the agent accepts. A read error other than io.EOF also ends
 // the input with StdinEOF. A write error or the window closing ends it
 // silently: the session is over and Exec reports why.
 func sendStdin(enc *wire.Encoder, stdin io.Reader, win *window) {
 	if stdin != nil {
-		buf := make([]byte, wire.MaxPayload)
+		buf := make([]byte, wire.ChunkSize)
 		for {
 			k, ok := win.wait(len(buf))
 			if !ok {

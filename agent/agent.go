@@ -476,10 +476,10 @@ func (q *stdinQueue) stopCredits() {
 }
 
 // copyOutput sends what r yields as frames of type t, each at most
-// wire.MaxPayload long. Once the connection fails it keeps draining r so the
+// wire.ChunkSize long. Once the connection fails it keeps draining r so the
 // command never blocks on a full pipe.
 func copyOutput(enc *wire.Encoder, t wire.Type, r io.Reader) {
-	buf := make([]byte, wire.MaxPayload)
+	buf := make([]byte, wire.ChunkSize)
 	for {
 		n, err := r.Read(buf)
 		if n > 0 {

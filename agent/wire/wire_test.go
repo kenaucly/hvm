@@ -3,6 +3,7 @@ package wire
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"testing"
 
@@ -68,7 +69,7 @@ func TestEncoderRefusesOversizedPayload(t *testing.T) {
 }
 
 func TestDecoderRefusesOversizedLength(t *testing.T) {
-	hdr := []byte{5, 0, 1, 0, 1} // length 65537
+	hdr := []byte{5, 0, 32, 0, 1} // length 2 MiB plus one, MaxPayload+1
 	_, err := NewDecoder(bytes.NewReader(hdr)).Read()
 	assert.ErrorIs(t, err, ErrFrameTooLarge)
 }
@@ -153,4 +154,26 @@ func TestControlPayloadsRoundTrip(t *testing.T) {
 	assert.Nil(t, f.Payload)
 
 	assert.Equal(t, 65536, CreditStep)
+}
+
+func TestFrameAndChunkSizes(t *testing.T) {
+	assert.Equal(t, 2<<20, MaxPayload)
+	assert.Equal(t, 64<<10, ChunkSize)
+}
+
+// TestFullSecretSetFitsOneFrame pins that a Setup at the secret limits, 1
+// MiB of values in 64 KiB secrets, base64 in JSON, fits in one frame.
+func TestFullSecretSetFitsOneFrame(t *testing.T) {
+	var req Setup
+	for i := range 16 {
+		req.Secrets = append(req.Secrets, Secret{Name: fmt.Sprintf("SECRET_%02d", i), Export: true, Value: bytes.Repeat([]byte{0xff}, 64<<10)})
+	}
+	req.Mounts = []Mount{{Label: "hvm-data", Path: "/home"}}
+	var buf bytes.Buffer
+	require.NoError(t, NewEncoder(&buf).WriteJSON(TypeSetup, req))
+	f, err := NewDecoder(&buf).Read()
+	require.NoError(t, err)
+	var got Setup
+	require.NoError(t, f.Unmarshal(&got))
+	assert.Equal(t, req, got)
 }

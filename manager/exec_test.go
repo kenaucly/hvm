@@ -61,9 +61,9 @@ func TestExecRejectsOversizedRequest(t *testing.T) {
 	f := newFixture(t)
 	f.running(t, 1000, "demo")
 	before := f.agent.Connections() // Start's readiness probes
-	_, err := f.m.Exec(ctx, 1000, "demo", wire.ExecRequest{Argv: []string{"echo", strings.Repeat("x", 70<<10)}})
+	_, err := f.m.Exec(ctx, 1000, "demo", wire.ExecRequest{Argv: []string{"echo", strings.Repeat("x", 2<<20)}})
 	assert.ErrorIs(t, err, ErrInvalid)
-	assert.EqualError(t, err, "invalid request: exec: request over 65536 bytes")
+	assert.EqualError(t, err, "invalid request: exec: request over 2097152 bytes")
 	assert.Equal(t, before, f.agent.Connections(), "not dialed")
 }
 

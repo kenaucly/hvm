@@ -187,7 +187,7 @@ func captureLog(t *testing.T) *lockedBuffer {
 func TestExecOversizedGuestFrameEndsStream(t *testing.T) {
 	logs := captureLog(t)
 	stream, guest := upgraded(t)
-	_, err := guest.Write([]byte{5, 0, 1, 0, 1}) // Stdout of 65537 bytes, one over MaxPayload
+	_, err := guest.Write([]byte{5, 0, 32, 0, 1}) // Stdout of 2 MiB plus one byte, one over MaxPayload
 	require.NoError(t, err)
 	err = errWithin(t, func() error { _, err := wire.NewDecoder(stream).Read(); return err })
 	assert.ErrorIs(t, err, io.EOF, "the client sees the stream end, not a frame")
@@ -200,7 +200,7 @@ func TestExecOversizedGuestFrameEndsStream(t *testing.T) {
 
 func TestExecOversizedClientFrameEndsStream(t *testing.T) {
 	stream, guest := upgraded(t)
-	_, err := stream.Write([]byte{3, 0, 1, 0, 1}) // Stdin of 65537 bytes, one over MaxPayload
+	_, err := stream.Write([]byte{3, 0, 32, 0, 1}) // Stdin of 2 MiB plus one byte, one over MaxPayload
 	require.NoError(t, err)
 	err = errWithin(t, func() error { _, err := guest.Read(make([]byte, 1)); return err })
 	assert.Error(t, err, "the guest end is closed without receiving the frame")

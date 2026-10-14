@@ -30,8 +30,12 @@ const (
 	Protocol = 4
 	// Port is the agent's vsock port.
 	Port uint32 = 1024
-	// MaxPayload is the longest payload a Decoder accepts or an Encoder sends.
-	MaxPayload = 64 << 10
+	// MaxPayload is the longest payload a Decoder accepts or an Encoder
+	// sends. A Setup carrying a full secret set needs it.
+	MaxPayload = 2 << 20
+	// ChunkSize is the most bytes of Stdin, Stdout or Stderr one frame
+	// carries, and the unit the stdin credit window is counted in.
+	ChunkSize = 64 << 10
 )
 
 // Stdin flow control, in bytes.
@@ -46,7 +50,7 @@ const (
 const headerLen = 5
 
 // ErrFrameTooLarge reports a payload over MaxPayload.
-var ErrFrameTooLarge = errors.New("frame payload over 64 KiB")
+var ErrFrameTooLarge = errors.New("frame payload over 2 MiB")
 
 // Type identifies a frame. The Decoder does not check it: an unknown type is
 // the consumer's business.

@@ -118,9 +118,9 @@ func TestExecNilStdinSendsEOFAtOnce(t *testing.T) {
 }
 
 func TestExecChunksLargeStdin(t *testing.T) {
-	input := bytes.Repeat([]byte("0123456789abcdef"), (3*wire.MaxPayload)/16)
+	input := bytes.Repeat([]byte("0123456789abcdef"), (3*wire.ChunkSize)/16)
 	input = append(input, 'z')
-	require.Len(t, input, 3*wire.MaxPayload+1)
+	require.Len(t, input, 3*wire.ChunkSize+1)
 	var got bytes.Buffer
 	frames := 0
 	c := execStub(t, func(_ wire.ExecRequest, conn net.Conn) {
@@ -133,7 +133,7 @@ func TestExecChunksLargeStdin(t *testing.T) {
 				break
 			}
 			require.Equal(t, wire.TypeStdin, f.Type)
-			assert.LessOrEqual(t, len(f.Payload), wire.MaxPayload)
+			assert.LessOrEqual(t, len(f.Payload), wire.ChunkSize)
 			got.Write(f.Payload)
 			frames++
 		}
@@ -188,7 +188,7 @@ func TestExecOversizedFrameIsConnectionLost(t *testing.T) {
 	})
 	_, err := c.Exec(ctx, "demo", wire.ExecRequest{Argv: []string{"true"}}, nil, io.Discard, io.Discard)
 	assert.ErrorIs(t, err, ErrConnectionLost)
-	assert.ErrorContains(t, err, "connection to guest lost: frame payload over 64 KiB")
+	assert.ErrorContains(t, err, "connection to guest lost: frame payload over 2 MiB")
 }
 
 func TestExecMalformedExitIsError(t *testing.T) {
