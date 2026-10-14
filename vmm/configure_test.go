@@ -28,6 +28,15 @@ func TestConfigureOrder(t *testing.T) {
 	assert.JSONEq(t, `{"iface_id":"eth0","guest_mac":"06:00:AC:10:00:02","host_dev_name":"hvm0"}`, srv.At(3).Body)
 	assert.JSONEq(t, `{"guest_cid":3,"uds_path":"/run/vsock.socket"}`, srv.At(4).Body)
 	assert.JSONEq(t, `{"action_type":"InstanceStart"}`, srv.At(5).Body)
+	assert.NotContains(t, srv.Lines(), "PUT /drives/data", "no data drive without DataDisk")
+}
+
+func TestConfigureAttachesDataDisk(t *testing.T) {
+	srv := fcapitest.NewRecorder(t, 204)
+	cfg := MachineConfig{VCPUs: 2, MemoryMiB: 2048, BootArgs: "x", Tap: "hvm0", MAC: "06:00:AC:10:00:02", VsockPath: VsockInJail, DataDisk: true}
+	require.NoError(t, Configure(ctx, fcapi.New(srv.Socket), cfg))
+	assert.Equal(t, []string{"PUT /machine-config", "PUT /boot-source", "PUT /drives/rootfs", "PUT /drives/data", "PUT /network-interfaces/eth0", "PUT /vsock", "PUT /actions"}, srv.Lines())
+	assert.JSONEq(t, `{"drive_id":"data","path_on_host":"/data.ext4","is_root_device":false,"is_read_only":false}`, srv.At(3).Body)
 }
 
 func TestConfigureWithoutVsock(t *testing.T) {

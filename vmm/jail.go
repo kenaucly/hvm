@@ -25,6 +25,9 @@ const (
 	RootfsInJail = "/rootfs.ext4"
 )
 
+// DataInJail is the data disk's path as Firecracker sees it.
+const DataInJail = "/data.ext4"
+
 // socketInJail is the Firecracker API socket path inside the chroot.
 const socketInJail = "/run/firecracker.socket"
 
@@ -43,6 +46,7 @@ type JailConfig struct {
 	UID, GID       int
 	KernelPath     string // on the host
 	RootfsPath     string // on the host; hard-linked into the jail and, as root, chowned to UID:GID
+	DataPath       string // on the host; hard-linked into the jail and, as root, chowned to UID:GID; empty means no data disk
 }
 
 // Jail is the host-side layout of a jailer chroot.
@@ -116,16 +120,18 @@ func JailFor(cfg JailConfig) (*Jail, error) {
 
 // PrepareJail lays out a fresh chroot for cfg, replacing any previous one, with
 // the kernel and root disk linked (or copied across filesystems) inside it
-// and an empty LogPath file, mode 0600. When running as root it hands the run
-// directory, the root disk and the log file to cfg.UID:cfg.GID. The kernel is
-// never chowned or chmodded: the link shares its inode with the host copy
-// every VM uses.
+// and an empty LogPath file, mode 0600. When cfg.DataPath is set, the data
+// disk is placed at DataInJail the same way as the root disk. When running as
+// root it hands the run directory, the root disk, the data disk and the log
+// file to cfg.UID:cfg.GID. The kernel is never chowned or chmodded: the link
+// shares its inode with the host copy every VM uses.
 //
-// The root disk, by contrast, is hard-linked when it can be, so chowning it
-// changes the owner of the caller's cfg.RootfsPath itself. If PrepareJail fails
-// part way it leaves Dir behind; the next PrepareJail or RemoveJail for the
-// same config removes it. A cfg that fails validation returns ErrInvalidJail
-// before anything on disk is touched.
+// The root and data disks, by contrast, are hard-linked when they can be, so
+// chowning them changes the owner of the caller's cfg.RootfsPath and
+// cfg.DataPath themselves. If PrepareJail fails part way it leaves Dir behind;
+// the next PrepareJail or RemoveJail for the same config removes it. A cfg
+// that fails validation returns ErrInvalidJail before anything on disk is
+// touched.
 func PrepareJail(cfg JailConfig) (*Jail, error) {
 	j, err := JailFor(cfg)
 	if err != nil {
@@ -145,11 +151,19 @@ func PrepareJail(cfg JailConfig) (*Jail, error) {
 	if err := linkOrCopy(cfg.RootfsPath, rootfs); err != nil {
 		return nil, fmt.Errorf("place rootfs in jail: %w", err)
 	}
+	owned := []string{run, rootfs}
+	if cfg.DataPath != "" {
+		data := filepath.Join(j.Root, DataInJail)
+		if err := linkOrCopy(cfg.DataPath, data); err != nil {
+			return nil, fmt.Errorf("place data disk in jail: %w", err)
+		}
+		owned = append(owned, data)
+	}
 	if err := createEmpty(j.LogPath, 0o600); err != nil {
 		return nil, fmt.Errorf("create firecracker log: %w", err)
 	}
 	if os.Geteuid() == 0 {
-		for _, p := range []string{run, rootfs, j.LogPath} {
+		for _, p := range append(owned, j.LogPath) {
 			if err := os.Chown(p, cfg.UID, cfg.GID); err != nil {
 				return nil, fmt.Errorf("chown jail: %w", err)
 			}

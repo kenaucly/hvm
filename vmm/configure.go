@@ -14,6 +14,7 @@ type MachineConfig struct {
 	Tap       string // host tap device backing the guest's eth0
 	MAC       string // guest MAC of eth0
 	VsockPath string // uds_path of the vsock device as Firecracker sees it; empty means no device
+	DataDisk  bool   // attach DataInJail as drive "data"
 }
 
 // GuestCID is the vsock context ID of every guest; each VM has its own
@@ -30,9 +31,9 @@ func DefaultBootArgs(goarch string) string {
 	return args
 }
 
-// Configure sets up the machine, boot source, root drive, network interface
-// (eth0) and, when cfg.VsockPath is set, the vsock device, then starts the
-// VM. The API must be ready.
+// Configure sets up the machine, boot source, root drive, when cfg.DataDisk is
+// set the data drive, the network interface (eth0) and, when cfg.VsockPath is
+// set, the vsock device, then starts the VM. The API must be ready.
 func Configure(ctx context.Context, api *fcapi.Client, cfg MachineConfig) error {
 	if err := api.PutMachineConfig(ctx, fcapi.MachineConfig{VCPUCount: cfg.VCPUs, MemSizeMiB: cfg.MemoryMiB}); err != nil {
 		return err
@@ -42,6 +43,11 @@ func Configure(ctx context.Context, api *fcapi.Client, cfg MachineConfig) error 
 	}
 	if err := api.PutDrive(ctx, fcapi.Drive{DriveID: "rootfs", PathOnHost: RootfsInJail, IsRootDevice: true, IsReadOnly: false}); err != nil {
 		return err
+	}
+	if cfg.DataDisk {
+		if err := api.PutDrive(ctx, fcapi.Drive{DriveID: "data", PathOnHost: DataInJail, IsRootDevice: false, IsReadOnly: false}); err != nil {
+			return err
+		}
 	}
 	if err := api.PutNetworkInterface(ctx, fcapi.NetworkInterface{IfaceID: "eth0", GuestMAC: cfg.MAC, HostDevName: cfg.Tap}); err != nil {
 		return err

@@ -100,6 +100,30 @@ func TestPrepareJailLinksResources(t *testing.T) {
 	assert.True(t, os.SameFile(srcInfo, jailInfo), "kernel should be hard-linked")
 }
 
+func TestPrepareJailPlacesDataDisk(t *testing.T) {
+	base := t.TempDir()
+	kernel, rootfs := writeSources(t)
+	data := filepath.Join(filepath.Dir(rootfs), "data.ext4")
+	require.NoError(t, os.WriteFile(data, []byte("d"), 0o644))
+
+	j, err := PrepareJail(JailConfig{ID: "demo", FirecrackerBin: "/x/firecracker", ChrootBase: base, UID: 10000, GID: 10000, KernelPath: kernel, RootfsPath: rootfs, DataPath: data})
+	require.NoError(t, err)
+	inJail := filepath.Join(j.Root, "data.ext4")
+	assert.Equal(t, inJail, filepath.Join(j.Root, DataInJail))
+	srcInfo, err := os.Stat(data)
+	require.NoError(t, err)
+	jailInfo, err := os.Stat(inJail)
+	require.NoError(t, err)
+	assert.True(t, os.SameFile(srcInfo, jailInfo), "data disk should be hard-linked")
+	if os.Geteuid() == 0 {
+		assertOwner(t, inJail, 10000, 10000)
+	}
+
+	j, err = PrepareJail(JailConfig{ID: "demo", FirecrackerBin: "/x/firecracker", ChrootBase: base, KernelPath: kernel, RootfsPath: rootfs})
+	require.NoError(t, err)
+	assert.NoFileExists(t, filepath.Join(j.Root, "data.ext4"), "no data disk without DataPath")
+}
+
 func TestPrepareJailLeavesKernelOwnerAlone(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("needs root")
