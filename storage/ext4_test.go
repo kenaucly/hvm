@@ -17,7 +17,7 @@ func TestMakeExt4RejectsTooSmallDisk(t *testing.T) {
 	root := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(root, "big"), make([]byte, 900<<10), 0o644)) // 900 KiB
 	f := &run.Fake{}
-	err := MakeExt4(ctx, f, root, filepath.Join(t.TempDir(), "r.ext4"), 1<<20) // 1 MiB
+	err := MakeExt4(ctx, f, root, filepath.Join(t.TempDir(), "r.ext4"), 1<<20, RootOptions) // 1 MiB
 	require.ErrorIs(t, err, ErrDiskTooSmall)
 	assert.Empty(t, f.Calls)
 }
@@ -25,11 +25,18 @@ func TestMakeExt4RejectsTooSmallDisk(t *testing.T) {
 func TestMakeExt4Command(t *testing.T) {
 	f := &run.Fake{}
 	out := filepath.Join(t.TempDir(), "r.ext4")
-	require.NoError(t, MakeExt4(ctx, f, "/tmp/root", out, 64<<20)) // 64 MiB: a sparse file this small works on tmpfs and quota-limited CI runners
+	require.NoError(t, MakeExt4(ctx, f, "/tmp/root", out, 64<<20, RootOptions)) // 64 MiB: a sparse file this small works on tmpfs and quota-limited CI runners
 	assert.Equal(t, []string{"mkfs.ext4 -F -q -L hvm-root -E root_owner=0:0 -d /tmp/root " + out}, f.Calls)
 	fi, err := os.Stat(out)
 	require.NoError(t, err)
 	assert.EqualValues(t, 64<<20, fi.Size())
+}
+
+func TestMakeExt4DataOptions(t *testing.T) {
+	f := &run.Fake{}
+	out := filepath.Join(t.TempDir(), "d.ext4")
+	require.NoError(t, MakeExt4(ctx, f, "/tmp/seed", out, 64<<20, Ext4Options{Label: DataLabel, Owner: "1000:1000"}))
+	assert.Equal(t, []string{"mkfs.ext4 -F -q -L hvm-data -E root_owner=1000:1000 -d /tmp/seed " + out}, f.Calls)
 }
 
 func TestMakeExt4ReplacesExistingImage(t *testing.T) {
@@ -44,7 +51,7 @@ func TestMakeExt4ReplacesExistingImage(t *testing.T) {
 	require.NoError(t, err)
 
 	f := &run.Fake{}
-	require.NoError(t, MakeExt4(ctx, f, "/tmp/root", out, 64<<20))
+	require.NoError(t, MakeExt4(ctx, f, "/tmp/root", out, 64<<20, RootOptions))
 
 	newInfo, err := os.Stat(out)
 	require.NoError(t, err)
@@ -74,7 +81,7 @@ func TestMakeExt4Real(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(root, "etc/sub/data"), make([]byte, 64<<10), 0o600))
 	require.NoError(t, os.Symlink("sub/data", filepath.Join(root, "etc/link")))
 	out := filepath.Join(t.TempDir(), "r.ext4")
-	require.NoError(t, MakeExt4(ctx, run.Exec{}, root, out, 64<<20))
+	require.NoError(t, MakeExt4(ctx, run.Exec{}, root, out, 64<<20, RootOptions))
 	fsck := exec.Command("e2fsck", "-fn", out)
 	msg, err := fsck.CombinedOutput()
 	require.NoError(t, err, string(msg))

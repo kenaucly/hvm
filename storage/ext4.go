@@ -18,11 +18,24 @@ var ErrDiskTooSmall = errors.New("disk too small for image")
 // leaving room for ext4 metadata.
 const maxFillPercent = 85
 
+// Ext4Options names the filesystem and owns its root directory.
+type Ext4Options struct {
+	Label string // mkfs.ext4 -L
+	Owner string // "uid:gid" for -E root_owner
+}
+
+// RootOptions makes a root disk: label hvm-root owned by root.
+var RootOptions = Ext4Options{Label: "hvm-root", Owner: "0:0"}
+
+// DataLabel is the label of every data disk.
+const DataLabel = "hvm-data"
+
 // MakeExt4 creates a sparse ext4 image of sizeBytes at outPath populated
-// from rootDir. Any existing file at outPath is unlinked and replaced by a new
-// one, never written in place. It fails with ErrDiskTooSmall before touching
+// from rootDir, labelled and with its root directory owned as opts says. Any
+// existing file at outPath is unlinked and replaced by a new one, never
+// written in place. It fails with ErrDiskTooSmall before touching
 // outPath when the regular files under rootDir exceed 85% of sizeBytes.
-func MakeExt4(ctx context.Context, r run.Runner, rootDir, outPath string, sizeBytes int64) error {
+func MakeExt4(ctx context.Context, r run.Runner, rootDir, outPath string, sizeBytes int64, opts Ext4Options) error {
 	used, err := treeSize(rootDir)
 	if err != nil {
 		return err
@@ -53,7 +66,7 @@ func MakeExt4(ctx context.Context, r run.Runner, rootDir, outPath string, sizeBy
 	if err := f.Close(); err != nil {
 		return err
 	}
-	return r.Run(ctx, "mkfs.ext4", "-F", "-q", "-L", "hvm-root", "-E", "root_owner=0:0", "-d", rootDir, outPath)
+	return r.Run(ctx, "mkfs.ext4", "-F", "-q", "-L", opts.Label, "-E", "root_owner="+opts.Owner, "-d", rootDir, outPath)
 }
 
 // treeSize sums the sizes of regular files under root. A missing root is empty.

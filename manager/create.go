@@ -194,7 +194,7 @@ func (m *Manager) build(ctx context.Context, w store.Workspace, dockerfile strin
 	}); err != nil {
 		return "", true, err
 	}
-	if err := storage.MakeExt4(ctx, r, root, filepath.Join(dir, "rootfs.ext4"), int64(w.DiskGiB)<<30); err != nil {
+	if err := storage.MakeExt4(ctx, r, root, filepath.Join(dir, "rootfs.ext4"), int64(w.DiskGiB)<<30, storage.RootOptions); err != nil {
 		return "", true, err
 	}
 	return defaultUser, true, os.RemoveAll(work)
