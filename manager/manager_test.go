@@ -4,7 +4,9 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -31,7 +33,8 @@ var ctx = context.Background()
 // seqRunner is a run.Fake whose "systemctl show" output follows a script:
 // each call takes the next entry, and the last entry repeats. A "systemctl kill"
 // call replaces the script with afterKill. A "tar" call copies tree, when
-// set, into the directory after its -C, standing in for the extracted image.
+// set, into the directory after its -C, standing in for the extracted image;
+// files are hard-linked, so a large sparse file in tree costs nothing.
 // A "truncate -s" call that succeeds resizes its file, as the real one does.
 // A Run call is passed to onRun, when set, before it is recorded. All methods
 // are goroutine-safe.
@@ -65,7 +68,7 @@ func (r *seqRunner) Run(ctx context.Context, name string, args ...string) error 
 	}
 	if name == "tar" && r.tree != "" {
 		if i := slices.Index(args, "-C"); i >= 0 && i+1 < len(args) {
-			return os.CopyFS(args[i+1], os.DirFS(r.tree))
+			return linkTree(args[i+1], r.tree)
 		}
 	}
 	return nil
@@ -110,6 +113,58 @@ func (r *seqRunner) output(prefix, value string) {
 		r.fake.Outputs = map[string]string{}
 	}
 	r.fake.Outputs[prefix] = value
+}
+
+// linkTree recreates the tree at src under dst, directories with their
+// modes, each regular file hard-linked, or copied where the link fails across
+// filesystems.
+func linkTree(dst, src string) error {
+	return filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, p)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dst, rel)
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		switch {
+		case d.IsDir():
+			if err := os.MkdirAll(target, 0o700); err != nil {
+				return err
+			}
+			return os.Chmod(target, info.Mode().Perm())
+		case d.Type().IsRegular():
+			if os.Link(p, target) == nil {
+				return nil
+			}
+			return copyFile(target, p, info.Mode().Perm())
+		default:
+			return fmt.Errorf("linkTree: %s is neither a directory nor a regular file", p)
+		}
+	})
+}
+
+// copyFile copies the regular file src to a new file dst with mode perm.
+func copyFile(dst, src string, perm fs.FileMode) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	return out.Close()
 }
 
 func joinCall(name string, args []string) string {

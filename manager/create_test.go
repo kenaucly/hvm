@@ -128,7 +128,7 @@ func TestCreateDataDiskTooSmallRegistersNothing(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Dir(big), 0o755))
 	bf, err := os.Create(big)
 	require.NoError(t, err)
-	require.NoError(t, bf.Truncate(900<<20)) // sparse, counts as 900 MiB
+	require.NoError(t, bf.Truncate(900<<20)) // sparse and hard-linked into the build, so it costs no disk, but counts as 900 MiB
 	require.NoError(t, bf.Close())
 	f := newFixture(t)
 	f.r.tree = tree
