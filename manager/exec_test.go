@@ -18,10 +18,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// holdOpen is an agent session that never ends: it reads until the peer
-// closes.
-var holdOpen = func(c net.Conn) { _, _ = io.Copy(io.Discard, c) }
-
 // idReq is a valid exec request.
 var idReq = wire.ExecRequest{Argv: []string{"id"}}
 
@@ -31,7 +27,7 @@ func capped(t *testing.T, n int) *fixture {
 	t.Helper()
 	f := newFixture(t)
 	f.m = New(f.cfgWith(func(c *Config) { c.Quota.Sessions = n }), f.st)
-	f.withAgent(t, guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: wire.Protocol}, holdOpen)))
+	f.withAgent(t, guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: wire.Protocol}, guesttest.HoldOpen)))
 	return f
 }
 
@@ -74,11 +70,12 @@ func TestExecRejectsOversizedRequest(t *testing.T) {
 func TestExecReturnsGuestStream(t *testing.T) {
 	f := newFixture(t)
 	got := make(chan wire.ExecRequest, 1)
+	f.running(t, 1000, "demo")
 	f.withAgent(t, guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: wire.Protocol}, func(c net.Conn) {
 		dec, enc := wire.NewDecoder(c), wire.NewEncoder(c)
 		fr, err := dec.Read()
 		if err != nil {
-			return // Start's readiness probe: Hello, then close
+			return
 		}
 		var req wire.ExecRequest
 		_ = fr.Unmarshal(&req)
@@ -87,7 +84,6 @@ func TestExecReturnsGuestStream(t *testing.T) {
 		_ = enc.Write(wire.Frame{Type: wire.TypeStdout, Payload: append([]byte("pong:"), in.Payload...)})
 		_ = enc.WriteJSON(wire.TypeExit, wire.Exit{Code: 4})
 	})))
-	f.running(t, 1000, "demo")
 	stream, err := f.m.Exec(ctx, 1000, "demo", wire.ExecRequest{Argv: []string{"cat"}, User: "nobody", Dir: "/tmp"})
 	require.NoError(t, err)
 	defer stream.Close()
@@ -151,7 +147,7 @@ func TestExecProtocolMismatchIsErrGuest(t *testing.T) {
 func TestStopProceedsDuringExec(t *testing.T) {
 	f := newFixture(t)
 	ShortenStopTimings(t, 50*time.Millisecond)
-	f.withAgent(t, guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: wire.Protocol}, holdOpen))) // a session that never ends
+	f.withAgent(t, guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: wire.Protocol}, guesttest.HoldOpen))) // a session that never ends
 	f.running(t, 1000, "demo")
 	stream, err := f.m.Exec(ctx, 1000, "demo", wire.ExecRequest{Argv: []string{"sleep", "300"}})
 	require.NoError(t, err)
@@ -251,7 +247,7 @@ func TestExecFailedDialReleasesSlot(t *testing.T) {
 
 func TestExecZeroCapIsUnlimited(t *testing.T) {
 	f := newFixture(t)
-	f.withAgent(t, guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: wire.Protocol}, holdOpen)))
+	f.withAgent(t, guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: wire.Protocol}, guesttest.HoldOpen)))
 	f.running(t, 1000, "demo")
 	var open []io.ReadWriteCloser
 	t.Cleanup(func() {
@@ -275,7 +271,7 @@ func TestExecDuringStartIsStarting(t *testing.T) {
 			_ = c.Close()
 			return
 		}
-		guesttest.Agent(wire.Hello{Protocol: wire.Protocol}, nil)(port, c)
+		guesttest.Agent(wire.Hello{Protocol: wire.Protocol}, guesttest.HoldOpen)(port, c)
 	})
 	f.withAgent(t, late)
 	f.create(t, 1000, "demo")

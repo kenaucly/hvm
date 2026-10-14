@@ -61,7 +61,7 @@ func (m *Manager) Exec(ctx context.Context, ownerUID int, name string, req wire.
 		m.releaseSession(ownerUID)
 		return nil, fmt.Errorf("%w: %w", ErrGuest, err)
 	}
-	return &execStream{ReadWriteCloser: conn, release: func() { m.releaseSession(ownerUID) }}, nil
+	return &session{ReadWriteCloser: conn, release: func() { m.releaseSession(ownerUID) }}, nil
 }
 
 // openSession dials w's agent and says hello, returning the connection.
@@ -107,9 +107,10 @@ func (m *Manager) releaseSession(ownerUID int) {
 	}
 }
 
-// execStream is what Exec returns: the guest connection, whose Close also
-// releases the owner's slot. Both happen once; a second Close returns nil.
-type execStream struct {
+// session is what Exec and Connect return: the guest connection, whose
+// Close also releases the owner's slot. Both happen once; a second Close
+// returns nil.
+type session struct {
 	io.ReadWriteCloser
 	release func()
 	once    sync.Once
@@ -117,7 +118,7 @@ type execStream struct {
 
 // Close closes the guest connection and releases the owner's slot, the
 // first time; later calls return nil.
-func (s *execStream) Close() error {
+func (s *session) Close() error {
 	var err error
 	s.once.Do(func() {
 		err = s.ReadWriteCloser.Close()

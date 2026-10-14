@@ -73,7 +73,7 @@ func TestStartWaitsForLateAgent(t *testing.T) {
 			c.Close()
 			return
 		}
-		guesttest.Agent(wire.Hello{Protocol: wire.Protocol}, nil)(port, c)
+		guesttest.Agent(wire.Hello{Protocol: wire.Protocol}, guesttest.HoldOpen)(port, c)
 	})
 	f.withAgent(t, late)
 	f.create(t, 1000, "demo")
@@ -113,6 +113,46 @@ func TestStartLogsLastProbeErrorWhenAgentNeverAnswers(t *testing.T) {
 	out := logs.String()
 	assert.Contains(t, out, `level=WARN msg="agent: readiness probe failed" workspace=`+w.ID+` err=`)
 	assert.Contains(t, out, "vsock connect port 1024: ", "the last probe's own error is logged")
+}
+
+func TestStartFailsWhenSSHDNeverAnswers(t *testing.T) {
+	f := newFixture(t)
+	ShortenAgentTimeout(t, 500*time.Millisecond)
+	f.withAgent(t, guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: wire.Protocol}, nil))) // hello, then nothing
+	w := f.create(t, 1000, "demo")
+	f.r.show = []string{showActive}
+	f.r.afterKill = showKilled
+	logs := captureLog(t)
+	_, err := f.m.Start(ctx, 1000, "demo")
+	require.EqualError(t, err, "agent: sshd did not answer within 500ms")
+	row, _ := f.st.GetByID(ctx, w.ID)
+	assert.Equal(t, "stopped", row.State)
+	assert.Equal(t, err.Error(), row.LastError)
+	assert.Contains(t, logs.String(), `level=WARN msg="agent: sshd probe failed" workspace=`+w.ID)
+}
+
+func TestStartWaitsForLateSSHD(t *testing.T) {
+	f := newFixture(t)
+	ShortenAgentTimeout(t, 3*time.Second)
+	var connects atomic.Int32
+	f.withAgent(t, guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: wire.Protocol}, func(c net.Conn) {
+		fr, err := wire.NewDecoder(c).Read()
+		if err != nil || fr.Type != wire.TypeConnect {
+			return
+		}
+		if connects.Add(1) < 3 { // sshd not up yet: refused twice
+			wire.NewEncoder(c).WriteJSON(wire.TypeError, wire.Error{Message: "connect 127.0.0.1:22: connection refused"})
+			return
+		}
+		wire.NewEncoder(c).Write(wire.Frame{Type: wire.TypeConnected})
+		io.Copy(io.Discard, c)
+	})))
+	f.create(t, 1000, "demo")
+	f.r.show = []string{showActive}
+	got, err := f.m.Start(ctx, 1000, "demo")
+	require.NoError(t, err)
+	assert.Equal(t, "running", got.State)
+	assert.GreaterOrEqual(t, connects.Load(), int32(3))
 }
 
 func TestStartFailsAtOnceOnProtocolMismatch(t *testing.T) {

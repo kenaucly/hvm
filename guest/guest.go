@@ -28,8 +28,8 @@ import (
 	"github.com/kenaucly/hvm/agent/wire"
 )
 
-// replyTimeout bounds the wait for Firecracker's CONNECT reply and for the
-// agent's Hello.
+// replyTimeout bounds the wait for Firecracker's CONNECT reply, for the
+// agent's Hello and for its answer to a Connect.
 const replyTimeout = 5 * time.Second
 
 // ErrProtocol is matched (errors.Is) by a Hello whose protocol is not
@@ -203,6 +203,77 @@ func Probe(ctx context.Context, socketPath string, uid int) error {
 	defer conn.Close()
 	_, err = Hello(ctx, conn)
 	return err
+}
+
+// ConnectError is the agent's Error answer to a Connect, as in
+// "connect 127.0.0.1:22: connection refused".
+type ConnectError struct{ Message string }
+
+// Error returns the agent's message.
+func (e *ConnectError) Error() string { return e.Message }
+
+// Connect sends Connect{port} on conn, past its Hello, and waits under
+// replyTimeout, or ctx's deadline if earlier, for the answer: nil on
+// Connected, after which conn is a raw byte pipe; a *ConnectError on
+// Error; "connect: expected connected, got <type>" on anything else.
+// ctx's cancellation ends the wait with ctx's error. The answer is read
+// frame by frame off conn itself, so on Connected nothing past it has been
+// consumed, and conn is left with no deadline set.
+func Connect(ctx context.Context, conn net.Conn, port int) error {
+	if err := conn.SetDeadline(deadline(ctx, replyTimeout)); err != nil {
+		return fmt.Errorf("connect: %w", err)
+	}
+	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })
+	defer stop()
+	f, err := connectExchange(conn, port)
+	if errors.Is(err, os.ErrDeadlineExceeded) && ctx.Err() != nil {
+		return fmt.Errorf("connect: %w", ctx.Err())
+	}
+	if err != nil {
+		return fmt.Errorf("connect: %w", err)
+	}
+	// As in Dial: past stop, the AfterFunc cannot reset the cleared deadline.
+	if !stop() {
+		return fmt.Errorf("connect: %w", ctx.Err())
+	}
+	if err := conn.SetDeadline(time.Time{}); err != nil {
+		return fmt.Errorf("connect: %w", err)
+	}
+	switch f.Type {
+	case wire.TypeConnected:
+		return nil
+	case wire.TypeError:
+		var e wire.Error
+		if err := f.Unmarshal(&e); err != nil {
+			return fmt.Errorf("connect: %w", err)
+		}
+		return &ConnectError{Message: e.Message}
+	default:
+		return fmt.Errorf("connect: expected connected, got %s", f.Type)
+	}
+}
+
+// connectExchange writes the Connect frame for port on conn and reads the
+// answer with an unbuffered decoder.
+func connectExchange(conn net.Conn, port int) (wire.Frame, error) {
+	if err := wire.NewEncoder(conn).WriteJSON(wire.TypeConnect, wire.Connect{Port: port}); err != nil {
+		return wire.Frame{}, err
+	}
+	return wire.NewDecoder(conn).Read()
+}
+
+// ProbeConnect is Dial, Hello, Connect, Close: it reports whether the
+// guest accepts connections on port.
+func ProbeConnect(ctx context.Context, socketPath string, uid int, port int) error {
+	conn, err := Dial(ctx, socketPath, uid, wire.Port)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if _, err := Hello(ctx, conn); err != nil {
+		return err
+	}
+	return Connect(ctx, conn, port)
 }
 
 // deadline returns now + d, or ctx's deadline if that is earlier.

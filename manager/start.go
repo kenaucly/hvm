@@ -33,14 +33,16 @@ const (
 // never answers must not hold the workspace lock for good.
 var configureTimeout = 10 * time.Second
 
-// agentReadyTimeout bounds the wait for a booted guest's agent to answer.
+// agentReadyTimeout bounds the wait for a booted guest's agent to answer
+// and then its sshd to accept a connection, the two together.
 var agentReadyTimeout = 30 * time.Second
 
 // Start boots ownerUID's stopped workspace called name as the transient unit
 // hvm-vm-<id> and returns it running, which it is once the guest agent
-// answered with the protocol hvmd speaks. A workspace in any other state fails
-// with ErrState; one whose previous unit outlived its kill and is still
-// active fails with ErrStuck, and nothing is touched (see Stop). Once the
+// answered with the protocol hvmd speaks and the guest's sshd accepted a
+// connection through it. A workspace in any other state fails with
+// ErrState; one whose previous unit outlived its kill and is still active
+// fails with ErrStuck, and nothing is touched (see Stop). Once the
 // workspace is recorded starting, the boot runs to the end even if ctx is
 // cancelled: it is bounded, and the VM outlives the request. A failed start
 // is undone, the workspace is left stopped with the error, prefixed by its
@@ -178,28 +180,48 @@ func waitForAPI(ctx context.Context, r run.Runner, unit string, client *fcapi.Cl
 
 // waitForAgent waits up to agentReadyTimeout for the guest agent of
 // workspace id behind the vsock socket at path, owned by owner, to answer a
-// probe, giving up early as waitWithUnit does. A refused or failed probe is
-// retried every statusPoll; an agent speaking another protocol fails at once.
-// Giving up on the deadline logs the last probe's error, which the returned
-// error leaves out.
+// probe and then for the guest's sshd to accept a connection through it,
+// giving up early as waitWithUnit does. Both waits share the one budget. A
+// refused or failed probe is retried every statusPoll; an agent speaking
+// another protocol fails at once. Giving up on the deadline fails with
+// "<stage> did not answer within <timeout>", stage being "guest agent" or
+// "sshd", and logs the last probe's error, which the returned error leaves
+// out.
 func waitForAgent(ctx context.Context, r run.Runner, id, unit, path string, owner int) error {
 	err := waitWithUnit(ctx, r, unit, agentReadyTimeout, func(ctx context.Context) error {
-		return probeLoop(ctx, path, owner)
+		if err := probeLoop(ctx, path, owner); err != nil {
+			return err
+		}
+		return connectLoop(ctx, path, owner)
 	})
 	if errors.Is(err, context.DeadlineExceeded) {
+		stage := stageAgent
 		var pe *probeError
 		if errors.As(err, &pe) {
-			slog.Warn("agent: readiness probe failed", "workspace", id, "err", pe.last)
+			stage = pe.stage
+			msg := "agent: readiness probe failed"
+			if stage == stageSSHD {
+				msg = "agent: sshd probe failed"
+			}
+			slog.Warn(msg, "workspace", id, "err", pe.last)
 		}
-		return fmt.Errorf("guest agent did not answer within %v", agentReadyTimeout)
+		return fmt.Errorf("%s did not answer within %v", stage, agentReadyTimeout)
 	}
 	return err
 }
 
-// probeError is probeLoop's error when ctx ends before the agent answered:
-// ctx's error, which it wraps, and the last probe's.
+// The stages of waitForAgent, as its deadline error names them.
+const (
+	stageAgent = "guest agent"
+	stageSSHD  = "sshd"
+)
+
+// probeError is probeLoop's or connectLoop's error when ctx ends before the
+// stage answered: ctx's error, which it wraps, the stage and the last
+// probe's error.
 type probeError struct {
 	ctxErr error
+	stage  string
 	last   error
 }
 
@@ -219,7 +241,26 @@ func probeLoop(ctx context.Context, path string, owner int) error {
 		}
 		select {
 		case <-ctx.Done():
-			return &probeError{ctxErr: ctx.Err(), last: err}
+			return &probeError{ctxErr: ctx.Err(), stage: stageAgent, last: err}
+		case <-tick.C:
+		}
+	}
+}
+
+// connectLoop asks the agent to connect to the guest's port 22 at once and
+// then every statusPoll until sshd accepts, or ctx is done (a *probeError is
+// returned).
+func connectLoop(ctx context.Context, path string, owner int) error {
+	tick := time.NewTicker(statusPoll)
+	defer tick.Stop()
+	for {
+		err := guest.ProbeConnect(ctx, path, owner, sshPort)
+		if err == nil {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return &probeError{ctxErr: ctx.Err(), stage: stageSSHD, last: err}
 		case <-tick.C:
 		}
 	}

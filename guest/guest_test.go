@@ -205,6 +205,50 @@ func TestProbeClosesConnection(t *testing.T) {
 	}
 }
 
+func TestConnectAnswers(t *testing.T) {
+	for name, tc := range map[string]struct {
+		reply func(enc *wire.Encoder)
+		check func(t *testing.T, err error)
+	}{
+		"connected": {func(enc *wire.Encoder) { enc.Write(wire.Frame{Type: wire.TypeConnected}) }, func(t *testing.T, err error) { assert.NoError(t, err) }},
+		"refused": {func(enc *wire.Encoder) {
+			enc.WriteJSON(wire.TypeError, wire.Error{Message: "connect 127.0.0.1:22: connection refused"})
+		}, func(t *testing.T, err error) {
+			var ce *guest.ConnectError
+			require.ErrorAs(t, err, &ce)
+			assert.EqualError(t, err, "connect 127.0.0.1:22: connection refused")
+		}},
+		"other frame": {func(enc *wire.Encoder) { enc.Write(wire.Frame{Type: wire.TypeStdout, Payload: []byte("x")}) }, func(t *testing.T, err error) { assert.EqualError(t, err, "connect: expected connected, got stdout") }},
+		"closed":      {func(enc *wire.Encoder) {}, func(t *testing.T, err error) { assert.ErrorIs(t, err, io.EOF) }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: wire.Protocol}, func(c net.Conn) {
+				f, err := wire.NewDecoder(c).Read()
+				require.NoError(t, err)
+				assert.Equal(t, wire.TypeConnect, f.Type)
+				assert.JSONEq(t, `{"port":22}`, string(f.Payload))
+				tc.reply(wire.NewEncoder(c))
+			}))
+			conn, err := guest.Dial(ctx, srv.Socket, os.Getuid(), wire.Port)
+			require.NoError(t, err)
+			defer conn.Close()
+			_, err = guest.Hello(ctx, conn)
+			require.NoError(t, err)
+			tc.check(t, guest.Connect(ctx, conn, 22))
+		})
+	}
+}
+
+func TestProbeConnect(t *testing.T) {
+	srv := guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: wire.Protocol}, guesttest.HoldOpen))
+	assert.NoError(t, guest.ProbeConnect(ctx, srv.Socket, os.Getuid(), 22))
+	silent := guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: wire.Protocol}, nil))
+	cctx, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+	defer cancel()
+	err := guest.ProbeConnect(cctx, silent.Socket, os.Getuid(), 22)
+	assert.Error(t, err, "a peer that never answers is bounded by ctx")
+}
+
 // peerClosed returns a channel closed once a Read on c fails (the peer closed it); it discards what it reads.
 func peerClosed(c net.Conn) <-chan struct{} {
 	done := make(chan struct{})

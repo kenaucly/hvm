@@ -127,7 +127,7 @@ func newFixtureWithRecorder(t *testing.T, rec *fcapitest.Server) *fixture {
 	agent := filepath.Join(t.TempDir(), "hvm-agent")
 	require.NoError(t, os.WriteFile(agent, []byte("AGENT"), 0o700))
 	f := &fixture{st: st, r: &seqRunner{}, rec: rec, data: t.TempDir(), chroot: t.TempDir()}
-	f.agent = guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: wire.Protocol, Version: "test"}, nil))
+	f.agent = guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: wire.Protocol, Version: "test"}, guesttest.HoldOpen))
 	f.cfg = Config{
 		DataDir:            f.data,
 		Kernel:             kernel,

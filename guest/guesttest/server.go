@@ -79,6 +79,23 @@ func Agent(hello wire.Hello, serve func(conn net.Conn)) func(port uint32, conn n
 	}
 }
 
+// HoldOpen is a serve func for Agent: it reads the frame after Hello,
+// answers a Connect with Connected, then reads until the peer closes. It
+// stands in for an agent whose sessions never end and lets a start's
+// sshd probe succeed.
+func HoldOpen(conn net.Conn) {
+	f, err := wire.NewDecoder(conn).Read()
+	if err != nil {
+		return
+	}
+	if f.Type == wire.TypeConnect {
+		if err := wire.NewEncoder(conn).Write(wire.Frame{Type: wire.TypeConnected}); err != nil {
+			return
+		}
+	}
+	_, _ = io.Copy(io.Discard, conn)
+}
+
 // Connections returns how many connections the Server has accepted so far.
 func (s *Server) Connections() int {
 	s.mu.Lock()
