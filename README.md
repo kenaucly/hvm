@@ -61,16 +61,20 @@ hvm exec demo -- id                      # run a command in the guest; exit code
 hvm exec --user nobody demo -- id        # as another guest user
 hvm exec demo -- cat < file              # stdin is forwarded when it is not a terminal (--stdin forces it)
 hvm exec -t demo -- bash                 # an interactive shell; -t gives the command a terminal
+hvm ssh demo                             # log in as the image's USER through the guest's sshd; -- passes ssh arguments
+hvm ssh --user dev demo -- id            # as another guest user, running one command
+hvm ssh-config demo >> ~/.ssh/config     # then ssh demo.default.hvm, or an editor's remote-SSH to demo.default.hvm
 curl http://172.16.0.2:8080/             # the example's hello.service
 hvm stop demo                            # --grace 10s before it is killed
 hvm rm demo                              # --force stops it first
 hvm inspect demo                         # one workspace as JSON
 hvm version                              # hvm, hvmd, firecracker, kernel
-hvm context add box ssh://me@box         # a remote host; see "Use from a laptop"
+hvm context add box ssh://me@box [--user NAME]  # a remote host; see "Use from a laptop"
 hvm context use box                      # make it current; use default goes back to the local socket
 hvm context rm box                       # forget it; the current context falls back to default
-hvm context ls                           # NAME SSH SOCKET, * after the current one
+hvm context ls                           # NAME SSH SOCKET USER, * after the current one
 hvm dial-stdio                           # the helper a context runs on the host over ssh; not meant to be run by hand
+hvm dial-guest NAME                      # relays stdio to the workspace's sshd, the ProxyCommand of hvm ssh and ssh-config; not meant to be run by hand
 ```
 
 `hvm.yaml` names the workspace and may set `build.context`,
@@ -99,6 +103,29 @@ connection to the guest is lost or the stream breaks the protocol, 1 for any
 error before the stream starts, 2 for a usage error, 130 silently when
 interrupted.
 
+`hvm ssh` logs into a running workspace with the system `ssh`, which must be
+on PATH, through `hvm dial-guest` as its `ProxyCommand`: the guest's sshd
+listens on its loopback only and is reached through the agent, never over the
+network. The first run fetches the owner's key from hvmd into
+`~/.config/hvm/ssh/<context>/id_ed25519`, `<context>` being `default` for the
+local daemon; delete the file to fetch it again. Every run rewrites the
+workspace's line in `~/.config/hvm/ssh/known_hosts` with its host key, so a
+re-created workspace just works and ssh never asks whether to trust a host.
+Under `--owner UID` the directory and the alias carry the uid:
+`~/.config/hvm/ssh/default-1000/id_ed25519` and `demo.default-1000.hvm`. The
+login user is `--user`, else the context's `user`, else the image's `USER`,
+else root; `hvm exec` without `--user` runs as the image's `USER` too.
+Terminal handling and the exit code are ssh's, 255 on a connection failure;
+an error before ssh runs, such as `hvm: workspace is stopped`, exits 1.
+`hvm ssh-config [NAME...]` prints a `~/.ssh/config` stanza for the alias
+`NAME.<context>.hvm` of each named workspace, or of every one when none is
+named, after writing the same files; it writes absolute paths, hvm's
+included, and pins the context in the `ProxyCommand`, so the stanza works
+from an editor whatever its environment. Both refuse a login user containing
+whitespace or a control character and a host key containing a line break
+before touching any file; `ssh-config` skips such a workspace, as it does one
+without a host key, and exits 1 after printing the others.
+
 ## Use from a laptop
 
 Build `hvm` for the laptop from the repository root,
@@ -121,6 +148,11 @@ hvmd through the system `ssh`, with your `~/.ssh/config`, keys, agent and
 and manage the workspaces of the account the URL logs in as; hvmd checks that
 user exactly as it checks a local one. `hvm exec -t` works through a context
 too: the terminal, its size and Ctrl-C reach the command as they do locally.
+`hvm ssh demo` and `hvm ssh-config` work through a context as well: their
+`ProxyCommand` reaches the guest through the context like any other command.
+`hvm context add box ssh://me@box --user dev` makes every `hvm ssh` and
+stanza through `box` log in as `dev`; a `default:` entry under `contexts:` in
+`contexts.yaml` with only `user:` set does the same for the local host.
 Rebuild the laptop's `hvm` whenever the host is upgraded: hvmd refuses an
 older one at the exec upgrade.
 Contexts live in `~/.config/hvm/contexts.yaml` (`$XDG_CONFIG_HOME/hvm/` when
@@ -146,8 +178,12 @@ sshd's PATH gives `hvm: hvm is not installed on box`.
 ## What lives on the host
 
 - `/var/lib/hvm/hvm.db`: the SQLite workspace store.
+- `/var/lib/hvm/keys/<uid>/id_ed25519` and `.pub` (0700 directory, 0600 key,
+  0644 `.pub`, all root's): the owner's ssh key, generated on first use,
+  handed to the owner through the API and never removed.
 - `/var/lib/hvm/vms/<id>/` (0700): `rootfs.ext4` and `console.log` (both 0600,
   the log holding the latest boot with the previous one in `console.log.1`),
+  `ssh_host_ed25519_key` and `.pub` (the guest's host key),
   `firecracker.log` (copied out of the jail when the VM stops) and `build/`
   while a create runs.
 - `/run/hvm/hvmd.sock` (0666; every request is authorised by the caller's uid).
@@ -165,7 +201,10 @@ sshd's PATH gives `hvm: hvm is not installed on box`.
   `-i hvm+ -j ACCEPT` and
   `-o hvm+ -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT`.
 - One Docker image per workspace, `hvm/<uid>/<name>:user`, removed with it,
-  each with `/usr/local/sbin/hvm-agent` and `hvm-agent.service` enabled.
+  each with `/usr/local/sbin/hvm-agent` and `hvm-agent.service` enabled, and
+  `openssh-server` listening on the guest's loopback only, with the
+  workspace's host key and the owner's key under
+  `/etc/ssh/authorized_keys.d/`.
 
 Phase 1 left `/var/lib/hvm-spike` and `hvm-build/*` images behind; nothing
 uses them any more and they can be deleted by hand.
@@ -233,13 +272,19 @@ repository root:
 14. `hvm exec -t demo -- bash` gives a prompt; `stty size` matches the window
     and follows a resize; Ctrl-C at `sleep 100` returns to the prompt;
     `exit 3` exits `hvm` with 3.
-15. `hvm stop demo` during `hvm exec demo -- sleep 300` prints
+15. `hvm ssh demo` logs in as root for the example without prompts; `exit`
+    ends it with 0; `hvm ssh demo -- id` prints the id. A workspace whose
+    Dockerfile has `RUN useradd -m dev` and `USER dev` logs in as `dev`; one
+    with `USER 1001` and no such user fails the create with
+    `default user "1001" does not exist in the image`.
+16. `hvm ssh-config demo >> ~/.ssh/config`, then `ssh demo.default.hvm id`
+    works and an editor's remote-SSH to `demo.default.hvm` opens.
+17. Through a context from another user or host, checks 14 and 15 again.
+18. `hvm stop demo` during `hvm exec demo -- sleep 300` prints
     `connection to guest lost`, exit 125, in 10 of 10 runs.
-16. Killing the CLI during `hvm exec -t demo -- bash` with `sleep 100` running
+19. Killing the CLI during `hvm exec -t demo -- bash` with `sleep 100` running
     at its prompt leaves neither `bash` nor `sleep` in the guest:
     `hvm exec demo -- pgrep -x sleep` exits 1 within 3 s.
-
-Phase 4a-2 will add checks 15 to 17 and renumber the stop check to 18.
 
 ## Measured boot time
 
@@ -258,12 +303,17 @@ Measured in phase 1 on the development KVM host (Firecracker v1.17.0, kernel
 
 - A workspace keeps the agent it was built with; rebuilding (phase 4b) is how
   an agent upgrade reaches it.
-- Workspaces created before phase 4a have agents speaking protocol 1, so
-  `hvm start` fails with `agent: protocol 1 not supported`; remove and
+- Workspaces created before phase 4a-2 cannot start: an agent speaking
+  protocol 1 fails `hvm start` with `agent: protocol 1 not supported`, an
+  image without sshd with `agent: sshd did not answer within 30s`; remove and
   re-create them (rebuild arrives in 4b). One that was running when hvmd was
   upgraded stays `running` and every exec fails with
   `guest unreachable: protocol 1 not supported` until `hvm stop`; then remove
   and re-create it.
+- An image whose `USER` is numeric, such as `USER 1001`, makes `hvm ssh`
+  pass `-l 1001`, which sshd rejects because it looks users up by name; pass
+  `--user NAME` or set a context `user`. The create still checks that the
+  uid exists in the image.
 - No port forwarding: guests are reachable from the host at their address
   only.
 - Quotas are host-wide per user; there is no per-user override.
