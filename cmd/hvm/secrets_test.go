@@ -263,6 +263,13 @@ func TestCreateNeverPacksSecretsFile(t *testing.T) {
 	names := create("-f", filepath.Join(dir, "hvm.yaml"), "--secrets", filepath.Join(dir, "sub", "mine.yaml"))
 	assert.ElementsMatch(t, []string{"hvm.yaml", "Dockerfile.hvm", "npmrc", "sub", "sub/keep"}, names)
 
+	// --secrets naming another file inside the context while the default
+	// file is there too: neither is packed.
+	dir = writeSecretsSpec(t)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "other.yaml"), []byte("npmrc:\n  value: v\n"), 0o600))
+	names = create("-f", filepath.Join(dir, "hvm.yaml"), "--secrets", filepath.Join(dir, "other.yaml"))
+	assert.ElementsMatch(t, []string{"hvm.yaml", "Dockerfile.hvm", "npmrc"}, names)
+
 	// The default file next to an hvm.yaml reached through a symlink.
 	dir = writeSecretsSpec(t)
 	link := filepath.Join(t.TempDir(), "link")

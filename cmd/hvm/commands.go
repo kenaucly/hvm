@@ -99,23 +99,19 @@ func buildFromSpec(ctx context.Context, ep *endpoint, name string, args []string
 	pr, pw := io.Pipe()
 	// Closing the read side when the call returns ends a Pack still writing.
 	defer pr.Close()
-	exclude := contextPaths(ctxDir, secretsPath)
+	// The default secrets file is left out too when another is in use: a
+	// stray one may hold inline values.
+	exclude := contextPaths(ctxDir, secretsPath, filepath.Join(filepath.Dir(path), "hvm.secrets.yaml"))
 	go func() { pw.CloseWithError(buildctx.Pack(ctxDir, pw, exclude...)) }()
 	return call(ctx, cs, pr, stdout)
 }
 
 // contextPaths returns the slash paths relative to ctxDir, a resolved
-// directory, under which the file p appears in the context: p with its
-// directory's symlinks resolved and p fully resolved, each when it lies
-// inside ctxDir. It returns nil for p "" or outside the context.
-func contextPaths(ctxDir, p string) []string {
-	if p == "" {
-		return nil
-	}
-	abs, err := filepath.Abs(p)
-	if err != nil {
-		return nil
-	}
+// directory, under which the files appear in the context, without
+// duplicates: each file with its directory's symlinks resolved and fully
+// resolved, when it lies inside ctxDir. A file "" or outside the context
+// adds nothing.
+func contextPaths(ctxDir string, files ...string) []string {
 	var paths []string
 	add := func(p string) {
 		rel, err := filepath.Rel(ctxDir, p)
@@ -123,11 +119,20 @@ func contextPaths(ctxDir, p string) []string {
 			paths = append(paths, filepath.ToSlash(rel))
 		}
 	}
-	if dir, err := filepath.EvalSymlinks(filepath.Dir(abs)); err == nil {
-		add(filepath.Join(dir, filepath.Base(abs)))
-	}
-	if real, err := filepath.EvalSymlinks(abs); err == nil {
-		add(real)
+	for _, f := range files {
+		if f == "" {
+			continue
+		}
+		abs, err := filepath.Abs(f)
+		if err != nil {
+			continue
+		}
+		if dir, err := filepath.EvalSymlinks(filepath.Dir(abs)); err == nil {
+			add(filepath.Join(dir, filepath.Base(abs)))
+		}
+		if real, err := filepath.EvalSymlinks(abs); err == nil {
+			add(real)
+		}
 	}
 	return paths
 }
