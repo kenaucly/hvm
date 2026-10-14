@@ -48,6 +48,17 @@ type Workspace struct {
 	ImageTag, FirecrackerVersion, KernelPath string
 	CreatedAt, UpdatedAt                     time.Time // UTC
 	DefaultUser                              string    // the image's USER, "" when it sets none
+	DataMount                                string    // guest path of the data disk, "" for none
+	DataGiB                                  int       // data disk size, 0 for none
+}
+
+// SpecUpdate is what a rebuild or resize writes back.
+type SpecUpdate struct {
+	VCPUs, MemoryMiB, DiskGiB int
+	DNS                       []string
+	DataMount                 string
+	DataGiB                   int
+	DefaultUser               string
 }
 
 // Store is the workspace database.
@@ -58,7 +69,7 @@ type Store struct {
 
 // columns lists the workspaces columns in the order scan reads them.
 const columns = `id, name, owner_uid, idx, state, last_error, vcpus, memory_mib, disk_gib,
-	dns, image_tag, firecracker_version, kernel_path, created_at, updated_at, default_user`
+	dns, image_tag, firecracker_version, kernel_path, created_at, updated_at, default_user, data_mount, data_gib`
 
 // Open opens the database at path, creating it with mode 0600 if needed,
 // and migrates it to the current schema.
@@ -183,9 +194,10 @@ func insert(ctx context.Context, tx *sql.Tx, w Workspace) error {
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, "INSERT INTO workspaces ("+columns+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+	_, err = tx.ExecContext(ctx, "INSERT INTO workspaces ("+columns+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
 		w.ID, w.Name, w.OwnerUID, w.Idx, w.State, w.LastError, w.VCPUs, w.MemoryMiB, w.DiskGiB,
-		string(dns), w.ImageTag, w.FirecrackerVersion, w.KernelPath, stamp(w.CreatedAt), stamp(w.UpdatedAt), w.DefaultUser)
+		string(dns), w.ImageTag, w.FirecrackerVersion, w.KernelPath, stamp(w.CreatedAt), stamp(w.UpdatedAt), w.DefaultUser,
+		w.DataMount, w.DataGiB)
 	return err
 }
 
@@ -227,6 +239,18 @@ func (s *Store) SetState(ctx context.Context, id, state, lastError string) error
 func (s *Store) SetDefaultUser(ctx context.Context, id, user string) error {
 	return s.exec(ctx, "UPDATE workspaces SET default_user = ?, updated_at = ? WHERE id = ?",
 		user, stamp(time.Now()), id)
+}
+
+// UpdateSpec writes u to workspace id and bumps its updated_at, or returns
+// ErrNotFound.
+func (s *Store) UpdateSpec(ctx context.Context, id string, u SpecUpdate) error {
+	dns, err := json.Marshal(u.DNS)
+	if err != nil {
+		return err
+	}
+	return s.exec(ctx, `UPDATE workspaces SET vcpus = ?, memory_mib = ?, disk_gib = ?, dns = ?,
+		data_mount = ?, data_gib = ?, default_user = ?, updated_at = ? WHERE id = ?`,
+		u.VCPUs, u.MemoryMiB, u.DiskGiB, string(dns), u.DataMount, u.DataGiB, u.DefaultUser, stamp(time.Now()), id)
 }
 
 // Delete removes the workspace with id, or returns ErrNotFound.
@@ -277,7 +301,8 @@ func scan(r scanner) (Workspace, error) {
 	var dns sql.NullString
 	var created, updated string
 	err := r.Scan(&w.ID, &w.Name, &w.OwnerUID, &w.Idx, &w.State, &w.LastError, &w.VCPUs, &w.MemoryMiB, &w.DiskGiB,
-		&dns, &w.ImageTag, &w.FirecrackerVersion, &w.KernelPath, &created, &updated, &w.DefaultUser)
+		&dns, &w.ImageTag, &w.FirecrackerVersion, &w.KernelPath, &created, &updated, &w.DefaultUser,
+		&w.DataMount, &w.DataGiB)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Workspace{}, ErrNotFound
 	}

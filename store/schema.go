@@ -18,6 +18,8 @@ CREATE TABLE workspaces (
     kernel_path TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
     UNIQUE (owner_uid, name));`,
 	`ALTER TABLE workspaces ADD COLUMN default_user TEXT NOT NULL DEFAULT '';`,
+	`ALTER TABLE workspaces ADD COLUMN data_mount TEXT NOT NULL DEFAULT '';
+ALTER TABLE workspaces ADD COLUMN data_gib INTEGER NOT NULL DEFAULT 0;`,
 }
 
 // migrate applies every migration newer than the database's schema version,

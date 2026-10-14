@@ -48,7 +48,7 @@ func TestOpenMigratesAndIsIdempotent(t *testing.T) {
 	require.NoError(t, err)
 	v, err := s.schemaVersion(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, 2, v)
+	assert.Equal(t, 3, v)
 	var mode string
 	require.NoError(t, s.db.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&mode))
 	assert.Equal(t, "wal", mode)
@@ -180,7 +180,7 @@ func TestMigrationAddsDefaultUser(t *testing.T) {
 	defer s.Close()
 	v, err := s.schemaVersion(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, 2, v)
+	assert.Equal(t, 3, v)
 	w, err := s.GetByID(ctx, "abc")
 	require.NoError(t, err)
 	assert.Equal(t, "", w.DefaultUser, "existing rows have no default user")
@@ -199,4 +199,56 @@ func TestDefaultUserRoundTrip(t *testing.T) {
 	got, _ = s.GetByID(ctx, w.ID)
 	assert.Equal(t, "1001", got.DefaultUser)
 	assert.ErrorIs(t, s.SetDefaultUser(ctx, "nope", "x"), ErrNotFound)
+}
+
+func TestMigrationAddsDataDisk(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hvm.db")
+	db, err := sql.Open("sqlite", path)
+	require.NoError(t, err)
+	for _, m := range migrations[:2] {
+		_, err = db.ExecContext(ctx, m)
+		require.NoError(t, err)
+	}
+	_, err = db.ExecContext(ctx, "INSERT INTO schema_version (version) VALUES (2)")
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `INSERT INTO workspaces (id, name, owner_uid, idx, state, last_error, vcpus, memory_mib, disk_gib,
+		dns, image_tag, firecracker_version, kernel_path, created_at, updated_at, default_user)
+		VALUES ('abc', 'old', 1000, 0, 'stopped', '', 2, 2048, 10, '["1.1.1.1"]', 'hvm/1000/old', 'v', '/k', '2026-10-13T00:00:00Z', '2026-10-13T00:00:00Z', 'dev')`)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+
+	s, err := Open(path)
+	require.NoError(t, err)
+	defer s.Close()
+	v, err := s.schemaVersion(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 3, v)
+	w, err := s.Get(ctx, 1000, "old")
+	require.NoError(t, err)
+	assert.Equal(t, "", w.DataMount, "existing rows have no data disk")
+	assert.Equal(t, 0, w.DataGiB)
+	assert.Equal(t, "dev", w.DefaultUser)
+}
+
+func TestDataDiskAndUpdateSpecRoundTrip(t *testing.T) {
+	s := open(t)
+	d := demo("demo", 1000)
+	d.DataMount, d.DataGiB = "/home", 20
+	w, err := s.Create(ctx, d)
+	require.NoError(t, err)
+	got, err := s.GetByID(ctx, w.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "/home", got.DataMount)
+	assert.Equal(t, 20, got.DataGiB)
+	require.NoError(t, s.UpdateSpec(ctx, w.ID, SpecUpdate{VCPUs: 4, MemoryMiB: 4096, DiskGiB: 12,
+		DNS: []string{"8.8.8.8"}, DataMount: "/work", DataGiB: 40, DefaultUser: "dev"}))
+	got, err = s.GetByID(ctx, w.ID)
+	require.NoError(t, err)
+	assert.Equal(t, [4]int{4, 4096, 12, 40}, [4]int{got.VCPUs, got.MemoryMiB, got.DiskGiB, got.DataGiB})
+	assert.Equal(t, "/work", got.DataMount)
+	assert.Equal(t, []string{"8.8.8.8"}, got.DNS)
+	assert.Equal(t, "dev", got.DefaultUser)
+	assert.True(t, got.UpdatedAt.After(w.UpdatedAt))
+	assert.Equal(t, w.CreatedAt, got.CreatedAt)
+	assert.ErrorIs(t, s.UpdateSpec(ctx, "nope", SpecUpdate{}), ErrNotFound)
 }
