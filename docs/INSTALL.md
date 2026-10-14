@@ -371,7 +371,7 @@ One that was running during the upgrade stays `running`, but every exec and
 ssh fails with `guest unreachable: protocol N not supported; run hvm rebuild`
 until it is stopped, rebuilt and started. Workspaces created before phase 4a-2 also have no ssh
 host key: `hvm start` fails at once with
-`wrong workspace state: workspace has no host key; re-create it`. In both
+`wrong workspace state: workspace has no host key; run hvm rebuild`. In both
 cases run `hvm rebuild -f hvm.yaml` on the stopped workspace, with the YAML it
 was created from; the rebuild bakes the current agent and gives it a host key
 when it has none.
@@ -421,7 +421,7 @@ are theirs to delete.
 - **`hvm start` fails with `agent: sshd did not answer within 30s`.** The
   image's sshd never came up. `hvm logs demo` shows the boot; a custom image
   that masks or removes `ssh.service` cannot be used with `hvm ssh`.
-- **`hvm start` fails with `workspace has no host key; re-create it`.** The
+- **`hvm start` fails with `workspace has no host key; run hvm rebuild`.** The
   workspace predates phase 4a-2; `hvm rebuild -f hvm.yaml` gives it one. See
   Upgrading.
 - **`hvm start` fails with `protocol N not supported; run hvm rebuild`.** The

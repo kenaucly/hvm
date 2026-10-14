@@ -29,7 +29,7 @@ var (
 	// ErrState reports that the workspace is in the wrong state for the
 	// action; it is wrapped as "wrong workspace state: workspace is <state>",
 	// or by Start as "wrong workspace state: workspace has no host key;
-	// re-create it".
+	// run hvm rebuild".
 	ErrState = errors.New("wrong workspace state")
 	// ErrInvalid wraps spec validation and build context errors: the request
 	// itself is at fault.

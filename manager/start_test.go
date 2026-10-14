@@ -301,7 +301,7 @@ func TestStartRefusesWorkspaceWithoutHostKey(t *testing.T) {
 	before := len(f.r.calls())
 	_, err := f.m.Start(ctx, 1000, "demo")
 	require.ErrorIs(t, err, ErrState)
-	assert.EqualError(t, err, "wrong workspace state: workspace has no host key; re-create it")
+	assert.EqualError(t, err, "wrong workspace state: workspace has no host key; run hvm rebuild")
 	row, _ := f.st.GetByID(ctx, w.ID)
 	assert.Equal(t, "stopped", row.State)
 	assert.Empty(t, row.LastError)

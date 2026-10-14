@@ -198,7 +198,7 @@ func TestSSHErrors(t *testing.T) {
 		msg  string
 	}{
 		"stopped":     {api.Workspace{Name: "demo", State: "stopped", HostKey: "k"}, []string{"ssh", "demo"}, true, "hvm: workspace is stopped\n"},
-		"no host key": {api.Workspace{Name: "demo", State: "running"}, []string{"ssh", "demo"}, true, "hvm: workspace demo has no host key; re-create it\n"},
+		"no host key": {api.Workspace{Name: "demo", State: "running"}, []string{"ssh", "demo"}, true, "hvm: workspace demo has no host key; run hvm rebuild\n"},
 		"no ssh":      {demoWS, []string{"ssh", "demo"}, false, "hvm: ssh not found in PATH\n"},
 		"bad default user": {api.Workspace{Name: "demo", State: "running", DefaultUser: "x\n    ProxyCommand true", HostKey: "ssh-ed25519 AAAAHOST"}, []string{"ssh", "demo"}, true,
 			"hvm: workspace demo has an invalid default user \"x\\n    ProxyCommand true\"\n"},
@@ -262,7 +262,7 @@ func TestSSHConfigSkipsWorkspacesWithoutHostKey(t *testing.T) {
 		ws  api.Workspace
 		msg string
 	}{
-		"no host key":      {api.Workspace{Name: "old", State: "running", DefaultUser: "root"}, "hvm: workspace old has no host key; re-create it\n"},
+		"no host key":      {api.Workspace{Name: "old", State: "running", DefaultUser: "root"}, "hvm: workspace old has no host key; run hvm rebuild\n"},
 		"bad default user": {api.Workspace{Name: "old", State: "running", DefaultUser: "x\n    ProxyCommand true", HostKey: "ssh-ed25519 AAAAOLD"}, "hvm: workspace old has an invalid default user \"x\\n    ProxyCommand true\"\n"},
 		"bad host key":     {api.Workspace{Name: "old", State: "running", DefaultUser: "root", HostKey: "ssh-ed25519 AAAAOLD\r\n* ssh-ed25519 AAAAEVIL"}, "hvm: workspace old has an invalid host key\n"},
 	} {

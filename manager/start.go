@@ -66,7 +66,7 @@ func (m *Manager) Start(ctx context.Context, ownerUID int, name string) (api.Wor
 	}
 	if _, err := os.Stat(hostKeyPath(m.dir(w.ID)) + ".pub"); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return api.Workspace{}, fmt.Errorf("%w: workspace has no host key; re-create it", ErrState)
+			return api.Workspace{}, fmt.Errorf("%w: workspace has no host key; run hvm rebuild", ErrState)
 		}
 		return api.Workspace{}, fmt.Errorf("start: %w", err)
 	}

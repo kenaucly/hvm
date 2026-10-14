@@ -43,7 +43,7 @@ func sshAlias(ep *endpoint, name string) string {
 // errNoHostKey reports a workspace created before hvm gave workspaces an
 // sshd host key.
 func errNoHostKey(name string) error {
-	return fmt.Errorf("workspace %s has no host key; re-create it", name)
+	return fmt.Errorf("workspace %s has no host key; run hvm rebuild", name)
 }
 
 // sshCmd logs into the running workspace NAME with the system ssh: it writes
