@@ -26,6 +26,7 @@ var defaultSocket = "/run/hvm/hvmd.sock"
 
 // usage is printed on a usage error.
 const usage = `usage: hvm [--socket PATH | --context NAME] [--owner UID] <command> [args]
+       hvm --version
 
 commands:
   create -f hvm.yaml      build and register a workspace
@@ -100,8 +101,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, getenv fu
 	socket := fs.String("socket", "", "hvmd API socket on this machine (default $HVM_SOCKET; with neither, the context decides)")
 	ctxName := fs.String("context", "", "context to use (default $HVM_CONTEXT, then the current context)")
 	owner := fs.String("owner", "", "act on the workspaces of this uid (root only)")
+	showVersion := fs.Bool("version", false, "print hvm's version and exit")
 	if err := fs.Parse(args); err != nil {
 		return 2
+	}
+	if *showVersion {
+		fmt.Fprintf(stdout, "hvm %s\n", version)
+		return 0
 	}
 	if fs.NArg() == 0 {
 		fmt.Fprint(stderr, usage)

@@ -64,3 +64,18 @@ func TestMaxBody(t *testing.T) {
 	// without overflowing.
 	assert.Equal(t, int64(1<<40+1<<37+1<<20), maxBody(1<<40))
 }
+
+func TestParseFlagsVersion(t *testing.T) {
+	for _, args := range [][]string{
+		{"--version"},
+		{"--version", "--poll-interval", "0s"}, // version wins over validation
+		{"--version", "extra"},
+	} {
+		c, err := parseFlags(args)
+		require.NoError(t, err, "%q", args)
+		assert.True(t, c.showVersion, "%q", args)
+	}
+	c, err := parseFlags(nil)
+	require.NoError(t, err)
+	assert.False(t, c.showVersion)
+}

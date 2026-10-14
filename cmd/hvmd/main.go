@@ -44,12 +44,14 @@ type config struct {
 	pollInterval time.Duration
 	maxContext   int64
 	quota        manager.Quota
+	showVersion  bool
 }
 
 // parseFlags parses hvmd's command line, reporting errors and the usage to
 // stderr. It rejects positional arguments, a poll interval that is not
 // positive, a context limit below one byte or above 1 TiB and a negative
-// quota.
+// quota. With --version it skips those checks, since hvmd only prints its
+// version and exits.
 func parseFlags(args []string) (config, error) {
 	var c config
 	fs := flag.NewFlagSet("hvmd", flag.ContinueOnError)
@@ -66,8 +68,12 @@ func parseFlags(args []string) (config, error) {
 	fs.IntVar(&c.quota.MemoryMiB, "max-memory-mib", 0, "MiB of memory one user's workspaces may add up to (0: unlimited)")
 	fs.IntVar(&c.quota.DiskGiB, "max-disk-gib", 0, "GiB of disk one user's workspaces may add up to (0: unlimited)")
 	fs.IntVar(&c.quota.Sessions, "max-sessions", 32, "exec and connect sessions one user may have open (0: unlimited)")
+	fs.BoolVar(&c.showVersion, "version", false, "print hvmd's version and exit")
 	if err := fs.Parse(args); err != nil {
 		return config{}, err
+	}
+	if c.showVersion {
+		return c, nil
 	}
 	var err error
 	switch {
@@ -97,6 +103,10 @@ func main() {
 	}
 	if err != nil {
 		os.Exit(2)
+	}
+	if c.showVersion {
+		fmt.Printf("hvmd %s\n", version)
+		os.Exit(0)
 	}
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)))
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

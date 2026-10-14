@@ -190,6 +190,21 @@ func TestUsage(t *testing.T) {
 		assert.Empty(t, out.String(), "%q", args)
 	}
 	assert.Contains(t, usage, "\n  exec [-t] [--user NAME] [--workdir DIR] [--stdin] NAME -- CMD [ARGS]  run a command in a workspace; -t gives it a terminal\n")
+	assert.Contains(t, usage, "\n       hvm --version\n")
+}
+
+func TestVersionFlag(t *testing.T) {
+	for _, args := range [][]string{
+		{"--version"},
+		{"--version", "ls"},
+		{"--socket", "/nowhere", "--version"},
+		{"--context", "nosuch", "--version"},
+	} {
+		var out, errb bytes.Buffer
+		assert.Equal(t, 0, run(ctx, args, &out, &errb, noEnv), "%q", args)
+		assert.Equal(t, "hvm dev\n", out.String(), "%q", args)
+		assert.Empty(t, errb.String(), "%q", args)
+	}
 }
 
 func TestStopGraceAndRmForce(t *testing.T) {
