@@ -32,7 +32,7 @@ import (
 // context is done.
 const shutdownTimeout = 10 * time.Second
 
-// maxSpec caps the "spec" part of a create request in bytes.
+// maxSpec caps the "spec" part of a create or rebuild request in bytes.
 const maxSpec = 1 << 20
 
 // Manager is the workspace orchestration the daemon serves;
@@ -48,6 +48,8 @@ type Manager interface {
 	Exec(ctx context.Context, ownerUID int, name string, req wire.ExecRequest) (io.ReadWriteCloser, error)
 	Connect(ctx context.Context, ownerUID int, name string, port int) (io.ReadWriteCloser, error)
 	SSHKey(ctx context.Context, ownerUID int) (api.SSHKey, error)
+	Rebuild(ctx context.Context, ownerUID int, name string, cs api.CreateSpec, context io.Reader, log io.Writer) (api.Workspace, error)
+	Resize(ctx context.Context, ownerUID int, name string, cs api.CreateSpec) (api.Workspace, error)
 }
 
 // Config configures a Server.
@@ -84,8 +86,8 @@ var (
 	errForbidden = errors.New("permission denied")
 	// errBadRequest wraps a malformed request (400).
 	errBadRequest = errors.New("bad request")
-	// errSpecTooLarge reports a create request's "spec" part over maxSpec
-	// bytes (400).
+	// errSpecTooLarge reports a create or rebuild request's "spec" part over
+	// maxSpec bytes (400).
 	errSpecTooLarge = errors.New("spec too large")
 )
 
@@ -103,6 +105,8 @@ func New(m Manager, cfg Config) *Server {
 	s.handle("GET "+ws+"/{name}", s.get)
 	s.handle("POST "+ws+"/{name}/start", s.start)
 	s.handle("POST "+ws+"/{name}/stop", s.stop)
+	s.handle("POST "+ws+"/{name}/rebuild", s.rebuild)
+	s.handle("POST "+ws+"/{name}/resize", s.resize)
 	s.handle("DELETE "+ws+"/{name}", s.remove)
 	s.handle("GET "+ws+"/{name}/logs", s.logs)
 	s.handle("POST "+ws+"/{name}/exec", s.exec)
@@ -183,12 +187,31 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request, uid int) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// create builds a workspace from a multipart/form-data body whose first part,
-// "spec", is an api.CreateSpec and whose second, "context", is the build
-// context tar stream. The build output and the result are streamed as NDJSON
-// api.CreateEvent lines; a failure before any output is a plain error
-// response.
+// buildFunc is the manager call behind a build route: Create, or Rebuild of
+// the workspace the route names.
+type buildFunc func(ctx context.Context, owner int, cs api.CreateSpec, buildCtx io.Reader, log io.Writer) (api.Workspace, error)
+
+// create builds a workspace from a multipart/form-data body, as build reads
+// it.
 func (s *Server) create(w http.ResponseWriter, r *http.Request, uid int) {
+	s.build(w, r, uid, s.m.Create)
+}
+
+// rebuild rebuilds the stopped workspace name from a multipart/form-data
+// body, as build reads it.
+func (s *Server) rebuild(w http.ResponseWriter, r *http.Request, uid int) {
+	name := r.PathValue("name")
+	s.build(w, r, uid, func(ctx context.Context, owner int, cs api.CreateSpec, buildCtx io.Reader, log io.Writer) (api.Workspace, error) {
+		return s.m.Rebuild(ctx, owner, name, cs, buildCtx, log)
+	})
+}
+
+// build serves a request whose multipart/form-data body has a first part,
+// "spec", that is an api.CreateSpec and a second, "context", that is the
+// build context tar stream, by passing them to call. The build output and
+// the result are streamed as NDJSON api.CreateEvent lines; a failure before
+// any output is a plain error response.
+func (s *Server) build(w http.ResponseWriter, r *http.Request, uid int, call buildFunc) {
 	owner, _, err := resolveOwner(uid, r.URL.Query())
 	if err != nil {
 		writeError(w, r, err)
@@ -219,7 +242,7 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, uid int) {
 	}
 
 	lw := newLineWriter(w)
-	ws, err := s.m.Create(r.Context(), owner, cs, contextPart, lw)
+	ws, err := call(r.Context(), owner, cs, contextPart, lw)
 	if err != nil && !lw.Started() {
 		writeError(w, r, err)
 		return
@@ -247,7 +270,7 @@ func nextPart(mr *multipart.Reader, name string) (*multipart.Part, error) {
 	return p, nil
 }
 
-// readSpec decodes a create request's "spec" part, of at most maxSpec bytes.
+// readSpec decodes a build request's "spec" part, of at most maxSpec bytes.
 func readSpec(p *multipart.Part) (api.CreateSpec, error) {
 	var cs api.CreateSpec
 	b, err := io.ReadAll(io.LimitReader(p, maxSpec+1))
@@ -307,6 +330,27 @@ func (s *Server) stop(w http.ResponseWriter, r *http.Request, uid int) {
 		}
 	}
 	ws, err := s.m.Stop(r.Context(), owner, r.PathValue("name"), grace)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, ws)
+}
+
+// resize applies the resources and disk sizes of the api.CreateSpec in the
+// JSON body to the stopped workspace name; the spec's Dockerfile is ignored.
+func (s *Server) resize(w http.ResponseWriter, r *http.Request, uid int) {
+	owner, _, err := resolveOwner(uid, r.URL.Query())
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	var cs api.CreateSpec
+	if err := readRequest(r.Body, "resize request", &cs); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	ws, err := s.m.Resize(r.Context(), owner, r.PathValue("name"), cs)
 	if err != nil {
 		writeError(w, r, err)
 		return

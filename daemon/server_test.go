@@ -44,6 +44,8 @@ type fakeManager struct {
 	exec      func(owner int, name string, req wire.ExecRequest) (io.ReadWriteCloser, error)
 	connect   func(owner int, name string, port int) (io.ReadWriteCloser, error)
 	sshKey    func(owner int) (api.SSHKey, error)
+	rebuild   func(owner int, name string, cs api.CreateSpec, ctxTar []byte, log io.Writer) (api.Workspace, error)
+	resize    func(owner int, name string, cs api.CreateSpec) (api.Workspace, error)
 }
 
 func (f *fakeManager) unexpected(method string) {
@@ -125,6 +127,24 @@ func (f *fakeManager) SSHKey(_ context.Context, owner int) (api.SSHKey, error) {
 		f.unexpected("SSHKey")
 	}
 	return f.sshKey(owner)
+}
+
+func (f *fakeManager) Rebuild(_ context.Context, owner int, name string, cs api.CreateSpec, r io.Reader, log io.Writer) (api.Workspace, error) {
+	b, err := io.ReadAll(r)
+	if err != nil {
+		return api.Workspace{}, err
+	}
+	if f.rebuild == nil {
+		f.unexpected("Rebuild")
+	}
+	return f.rebuild(owner, name, cs, b, log)
+}
+
+func (f *fakeManager) Resize(_ context.Context, owner int, name string, cs api.CreateSpec) (api.Workspace, error) {
+	if f.resize == nil {
+		f.unexpected("Resize")
+	}
+	return f.resize(owner, name, cs)
 }
 
 // *manager.Manager is the Manager hvmd serves.
@@ -229,10 +249,16 @@ func multipartBody(t *testing.T, parts ...[2]string) (*bytes.Buffer, string) {
 // postCreate posts spec and the build context to the create route.
 func postCreate(t *testing.T, c *http.Client, spec api.CreateSpec, contextBytes string) *http.Response {
 	t.Helper()
+	return postBuild(t, c, "http://hvmd/v1/workspaces", spec, contextBytes)
+}
+
+// postBuild posts spec and the build context as a multipart body to url.
+func postBuild(t *testing.T, c *http.Client, url string, spec api.CreateSpec, contextBytes string) *http.Response {
+	t.Helper()
 	js, err := json.Marshal(spec)
 	require.NoError(t, err)
 	body, ct := multipartBody(t, [2]string{"spec", string(js)}, [2]string{"context", contextBytes})
-	resp, err := c.Post("http://hvmd/v1/workspaces", ct, body)
+	resp, err := c.Post(url, ct, body)
 	require.NoError(t, err)
 	t.Cleanup(func() { resp.Body.Close() })
 	return resp
@@ -652,4 +678,103 @@ func TestShutdownBeforeLogIsUnavailable(t *testing.T) {
 	resp := postCreate(t, c, api.CreateSpec{Name: "demo"}, "x")
 	assert.Equal(t, 503, resp.StatusCode)
 	assert.Equal(t, "daemon shutting down", decodeError(t, resp))
+}
+
+func TestRebuildStreamsNDJSON(t *testing.T) {
+	c := serve(t, &fakeManager{rebuild: func(owner int, name string, cs api.CreateSpec, ctxTar []byte, log io.Writer) (api.Workspace, error) {
+		assert.Equal(t, "demo", name)
+		assert.Equal(t, "demo", cs.Name)
+		assert.Equal(t, "TARBYTES", string(ctxTar))
+		io.WriteString(log, "step 1\nstep 2\n")
+		return api.Workspace{Name: "demo", OwnerUID: owner, DataGiB: 20}, nil
+	}})
+	resp := postBuild(t, c, "http://hvmd/v1/workspaces/demo/rebuild", api.CreateSpec{Name: "demo"}, "TARBYTES")
+	assert.Equal(t, 200, resp.StatusCode)
+	assert.Equal(t, "application/x-ndjson", resp.Header.Get("Content-Type"))
+	body, _ := io.ReadAll(resp.Body)
+	lines := strings.Split(strings.TrimSpace(string(body)), "\n")
+	require.Len(t, lines, 3)
+	assert.Equal(t, `{"log":"step 1"}`, lines[0])
+	assert.Equal(t, `{"log":"step 2"}`, lines[1])
+	var ev api.CreateEvent
+	require.NoError(t, json.Unmarshal([]byte(lines[2]), &ev))
+	require.NotNil(t, ev.Workspace)
+	assert.Equal(t, "demo", ev.Workspace.Name)
+	assert.Equal(t, os.Getuid(), ev.Workspace.OwnerUID)
+	assert.Equal(t, 20, ev.Workspace.DataGiB)
+}
+
+func TestRebuildErrorBeforeLogIsAStatus(t *testing.T) {
+	c := serve(t, &fakeManager{rebuild: func(int, string, api.CreateSpec, []byte, io.Writer) (api.Workspace, error) {
+		return api.Workspace{}, fmt.Errorf("%w: workspace is running", manager.ErrState)
+	}})
+	resp := postBuild(t, c, "http://hvmd/v1/workspaces/demo/rebuild", api.CreateSpec{Name: "demo"}, "x")
+	assert.Equal(t, 409, resp.StatusCode)
+	assert.Contains(t, decodeError(t, resp), "workspace is running")
+}
+
+func TestRebuildRejectsANonMultipartBody(t *testing.T) {
+	c := serve(t, &fakeManager{})
+	resp, err := c.Post("http://hvmd/v1/workspaces/demo/rebuild", "application/json", strings.NewReader("{}"))
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	assert.Equal(t, 400, resp.StatusCode)
+	assert.Contains(t, decodeError(t, resp), "bad request: want a multipart/form-data body")
+}
+
+// postResize posts body as JSON to the resize route of demo.
+func postResize(t *testing.T, c *http.Client, body string) *http.Response {
+	t.Helper()
+	resp, err := c.Post("http://hvmd/v1/workspaces/demo/resize", "application/json", strings.NewReader(body))
+	require.NoError(t, err)
+	t.Cleanup(func() { resp.Body.Close() })
+	return resp
+}
+
+func TestResizeAnswersTheWorkspace(t *testing.T) {
+	c := serve(t, &fakeManager{resize: func(owner int, name string, cs api.CreateSpec) (api.Workspace, error) {
+		assert.Equal(t, os.Getuid(), owner)
+		assert.Equal(t, "demo", name)
+		assert.Equal(t, 20, *cs.Resources.DiskGiB)
+		require.NotNil(t, cs.Data)
+		assert.Equal(t, 40, *cs.Data.SizeGiB)
+		return api.Workspace{Name: "demo", DiskGiB: 20, DataGiB: 40}, nil
+	}})
+	js, err := json.Marshal(api.CreateSpec{
+		Name:      "demo",
+		Resources: api.Resources{DiskGiB: api.Int(20)},
+		Data:      &api.DataSpec{Mount: "/data", SizeGiB: api.Int(40)},
+	})
+	require.NoError(t, err)
+	resp := postResize(t, c, string(js))
+	assert.Equal(t, 200, resp.StatusCode)
+	assert.Equal(t, "application/json", resp.Header.Get("Content-Type"))
+	var ws api.Workspace
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&ws))
+	assert.Equal(t, api.Workspace{Name: "demo", DiskGiB: 20, DataGiB: 40}, ws)
+}
+
+func TestResizeErrorMapping(t *testing.T) {
+	for _, tc := range []struct {
+		err    error
+		status int
+	}{
+		{fmt.Errorf("%w: data disk is 20 GiB; 10 GiB would shrink it", manager.ErrInvalid), 400},
+		{store.ErrNotFound, 404},
+		{fmt.Errorf("%w: workspace is running", manager.ErrState), 409},
+	} {
+		c := serve(t, &fakeManager{resize: func(int, string, api.CreateSpec) (api.Workspace, error) {
+			return api.Workspace{}, tc.err
+		}})
+		resp := postResize(t, c, `{"name":"demo"}`)
+		assert.Equal(t, tc.status, resp.StatusCode, tc.err)
+		assert.Equal(t, tc.err.Error(), decodeError(t, resp))
+	}
+}
+
+func TestResizeRejectsANonJSONBody(t *testing.T) {
+	c := serve(t, &fakeManager{})
+	resp := postResize(t, c, "not json")
+	assert.Equal(t, 400, resp.StatusCode)
+	assert.True(t, strings.HasPrefix(decodeError(t, resp), "bad request: "))
 }

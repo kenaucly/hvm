@@ -5,8 +5,8 @@ package api
 import "time"
 
 // API paths. Per-workspace routes append "/{name}", and "/{name}/start",
-// "/{name}/stop", "/{name}/logs", "/{name}/exec" or "/{name}/connect" for
-// actions, to PathWorkspaces.
+// "/{name}/stop", "/{name}/rebuild", "/{name}/resize", "/{name}/logs",
+// "/{name}/exec" or "/{name}/connect" for actions, to PathWorkspaces.
 const (
 	PathVersion    = "/v1/version"
 	PathWorkspaces = "/v1/workspaces"
@@ -16,10 +16,11 @@ const (
 // ExecUpgrade is the Upgrade token of POST /v1/workspaces/{name}/exec, whose
 // body is a wire.ExecRequest. The request carries "Connection: Upgrade" and
 // "Upgrade: hvm-exec/2"; a 101 response switches the connection to a stream
-// of wire frames in both directions. The version moves with the stream:
-// /2 carries agent protocol 2, with Credit frames and pty sessions, so a CLI
-// and an hvmd of different versions refuse each other at the upgrade rather
-// than fail inside the stream.
+// of wire frames in both directions. The version moves with the stream's
+// format, not with the agent protocol: /2 is the stream of Credit frames and
+// pty sessions, unchanged since agent protocol 2, so a CLI and an hvmd whose
+// streams differ refuse each other at the upgrade rather than fail inside
+// the stream.
 const ExecUpgrade = "hvm-exec/2"
 
 // ConnectUpgrade is the Upgrade token of POST /v1/workspaces/{name}/connect,
@@ -58,8 +59,9 @@ type DataSpec struct {
 	SizeGiB *int   `json:"size_gib,omitempty"`
 }
 
-// CreateSpec is the workspace a create request asks for; an empty Dockerfile
-// or Network and nil Resources fields take the spec package's defaults.
+// CreateSpec is the workspace a create, rebuild or resize request asks for;
+// an empty Dockerfile or Network and nil Resources fields take the spec
+// package's defaults. Resize ignores Dockerfile.
 type CreateSpec struct {
 	Name       string    `json:"name"`
 	Dockerfile string    `json:"dockerfile"` // relative to the context; default "Dockerfile.hvm"
@@ -112,8 +114,8 @@ type ErrorResponse struct {
 	Error string `json:"error"`
 }
 
-// CreateEvent is one line of a create response's JSON stream: build output,
-// then either the created workspace or an error.
+// CreateEvent is one line of a create or rebuild response's JSON stream:
+// build output, then either the built workspace or an error.
 type CreateEvent struct {
 	Log       string     `json:"log,omitempty"`
 	Workspace *Workspace `json:"workspace,omitempty"`

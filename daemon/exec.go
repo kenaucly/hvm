@@ -15,7 +15,7 @@ import (
 	"github.com/kenaucly/hvm/api"
 )
 
-// maxExecRequest caps the body of an exec or connect request in bytes.
+// maxExecRequest caps the body of an exec, connect or resize request in bytes.
 const maxExecRequest = 1 << 20
 
 // errDst marks a copyFrames failure to write to its destination, as opposed
