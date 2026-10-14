@@ -81,14 +81,56 @@ func TestBuildFailsWhenAgentMissing(t *testing.T) {
 }
 
 func TestBuildReadsDefaultUser(t *testing.T) {
-	for in, want := range map[string]string{"": "", "root\n": "root", "vscode\n": "vscode", "vscode:vscode\n": "vscode", "1001:1001\n": "1001", "  1001 \n": "1001"} {
-		f := &run.Fake{Outputs: map[string]string{"docker image inspect": in}}
+	for in, want := range map[string]string{"": "", "root\n": "root", "vscode\n": "vscode", "vscode:vscode\n": "vscode", "1001:1001\n": "dev", "  1001 \n": "dev"} {
+		f := &run.Fake{Outputs: map[string]string{
+			"docker image inspect": in,
+			"docker run":           "dev:x:1001:1001::/home/dev:/bin/sh\n",
+		}}
 		work := t.TempDir()
 		got, err := image.DockerBuildx{Run: f, WorkDir: work, Agent: agentFile(t)}.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"}))
 		require.NoError(t, err, in)
 		assert.Equal(t, want, got, "%q", in)
 		df, _ := os.ReadFile(filepath.Join(work, "provision", "Dockerfile"))
 		assert.Equal(t, image.ProvisionDockerfile("t:user", want), string(df), "%q", in)
+	}
+}
+
+func TestBuildResolvesNumericUser(t *testing.T) {
+	f := &run.Fake{Outputs: map[string]string{
+		"docker image inspect": "1001\n",
+		"docker run":           "dev:x:1001:1001::/home/dev:/bin/sh\n",
+	}}
+	got, err := image.DockerBuildx{Run: f, WorkDir: t.TempDir(), Agent: agentFile(t)}.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"}))
+	require.NoError(t, err)
+	assert.Equal(t, "dev", got)
+	assert.Contains(t, f.Calls, "docker run --rm --network none --entrypoint getent t:user passwd 1001")
+}
+
+func TestBuildKeepsNumericUserWhenLookupFails(t *testing.T) {
+	for name, f := range map[string]*run.Fake{
+		"fails": {
+			Outputs: map[string]string{"docker image inspect": "1001\n", "docker run": "dev:x:1001:1001::/home/dev:/bin/sh\n"},
+			Fail:    map[string]error{"docker run": errors.New("exit status 2")},
+		},
+		"empty": {Outputs: map[string]string{"docker image inspect": "1001\n"}},
+	} {
+		work := t.TempDir()
+		got, err := image.DockerBuildx{Run: f, WorkDir: work, Agent: agentFile(t)}.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"}))
+		require.NoError(t, err, name)
+		assert.Equal(t, "1001", got, name)
+		df, _ := os.ReadFile(filepath.Join(work, "provision", "Dockerfile"))
+		assert.Contains(t, string(df), "getent passwd '1001'", "%s: the provisioning stage decides whether the uid exists", name)
+	}
+}
+
+func TestBuildLooksUpOnlyNumericUsers(t *testing.T) {
+	for _, in := range []string{"", "root\n", "vscode\n", "vscode:1000\n", "1001a\n"} {
+		f := &run.Fake{Outputs: map[string]string{"docker image inspect": in}}
+		_, err := image.DockerBuildx{Run: f, WorkDir: t.TempDir(), Agent: agentFile(t)}.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"}))
+		require.NoError(t, err, in)
+		for _, c := range f.Calls {
+			assert.NotContains(t, c, "docker run", "%q", in)
+		}
 	}
 }
 

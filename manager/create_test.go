@@ -74,9 +74,11 @@ func TestHostKeyInAPIAndSSHKeyPerOwner(t *testing.T) {
 }
 
 func TestCreateRecordsDefaultUser(t *testing.T) {
-	for in, want := range map[string]string{"": "", "root\n": "root", "vscode\n": "vscode", "vscode:vscode\n": "vscode", "1001\n": "1001"} {
+	for in, want := range map[string]string{"": "", "root\n": "root", "vscode\n": "vscode", "vscode:vscode\n": "vscode", "1001\n": "dev", "1002\n": "1002"} {
 		f := newFixture(t)
 		f.r.output("docker image inspect", in)
+		f.r.output("docker run --rm --network none --entrypoint getent hvm/1000/demo:user passwd 1001", "dev:x:1001:1001::/home/dev:/bin/sh\n")
+		f.r.fail("docker run --rm --network none --entrypoint getent hvm/1000/demo:user passwd 1002", errors.New("exit status 2"))
 		w := f.create(t, 1000, "demo")
 		row, err := f.st.Get(ctx, 1000, "demo")
 		require.NoError(t, err)

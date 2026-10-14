@@ -41,8 +41,10 @@ var agentReadyTimeout = 30 * time.Second
 // hvm-vm-<id> and returns it running, which it is once the guest agent
 // answered with the protocol hvmd speaks and the guest's sshd accepted a
 // connection through it. A workspace in any other state fails with
-// ErrState; one whose previous unit outlived its kill and is still active
-// fails with ErrStuck, and nothing is touched (see Stop). Once the
+// ErrState, and so does one without <dir>/ssh_host_ed25519_key.pub, such as
+// one created before phase 4a-2, whose image has no sshd to wait for; one
+// whose previous unit outlived its kill and is still active fails with
+// ErrStuck. In these cases nothing is touched (see Stop). Once the
 // workspace is recorded starting, the boot runs to the end even if ctx is
 // cancelled: it is bounded, and the VM outlives the request. A failed start
 // is undone, the workspace is left stopped with the error, prefixed by its
@@ -59,6 +61,12 @@ func (m *Manager) Start(ctx context.Context, ownerUID int, name string) (api.Wor
 	}
 	if w.State != store.StateStopped {
 		return api.Workspace{}, stateError(w.State)
+	}
+	if _, err := os.Stat(hostKeyPath(m.dir(w.ID)) + ".pub"); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return api.Workspace{}, fmt.Errorf("%w: workspace has no host key; re-create it", ErrState)
+		}
+		return api.Workspace{}, fmt.Errorf("start: %w", err)
 	}
 	if w, err = m.releaseStuck(ctx, w); err != nil {
 		return api.Workspace{}, fmt.Errorf("start: %w", err)

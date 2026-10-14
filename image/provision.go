@@ -18,10 +18,12 @@ var agentUnit []byte
 var sshdConf []byte
 
 const provisionTemplate = `FROM {{baseRef}}
+USER root
 RUN . /etc/os-release && case " $ID $ID_LIKE " in *" debian "*|*" ubuntu "*) ;; *) echo "hvm: phase 1 supports Debian/Ubuntu images only (found $ID)" >&2; exit 1;; esac \
  && apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends systemd systemd-sysv udev dbus iproute2 iputils-ping ca-certificates openssh-server \
  && rm -rf /var/lib/apt/lists/* \
+ && { grep -q '^Include /etc/ssh/sshd_config.d/' /etc/ssh/sshd_config || { echo 'hvm: sshd_config lacks Include /etc/ssh/sshd_config.d' >&2; exit 1; }; } \
  && systemctl enable systemd-networkd \
  && (systemctl disable ssh.socket 2>/dev/null || true) && systemctl enable ssh \
  && rm -f /etc/ssh/ssh_host_* \
@@ -42,9 +44,11 @@ RUN systemctl enable hvm-agent
 // requirements on baseRef, with the owner's key authorized for root and,
 // when defaultUser is neither empty nor root, for defaultUser.
 //
+// The provisioning steps run as root whatever USER the base image sets.
 // The requirements are systemd, networkd, serial autologin, sshd with the
 // hvm.conf drop-in and the guest's host key, and the hvm-agent guest agent
-// and its unit. defaultUser may be a name or a uid; getent resolves it at
+// and its unit. An sshd_config that does not include
+// /etc/ssh/sshd_config.d, where the drop-in goes, fails the build. defaultUser may be a name or a uid; getent resolves it at
 // build time, and one with no passwd entry fails the build. One that
 // resolves to root, such as "0", gets no extra file: root's is already in
 // place, and install refuses to copy a file onto itself.

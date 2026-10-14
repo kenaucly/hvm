@@ -210,6 +210,21 @@ func TestStartRefusesNonStopped(t *testing.T) {
 	assert.ErrorContains(t, err, "running")
 }
 
+func TestStartRefusesWorkspaceWithoutHostKey(t *testing.T) {
+	f := newFixture(t)
+	w := f.create(t, 1000, "demo")
+	require.NoError(t, os.Remove(filepath.Join(f.data, "vms", w.ID, "ssh_host_ed25519_key.pub")))
+	before := len(f.r.calls())
+	_, err := f.m.Start(ctx, 1000, "demo")
+	require.ErrorIs(t, err, ErrState)
+	assert.EqualError(t, err, "wrong workspace state: workspace has no host key; re-create it")
+	row, _ := f.st.GetByID(ctx, w.ID)
+	assert.Equal(t, "stopped", row.State)
+	assert.Empty(t, row.LastError)
+	assert.Empty(t, f.r.calls()[before:], "nothing is booted")
+	assert.Empty(t, f.rec.Lines(), "Firecracker is never configured")
+}
+
 func TestStartFailsAtNetwork(t *testing.T) {
 	f := newFixture(t)
 	w := f.create(t, 1000, "demo")

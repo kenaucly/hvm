@@ -39,7 +39,9 @@ type DockerBuildx struct {
 // Build builds <Tag>:user, reads its default user with docker image
 // inspect, builds the provisioning layer for that user and returns the
 // user: {{.Config.User}} trimmed and cut at the first colon, "" when the
-// image sets none. The result is exported as a flat tarball at OutputTar.
+// image sets none. A numeric user is resolved to its name by running getent
+// in <Tag>:user, and kept as digits when that fails. The result is exported
+// as a flat tarball at OutputTar.
 func (b DockerBuildx) Build(ctx context.Context, req BuildRequest) (defaultUser string, err error) {
 	if len(req.HostKey) == 0 || len(req.HostKeyPub) == 0 || len(req.AuthorizedKey) == 0 {
 		return "", ErrNoKeys
@@ -57,6 +59,9 @@ func (b DockerBuildx) Build(ctx context.Context, req BuildRequest) (defaultUser 
 		return "", fmt.Errorf("read default user: %w", err)
 	}
 	defaultUser = parseDefaultUser(out)
+	if isUID(defaultUser) {
+		defaultUser = b.userName(ctx, userRef, defaultUser)
+	}
 	provisionDir := filepath.Join(b.WorkDir, "provision")
 	if err := writeProvisionContext(provisionDir, userRef, b.Agent, defaultUser, req); err != nil {
 		return "", err
@@ -74,6 +79,36 @@ func (b DockerBuildx) Build(ctx context.Context, req BuildRequest) (defaultUser 
 func parseDefaultUser(out []byte) string {
 	user, _, _ := strings.Cut(strings.TrimSpace(string(out)), ":")
 	return user
+}
+
+// isUID reports whether user is a non-empty run of ASCII digits.
+func isUID(user string) bool {
+	if user == "" {
+		return false
+	}
+	for _, c := range user {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// userName returns the name of uid in the image ref, read with getent in a
+// throwaway container without network, or uid itself when the lookup fails
+// or prints nothing. A uid with no passwd entry then fails the provisioning
+// stage's own getent check.
+func (b DockerBuildx) userName(ctx context.Context, ref, uid string) string {
+	out, err := b.Run.Output(ctx, "docker", "run", "--rm", "--network", "none",
+		"--entrypoint", "getent", ref, "passwd", uid)
+	if err != nil {
+		return uid
+	}
+	name, _, _ := strings.Cut(strings.TrimSpace(string(out)), ":")
+	if name == "" {
+		return uid
+	}
+	return name
 }
 
 // writeProvisionContext writes the provisioning build context into dir: the
