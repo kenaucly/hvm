@@ -49,7 +49,7 @@ func parseArgs(fs *flag.FlagSet, args []string, want int, stderr io.Writer) ([]s
 
 // create builds and registers the workspace of the hvm.yaml named by -f,
 // streaming the build output to stdout.
-func create(ctx context.Context, c *client.Client, args []string, stdout, stderr io.Writer) error {
+func create(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.Writer) error {
 	fs := newFlagSet("create", stderr)
 	path := fs.String("f", "", "path to hvm.yaml")
 	if _, err := parseArgs(fs, args, 0, stderr); err != nil {
@@ -93,7 +93,7 @@ func create(ctx context.Context, c *client.Client, args []string, stdout, stderr
 	// Closing the read side when create returns ends a Pack still writing.
 	defer pr.Close()
 	go func() { pw.CloseWithError(buildctx.Pack(ctxDir, pw)) }()
-	w, err := c.Create(ctx, cs, pr, stdout)
+	w, err := ep.client.Create(ctx, cs, pr, stdout)
 	if err != nil {
 		return err
 	}
@@ -103,24 +103,24 @@ func create(ctx context.Context, c *client.Client, args []string, stdout, stderr
 
 // ls prints the workspaces as a table, with their owners when run as root or
 // through a context, where the local uid says nothing about the login user.
-func ls(ctx context.Context, c *client.Client, args []string, stdout, stderr io.Writer) error {
+func ls(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.Writer) error {
 	if _, err := parseArgs(newFlagSet("ls", stderr), args, 0, stderr); err != nil {
 		return err
 	}
-	ws, err := c.List(ctx)
+	ws, err := ep.client.List(ctx)
 	if err != nil {
 		return err
 	}
-	return writeTable(stdout, ws, c.Remote || os.Getuid() == 0)
+	return writeTable(stdout, ws, ep.client.Remote || os.Getuid() == 0)
 }
 
 // inspect prints one workspace as indented JSON.
-func inspect(ctx context.Context, c *client.Client, args []string, stdout, stderr io.Writer) error {
+func inspect(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.Writer) error {
 	pos, err := parseArgs(newFlagSet("inspect", stderr), args, 1, stderr)
 	if err != nil {
 		return err
 	}
-	w, err := c.Get(ctx, pos[0])
+	w, err := ep.client.Get(ctx, pos[0])
 	if err != nil {
 		return err
 	}
@@ -133,48 +133,48 @@ func inspect(ctx context.Context, c *client.Client, args []string, stdout, stder
 }
 
 // start boots a workspace.
-func start(ctx context.Context, c *client.Client, args []string, stdout, stderr io.Writer) error {
+func start(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.Writer) error {
 	pos, err := parseArgs(newFlagSet("start", stderr), args, 1, stderr)
 	if err != nil {
 		return err
 	}
-	_, err = c.Start(ctx, pos[0])
+	_, err = ep.client.Start(ctx, pos[0])
 	return err
 }
 
 // stop shuts a workspace down, giving the guest --grace to power off.
-func stop(ctx context.Context, c *client.Client, args []string, stdout, stderr io.Writer) error {
+func stop(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.Writer) error {
 	fs := newFlagSet("stop", stderr)
 	grace := fs.Duration("grace", 0, "how long the guest gets to power off (default: hvmd's)")
 	pos, err := parseArgs(fs, args, 1, stderr)
 	if err != nil {
 		return err
 	}
-	_, err = c.Stop(ctx, pos[0], *grace)
+	_, err = ep.client.Stop(ctx, pos[0], *grace)
 	return err
 }
 
 // rm removes a workspace; --force removes it even when running.
-func rm(ctx context.Context, c *client.Client, args []string, stdout, stderr io.Writer) error {
+func rm(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.Writer) error {
 	fs := newFlagSet("rm", stderr)
 	force := fs.Bool("force", false, "remove even when running")
 	pos, err := parseArgs(fs, args, 1, stderr)
 	if err != nil {
 		return err
 	}
-	return c.Remove(ctx, pos[0], *force)
+	return ep.client.Remove(ctx, pos[0], *force)
 }
 
 // logs prints a workspace's console log; -f keeps printing new output until
 // hvmd ends the stream or the user interrupts it, which is not an error.
-func logs(ctx context.Context, c *client.Client, args []string, stdout, stderr io.Writer) error {
+func logs(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.Writer) error {
 	fs := newFlagSet("logs", stderr)
 	follow := fs.Bool("f", false, "follow the log")
 	pos, err := parseArgs(fs, args, 1, stderr)
 	if err != nil {
 		return err
 	}
-	err = c.Logs(ctx, pos[0], *follow, stdout)
+	err = ep.client.Logs(ctx, pos[0], *follow, stdout)
 	// An error hvmd answered with is no lost stream: no interrupt to wait for.
 	var hvmdErr *client.Error
 	if *follow && err != nil && !errors.As(err, &hvmdErr) && interrupted(ctx) {
@@ -197,7 +197,7 @@ var stdinSource = func() (io.Reader, bool) {
 // must be terminals, stdin is put in raw mode until the session ends and
 // window changes follow the command. An agent refusal, a lost connection or a protocol error after
 // the upgrade exits 125; an interrupt exits 130 silently.
-func exec(ctx context.Context, c *client.Client, args []string, stdout, stderr io.Writer) error {
+func exec(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.Writer) error {
 	i := slices.Index(args, "--")
 	if i < 0 {
 		fmt.Fprint(stderr, usage)
@@ -223,7 +223,7 @@ func exec(ctx context.Context, c *client.Client, args []string, stdout, stderr i
 	req := wire.ExecRequest{Argv: argv, User: *user, Dir: *workdir}
 	var code int
 	if tty {
-		code, err = execTTY(ctx, c, pos[0], req, stdout, stderr)
+		code, err = execTTY(ctx, ep.client, pos[0], req, stdout, stderr)
 	} else {
 		// stdin stays an untyped nil when it must not be read: Exec tests it
 		// against nil.
@@ -231,7 +231,7 @@ func exec(ctx context.Context, c *client.Client, args []string, stdout, stderr i
 		if src, isTerminal := stdinSource(); !isTerminal || *stdinFlag {
 			stdin = src
 		}
-		code, err = c.Exec(ctx, pos[0], req, stdin, stdout, stderr)
+		code, err = ep.client.Exec(ctx, pos[0], req, stdin, stdout, stderr)
 	}
 	var execErr *client.ExecError
 	switch {
@@ -301,11 +301,11 @@ func interrupted(ctx context.Context) bool {
 }
 
 // showVersion prints the CLI's version and those hvmd reports.
-func showVersion(ctx context.Context, c *client.Client, args []string, stdout, stderr io.Writer) error {
+func showVersion(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.Writer) error {
 	if _, err := parseArgs(newFlagSet("version", stderr), args, 0, stderr); err != nil {
 		return err
 	}
-	v, err := c.Version(ctx)
+	v, err := ep.client.Version(ctx)
 	if err != nil {
 		return err
 	}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -372,4 +373,28 @@ func TestContextCommandSkipsSelection(t *testing.T) {
 	code, out, errb = runHVM(getenv, "context", "ls")
 	require.Equal(t, 0, code, errb)
 	assert.Contains(t, out, "box*")
+}
+
+func TestResolveCarriesContextUser(t *testing.T) {
+	getenv, path := remoteEnv(t, map[string]string{})
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	require.NoError(t, os.WriteFile(path, []byte("contexts:\n  default:\n    user: dev\n  box:\n    ssh: ssh://me@localhost\n    user: me\n"), 0o600))
+	ep, err := resolve("", "box", getenv, io.Discard)
+	require.NoError(t, err)
+	assert.Equal(t, "box", ep.name)
+	assert.Equal(t, "me", ep.user)
+	assert.Empty(t, ep.socket)
+	ep, err = resolve("", "", getenv, io.Discard)
+	require.NoError(t, err)
+	assert.Equal(t, "default", ep.name)
+	assert.Equal(t, "dev", ep.user, "the default entry's user applies to the local daemon")
+	ep, err = resolve("/tmp/x.sock", "", getenv, io.Discard)
+	require.NoError(t, err)
+	assert.Equal(t, "/tmp/x.sock", ep.socket)
+	assert.Equal(t, "default", ep.name)
+	assert.Empty(t, ep.user, "a socket never reads the file")
+	require.NoError(t, os.WriteFile(path, []byte("contexts:\n  default:\n    ssh: ssh://nope\n"), 0o600))
+	ep, err = resolve("", "default", getenv, io.Discard)
+	require.NoError(t, err, "--context default survives a broken file")
+	assert.Empty(t, ep.user)
 }

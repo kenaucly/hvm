@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"text/tabwriter"
 
 	"github.com/kenaucly/hvm/contexts"
@@ -33,10 +35,11 @@ func contextCmd(args []string, path string, stdout, stderr io.Writer) error {
 	}
 }
 
-// contextAdd stores NAME URL [--socket PATH].
+// contextAdd stores NAME URL [--socket PATH] [--user NAME].
 func contextAdd(args []string, path string, stderr io.Writer) error {
 	fs := newFlagSet("context", stderr)
 	socket := fs.String("socket", contexts.DefaultSocket, "hvmd's socket on the host")
+	user := fs.String("user", "", "the guest user hvm ssh logs in as")
 	pos, err := parseArgs(fs, args, 2, stderr)
 	if err != nil {
 		return err
@@ -49,7 +52,7 @@ func contextAdd(args []string, path string, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if err := s.Add(pos[0], contexts.Context{SSH: u, Socket: *socket}); err != nil {
+	if err := s.Add(pos[0], contexts.Context{SSH: u, Socket: *socket, User: *user}); err != nil {
 		return &exitError{Code: 2, Err: err}
 	}
 	return s.Save()
@@ -76,7 +79,7 @@ func contextEdit(args []string, path string, stderr io.Writer, op func(*contexts
 }
 
 // contextLs writes the contexts as a table, default first, with a * after
-// the current context's name.
+// the current context's name; a row without a user ends after its socket.
 func contextLs(args []string, path string, stdout, stderr io.Writer) error {
 	if _, err := parseArgs(newFlagSet("context", stderr), args, 0, stderr); err != nil {
 		return err
@@ -85,23 +88,33 @@ func contextLs(args []string, path string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	tw := tabwriter.NewWriter(stdout, 0, 8, 2, ' ', 0)
-	// Rows end without a tab, so the last column is not padded.
-	fmt.Fprintln(tw, "NAME\tSSH\tSOCKET")
+	var b bytes.Buffer
+	tw := tabwriter.NewWriter(&b, 0, 8, 2, ' ', 0)
+	// Every row has a USER cell, empty when unset, so the column stays
+	// aligned; the padding an empty one leaves is trimmed below.
+	fmt.Fprintln(tw, "NAME\tSSH\tSOCKET\tUSER")
 	current := s.Current() // may name a context no longer stored: no row is starred then
 	for _, name := range s.Names() {
-		ssh, socket := "-", contexts.DefaultSocket
+		ssh, socket, user := "-", contexts.DefaultSocket, s.DefaultUser()
 		if name != contexts.Default {
 			c, err := s.Get(name)
 			if err != nil {
 				return err
 			}
-			ssh, socket = c.SSH.String(), c.Socket
+			ssh, socket, user = c.SSH.String(), c.Socket, c.User
 		}
 		if name == current {
 			name += "*"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\n", name, ssh, socket)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", name, ssh, socket, user)
 	}
-	return tw.Flush()
+	if err := tw.Flush(); err != nil {
+		return err
+	}
+	lines := strings.Split(b.String(), "\n")
+	for i, line := range lines {
+		lines[i] = strings.TrimRight(line, " ")
+	}
+	_, err = io.WriteString(stdout, strings.Join(lines, "\n"))
+	return err
 }

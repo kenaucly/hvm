@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -56,10 +57,36 @@ func TestContextAddUseLs(t *testing.T) {
 
 	code, out, errb = runContext(getenv, "ls")
 	require.Equal(t, 0, code, errb)
-	assert.Equal(t, "NAME SSH SOCKET\n"+
+	assert.Equal(t, "NAME SSH SOCKET USER\n"+
 		"default - /run/hvm/hvmd.sock\n"+
 		"box* ssh://me@box /run/hvm/hvmd.sock\n", collapse(out))
 	assert.Empty(t, errb)
+}
+
+func TestContextAddUser(t *testing.T) {
+	getenv, path := contextEnv(t)
+	code, _, errb := runContext(getenv, "add", "box", "ssh://me@box", "--user", "dev")
+	require.Equal(t, 0, code, errb)
+	b, _ := os.ReadFile(path)
+	assert.Contains(t, string(b), "user: dev")
+	require.NoError(t, os.WriteFile(path, append(b, "    default:\n        user: root\n"...), 0o600)) // hand-edited default entry, indentation as yaml.v3 writes contexts
+	code, out, errb := runContext(getenv, "ls")
+	require.Equal(t, 0, code, errb)
+	assert.Equal(t, "NAME SSH SOCKET USER\n"+
+		"default* - /run/hvm/hvmd.sock root\n"+
+		"box ssh://me@box /run/hvm/hvmd.sock dev\n", collapse(out))
+}
+
+func TestContextLsAlignsUser(t *testing.T) {
+	getenv, _ := contextEnv(t)
+	code, _, errb := runContext(getenv, "add", "box", "ssh://me@box", "--user", "dev")
+	require.Equal(t, 0, code, errb)
+	code, out, errb := runContext(getenv, "ls")
+	require.Equal(t, 0, code, errb)
+	lines := strings.Split(out, "\n")
+	require.Len(t, lines, 4, out)
+	assert.Equal(t, strings.Index(lines[0], "USER"), strings.Index(lines[2], "dev"), "USER aligns past a row without a user:\n%s", out)
+	assert.True(t, strings.HasSuffix(lines[1], "/run/hvm/hvmd.sock"), "a row without a user ends after its socket: %q", lines[1])
 }
 
 func TestContextAddSocket(t *testing.T) {
@@ -71,7 +98,7 @@ func TestContextAddSocket(t *testing.T) {
 
 	code, out, errb := runContext(getenv, "ls")
 	require.Equal(t, 0, code, errb)
-	assert.Equal(t, "NAME SSH SOCKET\n"+
+	assert.Equal(t, "NAME SSH SOCKET USER\n"+
 		"default* - /run/hvm/hvmd.sock\n"+
 		"alpha ssh://alpha:2222 /srv/hvmd.sock\n"+
 		"beta ssh://beta /run/hvm/hvmd.sock\n", collapse(out))
@@ -116,7 +143,7 @@ func TestContextRmAndUnknown(t *testing.T) {
 
 	code, out, errb = runContext(getenv, "ls")
 	require.Equal(t, 0, code, errb)
-	assert.Equal(t, "NAME SSH SOCKET\ndefault* - /run/hvm/hvmd.sock\n", collapse(out))
+	assert.Equal(t, "NAME SSH SOCKET USER\ndefault* - /run/hvm/hvmd.sock\n", collapse(out))
 
 	for _, verb := range []string{"rm", "use"} {
 		code, out, errb = runContext(getenv, verb, "nope")
@@ -138,7 +165,7 @@ func TestContextLsWithDanglingCurrent(t *testing.T) {
 
 	code, out, errb := runContext(getenv, "ls")
 	require.Equal(t, 0, code, errb)
-	assert.Equal(t, "NAME SSH SOCKET\ndefault - /run/hvm/hvmd.sock\n", collapse(out))
+	assert.Equal(t, "NAME SSH SOCKET USER\ndefault - /run/hvm/hvmd.sock\n", collapse(out))
 
 	code, out, errb = runContext(getenv, "use", "default")
 	require.Equal(t, 0, code, errb)
@@ -149,7 +176,7 @@ func TestContextLsWithDanglingCurrent(t *testing.T) {
 
 	code, out, errb = runContext(getenv, "ls")
 	require.Equal(t, 0, code, errb)
-	assert.Equal(t, "NAME SSH SOCKET\ndefault* - /run/hvm/hvmd.sock\n", collapse(out))
+	assert.Equal(t, "NAME SSH SOCKET USER\ndefault* - /run/hvm/hvmd.sock\n", collapse(out))
 }
 
 func TestContextUsage(t *testing.T) {

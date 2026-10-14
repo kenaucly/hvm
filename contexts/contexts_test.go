@@ -253,3 +253,52 @@ func TestSaveDefaultOmitsCurrent(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(t, string(b), "current")
 }
+
+func TestUserRoundTrips(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "contexts.yaml")
+	s, _ := contexts.Load(path)
+	u, _ := contexts.ParseURL("ssh://box")
+	require.NoError(t, s.Add("box", contexts.Context{SSH: u, User: "me"}))
+	require.NoError(t, s.Save())
+	s, err := contexts.Load(path)
+	require.NoError(t, err)
+	c, _ := s.Get("box")
+	assert.Equal(t, "me", c.User)
+	assert.Equal(t, "", s.DefaultUser())
+}
+
+func TestDefaultEntryWithUserOnly(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "contexts.yaml")
+	require.NoError(t, os.WriteFile(path, []byte("contexts:\n  default:\n    user: dev\n  box:\n    ssh: ssh://box\n"), 0o600))
+	s, err := contexts.Load(path)
+	require.NoError(t, err)
+	assert.Equal(t, "dev", s.DefaultUser())
+	assert.Equal(t, []string{"default", "box"}, s.Names())
+	_, err = s.Get("default")
+	assert.ErrorIs(t, err, contexts.ErrNotFound)
+	require.NoError(t, s.Save())
+	b, _ := os.ReadFile(path)
+	assert.Contains(t, string(b), "default:\n        user: dev\n")
+
+	require.NoError(t, os.WriteFile(path, []byte("contexts:\n  default:\n    ssh: ssh://box\n"), 0o600))
+	_, err = contexts.Load(path)
+	assert.EqualError(t, err, "contexts file "+path+`: context "default": only user may be set`)
+}
+
+func TestConfigDir(t *testing.T) {
+	d, err := contexts.ConfigDir(func(k string) string {
+		if k == "XDG_CONFIG_HOME" {
+			return "/x"
+		}
+		return ""
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "/x/hvm", d)
+	d, _ = contexts.ConfigDir(func(k string) string {
+		if k == "HOME" {
+			return "/home/me"
+		}
+		return ""
+	})
+	assert.Equal(t, "/home/me/.config/hvm", d)
+}

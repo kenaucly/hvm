@@ -13,7 +13,6 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/kenaucly/hvm/client"
 	"github.com/kenaucly/hvm/contexts"
 )
 
@@ -38,10 +37,10 @@ commands:
   logs NAME [-f]          print the console log
   version                 show daemon and CLI versions
   exec [-t] [--user NAME] [--workdir DIR] [--stdin] NAME -- CMD [ARGS]  run a command in a workspace; -t gives it a terminal
-  context add NAME URL [--socket PATH]  store a remote host, URL is ssh://[user@]host[:port]
+  context add NAME URL [--socket PATH] [--user NAME]  store a remote host, URL is ssh://[user@]host[:port]
   context use NAME        make NAME the current context
   context rm NAME         forget NAME
-  context ls              list contexts; * marks the current one
+  context ls              list contexts as NAME SSH SOCKET USER; * marks the current one
   dial-stdio              relay stdio to the daemon socket; used by remote contexts, not meant to be run by hand
 `
 
@@ -65,7 +64,7 @@ func (e *exitError) Error() string {
 var errUsage = errors.New("usage")
 
 // command runs one subcommand with its arguments after the subcommand name.
-type command func(ctx context.Context, c *client.Client, args []string, stdout, stderr io.Writer) error
+type command func(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.Writer) error
 
 // commands maps each subcommand name to its implementation.
 var commands = map[string]command{
@@ -146,13 +145,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, getenv fu
 		fmt.Fprint(stderr, usage)
 		return 2
 	}
-	c, err := endpoint(*socket, *ctxName, getenv, stderr)
+	ep, err := resolve(*socket, *ctxName, getenv, stderr)
 	if err != nil {
 		return exitCode(err, stderr)
 	}
-	defer c.Close()
-	c.Owner = *owner
-	return exitCode(sshError(cmd(ctx, c, fs.Args()[1:], stdout, stderr)), stderr)
+	defer ep.client.Close()
+	ep.owner = *owner
+	ep.client.Owner = *owner
+	return exitCode(sshError(cmd(ctx, ep, fs.Args()[1:], stdout, stderr)), stderr)
 }
 
 // exitCode returns the exit status for a command's error, printing it to

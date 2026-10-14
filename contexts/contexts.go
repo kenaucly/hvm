@@ -20,8 +20,9 @@ import (
 // DefaultSocket is hvmd's socket on a host, used when a context names none.
 const DefaultSocket = "/run/hvm/hvmd.sock"
 
-// Default is the implicit local context: it is never stored and means the
-// local socket.
+// Default is the implicit local context: it means the local socket and is
+// never stored as a Context; the file may hold an entry for it that sets only
+// its user.
 const Default = "default"
 
 // ErrNotFound is the error for a context name that is not stored, wrapped as
@@ -39,6 +40,7 @@ var namePattern = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,29}[a-z0-9])?$`) // a D
 type Context struct {
 	SSH    *url.URL // ssh://[user@]host[:port]
 	Socket string   // absolute path of hvmd's socket on that host
+	User   string   // the guest user hvm ssh logs in as, "" for the image's default
 }
 
 // file is the YAML shape of the contexts file.
@@ -47,22 +49,33 @@ type file struct {
 	Contexts map[string]fileContext `yaml:"contexts,omitempty"`
 }
 
-// fileContext is one entry of the contexts file.
+// fileContext is one entry of the contexts file. The Default entry has only
+// User, so SSH and Socket are omitted when empty.
 type fileContext struct {
-	SSH    string `yaml:"ssh"`
-	Socket string `yaml:"socket"`
+	SSH    string `yaml:"ssh,omitempty"`
+	Socket string `yaml:"socket,omitempty"`
+	User   string `yaml:"user,omitempty"`
 }
 
-// Path is the contexts file for this environment: $XDG_CONFIG_HOME/hvm/contexts.yaml,
-// else $HOME/.config/hvm/contexts.yaml; an error when neither variable is set.
-func Path(getenv func(string) string) (string, error) {
+// ConfigDir is hvm's configuration directory: $XDG_CONFIG_HOME/hvm, else
+// $HOME/.config/hvm; an error when neither variable is set.
+func ConfigDir(getenv func(string) string) (string, error) {
 	if dir := getenv("XDG_CONFIG_HOME"); dir != "" {
-		return filepath.Join(dir, "hvm", "contexts.yaml"), nil
+		return filepath.Join(dir, "hvm"), nil
 	}
 	if home := getenv("HOME"); home != "" {
-		return filepath.Join(home, ".config", "hvm", "contexts.yaml"), nil
+		return filepath.Join(home, ".config", "hvm"), nil
 	}
 	return "", errors.New("neither $XDG_CONFIG_HOME nor $HOME is set")
+}
+
+// Path is the contexts file for this environment: contexts.yaml in ConfigDir.
+func Path(getenv func(string) string) (string, error) {
+	dir, err := ConfigDir(getenv)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "contexts.yaml"), nil
 }
 
 // ParseURL validates an ssh URL: scheme ssh, a host, optional user and port,
@@ -128,13 +141,15 @@ func check(name string, c *Context) error {
 
 // Store is the contents of one contexts file.
 type Store struct {
-	path     string
-	current  string // "" means Default
-	contexts map[string]Context
+	path        string
+	current     string // "" means Default
+	contexts    map[string]Context
+	defaultUser string // the Default entry's user, "" when there is none
 }
 
 // Load reads path; a missing file is an empty store. Every error reads
-// "contexts file PATH: ...". Entries are validated as by Add.
+// "contexts file PATH: ...". Entries are validated as by Add, except the
+// Default entry, which may set only its user.
 func Load(path string) (*Store, error) {
 	s := &Store{path: path, contexts: map[string]Context{}}
 	b, err := os.ReadFile(path)
@@ -160,11 +175,18 @@ func Load(path string) (*Store, error) {
 	sort.Strings(names) // the first bad entry in name order is the one reported
 	for _, name := range names {
 		fc := f.Contexts[name]
+		if name == Default {
+			if fc.SSH != "" || fc.Socket != "" {
+				return nil, s.fileError(fmt.Errorf("context %q: only user may be set", name))
+			}
+			s.defaultUser = fc.User
+			continue
+		}
 		u, err := ParseURL(fc.SSH)
 		if err != nil {
 			return nil, s.fileError(err)
 		}
-		c := Context{SSH: u, Socket: fc.Socket}
+		c := Context{SSH: u, Socket: fc.Socket, User: fc.User}
 		if err := check(name, &c); err != nil {
 			return nil, s.fileError(err)
 		}
@@ -179,11 +201,15 @@ func (s *Store) fileError(err error) error {
 }
 
 // Save writes the store to its file atomically, through a temp file in the
-// same directory, with mode 0600, creating the directory with mode 0700.
+// same directory, with mode 0600, creating the directory with mode 0700. The
+// Default entry is written when its user is set.
 func (s *Store) Save() error {
 	f := file{Current: s.current, Contexts: map[string]fileContext{}}
 	for name, c := range s.contexts {
-		f.Contexts[name] = fileContext{SSH: c.SSH.String(), Socket: c.Socket}
+		f.Contexts[name] = fileContext{SSH: c.SSH.String(), Socket: c.Socket, User: c.User}
+	}
+	if s.defaultUser != "" {
+		f.Contexts[Default] = fileContext{User: s.defaultUser}
 	}
 	b, err := yaml.Marshal(f)
 	if err != nil {
@@ -268,6 +294,11 @@ func (s *Store) Get(name string) (Context, error) {
 		return Context{}, notFound(name)
 	}
 	return c, nil
+}
+
+// DefaultUser is the user of the Default entry, "" when there is none.
+func (s *Store) DefaultUser() string {
+	return s.defaultUser
 }
 
 // Current is the name of the current context, Default when none is set. It
