@@ -208,11 +208,12 @@ go to `/run/hvm/env` as `export NAME='value'` lines; that file is root's,
 with the default user's group and mode 0440, so the user can read it but not
 change it. `/etc/profile.d/hvm-secrets.sh` sources it in the login shells of
 root and the default user, `hvm ssh` and an editor's remote terminal among
-them, and every `hvm exec` gets the variables whatever its `--user`. A
-non-login shell, such as `hvm ssh demo -- cmd` or a service's, sees them only
-through `bash -l` or by sourcing `/run/hvm/env` itself; a shell already open
-keeps the values it had at login after a rotation, while the files change at
-once; and a shell that does not read `/etc/profile.d`, such as fish, sources
+them, and `hvm exec` gets the variables as root or as the default user,
+mirroring the file's mode, and not as another user, so
+`hvm exec --user nobody` sees no secret. A non-login shell, such as
+`hvm ssh demo -- cmd` or a service's, sees them only through `bash -l` or by
+sourcing `/run/hvm/env` itself; a shell already open keeps the values it
+had at login after a rotation, while the files change at once; and a shell that does not read `/etc/profile.d`, such as fish, sources
 the file in its own config. A default user whose primary group is shared,
 such as `users`, lets the other members of that group read `/run/hvm/env`;
 Debian and Ubuntu give each user a group of its own.
@@ -267,7 +268,8 @@ database on the laptop's `127.0.0.1:5432`, and `5432:15432` makes guest port
 5432 reach laptop port 15432; run two commands to forward both ways.
 Arguments after `--` go to ssh after the host, as with `hvm ssh`, so ssh's
 own `-L` and `-R` forms, with a bind address or a Unix socket, stay
-available. A forward holds one connect session under `--max-sessions`, as
+available. Only ssh options are useful after `--`; a command word there is
+ignored because ssh runs with `-N`. A forward holds one connect session under `--max-sessions`, as
 an `hvm ssh` does, and one ssh session to the host through a context. hvm
 prints one `forwarding 127.0.0.1:8080 to demo:3000` line per SPEC on stderr
 and hands over to ssh, whose exit status is the command's: a port already in
@@ -465,7 +467,9 @@ repository root:
     `hvm exec demo -- sh -c 'echo $GITHUB_TOKEN'`;
     `hvm exec demo -- stat -c %a:%U /run/hvm/secrets/GITHUB_TOKEN` prints
     `400:root` and `hvm exec demo -- stat -c %a:%U:%G /run/hvm/env` prints
-    `440:root:root`, since the example sets no `USER`.
+    `440:root:root`, since the example sets no `USER`, while
+    `hvm exec --user nobody demo -- sh -c 'echo $GITHUB_TOKEN'` prints an
+    empty line.
 24. From the repository root,
     `GITHUB_TOKEN=y hvm secrets -f examples/ubuntu/hvm.yaml` prints
     `secrets of demo updated` and `delivered`, and the `cat` of check 23 now

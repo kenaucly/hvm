@@ -23,7 +23,9 @@ const commandPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bi
 
 // ExecRunner runs commands with os/exec as the user of the request.
 // Hostname is what HVM_WORKSPACE carries; EnvFile is the exported secrets'
-// env file, read at every Start, "" meaning /run/hvm/env.
+// env file, read at every Start, "" meaning /run/hvm/env. Its variables
+// reach only a command running as root or as a user in the file's group,
+// mirroring the file's 0440 mode.
 type ExecRunner struct {
 	Hostname string
 	EnvFile  string
@@ -32,7 +34,8 @@ type ExecRunner struct {
 // Start runs req.Argv as req.User (root when empty, a uid when all digits)
 // in req.Dir (the user's home when empty, or "/" when the home is not a
 // directory), with a fixed environment followed by the variables of the
-// env file, none when it does not exist, in a process group of its own on
+// env file, none when it does not exist or when req.User is neither root
+// nor in the file's group, in a process group of its own on
 // pipes or, with req.Pty, in a session of its own on a new pty with TERM
 // set. ctx is not tied to the command: Serve ends it with its own SIGTERM,
 // SIGKILL sequence.
@@ -58,7 +61,8 @@ func (r ExecRunner) Start(_ context.Context, req wire.ExecRequest) (Process, err
 	if err != nil {
 		return nil, err
 	}
-	secrets, err := readEnvFile(r.EnvFile)
+	gs := groups(u)
+	secrets, err := readEnvFile(r.EnvFile, uint32(uid), uint32(gid), gs)
 	if err != nil {
 		return nil, fmt.Errorf("secrets env: %w", err)
 	}
@@ -82,7 +86,7 @@ func (r ExecRunner) Start(_ context.Context, req wire.ExecRequest) (Process, err
 		cmd.SysProcAttr.Credential = &syscall.Credential{
 			Uid:    uint32(uid),
 			Gid:    uint32(gid),
-			Groups: groups(u),
+			Groups: gs,
 		}
 	}
 
@@ -116,8 +120,10 @@ func (r ExecRunner) Start(_ context.Context, req wire.ExecRequest) (Process, err
 }
 
 // readEnvFile returns the variables of the env file at path, /run/hvm/env
-// when it is "", and none when it does not exist.
-func readEnvFile(path string) ([]string, error) {
+// when it is "", for a command running as uid with primary group gid and
+// supplementary groups; none when the file does not exist or envFileFor
+// says it is not for that command.
+func readEnvFile(path string, uid, gid uint32, groups []uint32) ([]string, error) {
 	if path == "" {
 		path = defaultEnvFile
 	}
@@ -129,7 +135,37 @@ func readEnvFile(path string) ([]string, error) {
 		return nil, err
 	}
 	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !envFileFor(info, uid, gid, groups) {
+		return nil, nil
+	}
 	return ParseEnvFile(f)
+}
+
+// envFileFor reports whether the env file described by info is for a
+// command running as uid with primary group gid and supplementary groups:
+// always for root, otherwise only when gid or one of groups is the file's
+// group, which is what its 0440 mode lets read it.
+func envFileFor(info os.FileInfo, uid, gid uint32, groups []uint32) bool {
+	if uid == 0 {
+		return true
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return false
+	}
+	if st.Gid == gid {
+		return true
+	}
+	for _, g := range groups {
+		if g == st.Gid {
+			return true
+		}
+	}
+	return false
 }
 
 // lookupUser resolves name, root when it is empty and a uid when it is all
