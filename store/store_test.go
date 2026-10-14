@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -47,7 +48,7 @@ func TestOpenMigratesAndIsIdempotent(t *testing.T) {
 	require.NoError(t, err)
 	v, err := s.schemaVersion(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, 1, v)
+	assert.Equal(t, 2, v)
 	var mode string
 	require.NoError(t, s.db.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&mode))
 	assert.Equal(t, "wal", mode)
@@ -158,4 +159,44 @@ func TestSetStateAndNotStopped(t *testing.T) {
 	assert.Equal(t, "signal, exit status 9", got.LastError)
 	assert.ErrorIs(t, s.SetState(ctx, "000000000000", StateStopped, ""), ErrNotFound)
 	assert.ErrorIs(t, s.Delete(ctx, "000000000000"), ErrNotFound)
+}
+
+func TestMigrationAddsDefaultUser(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hvm.db")
+	db, err := sql.Open("sqlite", path)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, migrations[0])
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, "INSERT INTO schema_version (version) VALUES (1)")
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `INSERT INTO workspaces (id, name, owner_uid, idx, state, last_error, vcpus, memory_mib, disk_gib,
+		dns, image_tag, firecracker_version, kernel_path, created_at, updated_at)
+		VALUES ('abc', 'old', 1000, 0, 'stopped', '', 2, 2048, 10, '["1.1.1.1"]', 'hvm/1000/old', 'v', '/k', '2026-10-13T00:00:00Z', '2026-10-13T00:00:00Z')`)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+
+	s, err := Open(path)
+	require.NoError(t, err)
+	defer s.Close()
+	v, err := s.schemaVersion(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 2, v)
+	w, err := s.GetByID(ctx, "abc")
+	require.NoError(t, err)
+	assert.Equal(t, "", w.DefaultUser, "existing rows have no default user")
+}
+
+func TestDefaultUserRoundTrip(t *testing.T) {
+	s := open(t)
+	d := demo("a", 1)
+	d.DefaultUser = "vscode"
+	w, err := s.Create(ctx, d)
+	require.NoError(t, err)
+	got, err := s.Get(ctx, 1, "a")
+	require.NoError(t, err)
+	assert.Equal(t, "vscode", got.DefaultUser)
+	require.NoError(t, s.SetDefaultUser(ctx, w.ID, "1001"))
+	got, _ = s.GetByID(ctx, w.ID)
+	assert.Equal(t, "1001", got.DefaultUser)
+	assert.ErrorIs(t, s.SetDefaultUser(ctx, "nope", "x"), ErrNotFound)
 }

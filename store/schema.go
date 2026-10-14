@@ -17,6 +17,7 @@ CREATE TABLE workspaces (
     dns TEXT NOT NULL, image_tag TEXT NOT NULL, firecracker_version TEXT NOT NULL,
     kernel_path TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
     UNIQUE (owner_uid, name));`,
+	`ALTER TABLE workspaces ADD COLUMN default_user TEXT NOT NULL DEFAULT '';`,
 }
 
 // migrate applies every migration newer than the database's schema version,

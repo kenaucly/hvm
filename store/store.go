@@ -47,6 +47,7 @@ type Workspace struct {
 	DNS                                      []string // stored as a JSON array
 	ImageTag, FirecrackerVersion, KernelPath string
 	CreatedAt, UpdatedAt                     time.Time // UTC
+	DefaultUser                              string    // the image's USER, "" when it sets none
 }
 
 // Store is the workspace database.
@@ -57,7 +58,7 @@ type Store struct {
 
 // columns lists the workspaces columns in the order scan reads them.
 const columns = `id, name, owner_uid, idx, state, last_error, vcpus, memory_mib, disk_gib,
-	dns, image_tag, firecracker_version, kernel_path, created_at, updated_at`
+	dns, image_tag, firecracker_version, kernel_path, created_at, updated_at, default_user`
 
 // Open opens the database at path, creating it with mode 0600 if needed,
 // and migrates it to the current schema.
@@ -182,9 +183,9 @@ func insert(ctx context.Context, tx *sql.Tx, w Workspace) error {
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, "INSERT INTO workspaces ("+columns+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+	_, err = tx.ExecContext(ctx, "INSERT INTO workspaces ("+columns+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
 		w.ID, w.Name, w.OwnerUID, w.Idx, w.State, w.LastError, w.VCPUs, w.MemoryMiB, w.DiskGiB,
-		string(dns), w.ImageTag, w.FirecrackerVersion, w.KernelPath, stamp(w.CreatedAt), stamp(w.UpdatedAt))
+		string(dns), w.ImageTag, w.FirecrackerVersion, w.KernelPath, stamp(w.CreatedAt), stamp(w.UpdatedAt), w.DefaultUser)
 	return err
 }
 
@@ -219,6 +220,13 @@ func (s *Store) NotStopped(ctx context.Context) ([]Workspace, error) {
 func (s *Store) SetState(ctx context.Context, id, state, lastError string) error {
 	return s.exec(ctx, "UPDATE workspaces SET state = ?, last_error = ?, updated_at = ? WHERE id = ?",
 		state, lastError, stamp(time.Now()), id)
+}
+
+// SetDefaultUser records the workspace's default login user and bumps its
+// updated_at, or returns ErrNotFound.
+func (s *Store) SetDefaultUser(ctx context.Context, id, user string) error {
+	return s.exec(ctx, "UPDATE workspaces SET default_user = ?, updated_at = ? WHERE id = ?",
+		user, stamp(time.Now()), id)
 }
 
 // Delete removes the workspace with id, or returns ErrNotFound.
@@ -269,7 +277,7 @@ func scan(r scanner) (Workspace, error) {
 	var dns sql.NullString
 	var created, updated string
 	err := r.Scan(&w.ID, &w.Name, &w.OwnerUID, &w.Idx, &w.State, &w.LastError, &w.VCPUs, &w.MemoryMiB, &w.DiskGiB,
-		&dns, &w.ImageTag, &w.FirecrackerVersion, &w.KernelPath, &created, &updated)
+		&dns, &w.ImageTag, &w.FirecrackerVersion, &w.KernelPath, &created, &updated, &w.DefaultUser)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Workspace{}, ErrNotFound
 	}
