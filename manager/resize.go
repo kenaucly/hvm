@@ -18,7 +18,8 @@ import (
 // or one adding a data disk, which needs a build to seed, with an error
 // wrapping ErrInvalid; a spec past the owner's quota, the workspace's own
 // current sizes left out, with ErrQuota. A spec matching the workspace changes
-// nothing. A failed grow leaves the record as it was.
+// nothing. A failed grow leaves the record as it was. cs.Secrets is ignored:
+// secrets change through SetSecrets and Rebuild.
 func (m *Manager) Resize(ctx context.Context, ownerUID int, name string, cs api.CreateSpec) (api.Workspace, error) {
 	unlock, err := m.lock(ownerUID, name)
 	if err != nil {
@@ -45,7 +46,7 @@ func (m *Manager) Resize(ctx context.Context, ownerUID int, name string, cs api.
 	}
 	if u.VCPUs == w.VCPUs && u.MemoryMiB == w.MemoryMiB && u.DiskGiB == w.DiskGiB &&
 		slices.Equal(u.DNS, w.DNS) && u.DataMount == w.DataMount && u.DataGiB == w.DataGiB {
-		return m.toAPI(w), nil
+		return m.toAPI(ctx, w), nil
 	}
 	next := w
 	next.VCPUs, next.MemoryMiB, next.DiskGiB, next.DNS = u.VCPUs, u.MemoryMiB, u.DiskGiB, u.DNS
@@ -76,5 +77,5 @@ func (m *Manager) Resize(ctx context.Context, ownerUID int, name string, cs api.
 	if err != nil {
 		return api.Workspace{}, err
 	}
-	return m.toAPI(w), nil
+	return m.toAPI(bg, w), nil
 }

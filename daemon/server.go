@@ -32,8 +32,14 @@ import (
 // context is done.
 const shutdownTimeout = 10 * time.Second
 
-// maxSpec caps the "spec" part of a create or rebuild request in bytes.
-const maxSpec = 1 << 20
+// maxSpec caps the "spec" part of a create or rebuild request in bytes. It
+// leaves room for a full secret set, 1 MiB of values that base64 makes
+// about 1.4 MiB.
+const maxSpec = 2 << 20
+
+// maxSecretsRequest caps the body of a secrets request in bytes, with the
+// same room as maxSpec.
+const maxSecretsRequest = 2 << 20
 
 // Manager is the workspace orchestration the daemon serves;
 // *manager.Manager implements it.
@@ -50,6 +56,7 @@ type Manager interface {
 	SSHKey(ctx context.Context, ownerUID int) (api.SSHKey, error)
 	Rebuild(ctx context.Context, ownerUID int, name string, cs api.CreateSpec, context io.Reader, log io.Writer) (api.Workspace, error)
 	Resize(ctx context.Context, ownerUID int, name string, cs api.CreateSpec) (api.Workspace, error)
+	SetSecrets(ctx context.Context, ownerUID int, name string, list []api.Secret) (api.Workspace, error)
 }
 
 // Config configures a Server.
@@ -107,6 +114,7 @@ func New(m Manager, cfg Config) *Server {
 	s.handle("POST "+ws+"/{name}/stop", s.stop)
 	s.handle("POST "+ws+"/{name}/rebuild", s.rebuild)
 	s.handle("POST "+ws+"/{name}/resize", s.resize)
+	s.handle("PUT "+ws+"/{name}/secrets", s.setSecrets)
 	s.handle("DELETE "+ws+"/{name}", s.remove)
 	s.handle("GET "+ws+"/{name}/logs", s.logs)
 	s.handle("POST "+ws+"/{name}/exec", s.exec)
@@ -351,6 +359,28 @@ func (s *Server) resize(w http.ResponseWriter, r *http.Request, uid int) {
 		return
 	}
 	ws, err := s.m.Resize(r.Context(), owner, r.PathValue("name"), cs)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, ws)
+}
+
+// setSecrets replaces the secrets of workspace name with the
+// api.SecretsRequest in the JSON body, delivering them when it runs, and
+// answers with the workspace, whose secrets carry no values.
+func (s *Server) setSecrets(w http.ResponseWriter, r *http.Request, uid int) {
+	owner, _, err := resolveOwner(uid, r.URL.Query())
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	var req api.SecretsRequest
+	if err := readRequestMax(r.Body, "secrets request", maxSecretsRequest, &req); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	ws, err := s.m.SetSecrets(r.Context(), owner, r.PathValue("name"), req.Secrets)
 	if err != nil {
 		writeError(w, r, err)
 		return

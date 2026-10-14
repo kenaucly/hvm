@@ -1,0 +1,119 @@
+package manager
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/kenaucly/hvm/agent/wire"
+	"github.com/kenaucly/hvm/api"
+	"github.com/kenaucly/hvm/guest"
+	"github.com/kenaucly/hvm/secrets"
+	"github.com/kenaucly/hvm/storage"
+	"github.com/kenaucly/hvm/store"
+	"github.com/kenaucly/hvm/vmm"
+)
+
+// SetSecrets replaces ownerUID's workspace name's secrets and, when it
+// runs, delivers them at once. A list secrets.Check refuses fails with
+// ErrInvalid before anything else; another action on the workspace with
+// ErrBusy. Delivery sends the Setup a start would send, once, under
+// guest.Setup's reply timeout, and runs to the end even if ctx is
+// cancelled. The store is the truth: a failed delivery leaves the new rows
+// in place, for the next start to deliver, and fails with ErrGuest as
+// "secrets stored; delivery failed: <message>; they apply at the next start".
+func (m *Manager) SetSecrets(ctx context.Context, ownerUID int, name string, list []api.Secret) (api.Workspace, error) {
+	rows, err := secretRows(list)
+	if err != nil {
+		return api.Workspace{}, err
+	}
+	unlock, err := m.lock(ownerUID, name)
+	if err != nil {
+		return api.Workspace{}, err
+	}
+	defer unlock()
+	w, err := m.st.Get(ctx, ownerUID, name)
+	if err != nil {
+		return api.Workspace{}, err
+	}
+	// Detach from the request: once the rows are replaced, a client that
+	// goes away must not cut the delivery short.
+	bg := context.WithoutCancel(ctx)
+	if err := m.st.ReplaceSecrets(bg, w.ID, rows); err != nil {
+		return api.Workspace{}, err
+	}
+	if w.State == store.StateRunning {
+		if err := m.deliver(bg, w); err != nil {
+			msg := err.Error()
+			var se *guest.SetupError
+			if errors.As(err, &se) {
+				msg = se.Message
+			}
+			return api.Workspace{}, fmt.Errorf("%w: secrets stored; delivery failed: %s; they apply at the next start", ErrGuest, msg)
+		}
+	}
+	w, err = m.st.GetByID(bg, w.ID)
+	if err != nil {
+		return api.Workspace{}, err
+	}
+	return m.toAPI(bg, w), nil
+}
+
+// deliver sends running workspace w the Setup a start would send, once.
+func (m *Manager) deliver(ctx context.Context, w store.Workspace) error {
+	req, err := m.setupRequest(ctx, w)
+	if err != nil {
+		return err
+	}
+	jc := m.jailConfig(w)
+	jail, err := vmm.JailFor(jc)
+	if err != nil {
+		return err
+	}
+	path, owner := m.cfg.VsockSocket(jail, jc.UID)
+	return guest.Setup(ctx, path, owner, req)
+}
+
+// setupRequest builds the Setup a start sends: the data mount, the
+// workspace's secrets and its default user.
+func (m *Manager) setupRequest(ctx context.Context, w store.Workspace) (wire.Setup, error) {
+	rows, err := m.st.Secrets(ctx, w.ID)
+	if err != nil {
+		return wire.Setup{}, fmt.Errorf("secrets: %w", err)
+	}
+	req := wire.Setup{User: w.DefaultUser}
+	if hasData(w) {
+		req.Mounts = []wire.Mount{{Label: storage.DataLabel, Path: w.DataMount}}
+	}
+	for _, s := range rows {
+		req.Secrets = append(req.Secrets, wire.Secret{Name: s.Name, Export: s.Export, Value: s.Value})
+	}
+	return req, nil
+}
+
+// secretRows checks list with secrets.Check, wrapping its error in
+// ErrInvalid, and converts it to store rows.
+func secretRows(list []api.Secret) ([]store.Secret, error) {
+	if err := secrets.Check(list); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalid, err)
+	}
+	rows := make([]store.Secret, len(list))
+	for i, s := range list {
+		rows[i] = store.Secret{Name: s.Name, Export: s.Export, Value: s.Value}
+	}
+	return rows, nil
+}
+
+// secretInfos returns workspace id's secrets as the API reports them,
+// without values, in name order; always a non-nil slice.
+func (m *Manager) secretInfos(ctx context.Context, id string) ([]api.SecretInfo, error) {
+	rows, err := m.st.Secrets(ctx, id)
+	if err != nil {
+		return []api.SecretInfo{}, err
+	}
+	out := make([]api.SecretInfo, len(rows))
+	for i, s := range rows {
+		out[i] = api.SecretInfo{Name: s.Name, Export: s.Export}
+	}
+	return out, nil
+}

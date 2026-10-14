@@ -46,6 +46,7 @@ type fakeManager struct {
 	sshKey    func(owner int) (api.SSHKey, error)
 	rebuild   func(owner int, name string, cs api.CreateSpec, ctxTar []byte, log io.Writer) (api.Workspace, error)
 	resize    func(owner int, name string, cs api.CreateSpec) (api.Workspace, error)
+	secrets   func(owner int, name string, list []api.Secret) (api.Workspace, error)
 }
 
 func (f *fakeManager) unexpected(method string) {
@@ -145,6 +146,13 @@ func (f *fakeManager) Resize(_ context.Context, owner int, name string, cs api.C
 		f.unexpected("Resize")
 	}
 	return f.resize(owner, name, cs)
+}
+
+func (f *fakeManager) SetSecrets(_ context.Context, owner int, name string, list []api.Secret) (api.Workspace, error) {
+	if f.secrets == nil {
+		f.unexpected("SetSecrets")
+	}
+	return f.secrets(owner, name, list)
 }
 
 // *manager.Manager is the Manager hvmd serves.
@@ -777,4 +785,114 @@ func TestResizeRejectsANonJSONBody(t *testing.T) {
 	resp := postResize(t, c, "not json")
 	assert.Equal(t, 400, resp.StatusCode)
 	assert.True(t, strings.HasPrefix(decodeError(t, resp), "bad request: "))
+}
+
+// putSecrets puts body as JSON to the secrets route of demo, with query
+// appended to the URL.
+func putSecrets(t *testing.T, c *http.Client, query, body string) *http.Response {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPut, "http://hvmd/v1/workspaces/demo/secrets"+query, strings.NewReader(body))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.Do(req)
+	require.NoError(t, err)
+	t.Cleanup(func() { resp.Body.Close() })
+	return resp
+}
+
+func TestSetSecretsAnswersTheWorkspace(t *testing.T) {
+	c := serve(t, &fakeManager{secrets: func(owner int, name string, list []api.Secret) (api.Workspace, error) {
+		assert.Equal(t, os.Getuid(), owner)
+		assert.Equal(t, "demo", name)
+		assert.Equal(t, []api.Secret{{Name: "TOKEN", Export: true, Value: []byte("t")}}, list)
+		return api.Workspace{Name: "demo", Secrets: []api.SecretInfo{{Name: "TOKEN", Export: true}}}, nil
+	}})
+	resp := putSecrets(t, c, "", `{"secrets":[{"name":"TOKEN","export":true,"value":"dA=="}]}`)
+	assert.Equal(t, 200, resp.StatusCode)
+	assert.Equal(t, "application/json", resp.Header.Get("Content-Type"))
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	assert.NotContains(t, string(body), `"value"`)
+	var ws api.Workspace
+	require.NoError(t, json.Unmarshal(body, &ws))
+	assert.Equal(t, api.Workspace{Name: "demo", Secrets: []api.SecretInfo{{Name: "TOKEN", Export: true}}}, ws)
+}
+
+func TestSetSecretsErrorMapping(t *testing.T) {
+	for _, tc := range []struct {
+		err    error
+		status int
+	}{
+		{fmt.Errorf("%w: secret DEPLOY_KEY: 70 KiB is over the 64 KiB limit", manager.ErrInvalid), 400},
+		{fmt.Errorf("%w: demo", manager.ErrBusy), 409},
+		{fmt.Errorf("%w: secrets stored; delivery failed: boom; they apply at the next start", manager.ErrGuest), 502},
+		{store.ErrNotFound, 404},
+	} {
+		c := serve(t, &fakeManager{secrets: func(int, string, []api.Secret) (api.Workspace, error) {
+			return api.Workspace{}, tc.err
+		}})
+		resp := putSecrets(t, c, "", `{"secrets":[]}`)
+		assert.Equal(t, tc.status, resp.StatusCode, tc.err)
+		assert.Equal(t, tc.err.Error(), decodeError(t, resp))
+	}
+}
+
+func TestSetSecretsRejectsANonJSONBody(t *testing.T) {
+	c := serve(t, &fakeManager{})
+	resp := putSecrets(t, c, "", "not json")
+	assert.Equal(t, 400, resp.StatusCode)
+	assert.True(t, strings.HasPrefix(decodeError(t, resp), "bad request: secrets request: "))
+}
+
+func TestSetSecretsOwnerQuery(t *testing.T) {
+	var gotOwner int
+	c := serve(t, &fakeManager{secrets: func(owner int, _ string, _ []api.Secret) (api.Workspace, error) {
+		gotOwner = owner
+		return api.Workspace{Name: "demo"}, nil
+	}})
+	resp := putSecrets(t, c, "?owner=1000", `{"secrets":[]}`)
+	if os.Getuid() == 0 {
+		assert.Equal(t, 200, resp.StatusCode)
+		assert.Equal(t, 1000, gotOwner)
+	} else {
+		assert.Equal(t, 403, resp.StatusCode)
+	}
+}
+
+func TestSetSecretsAcceptsAFullSet(t *testing.T) {
+	// 16 values of 64 KiB, 1 MiB in all, are about 1.4 MiB as base64.
+	var list []api.Secret
+	for i := range 16 {
+		list = append(list, api.Secret{Name: fmt.Sprintf("S%02d", i), Value: bytes.Repeat([]byte{0xff}, 64<<10)})
+	}
+	body, err := json.Marshal(api.SecretsRequest{Secrets: list})
+	require.NoError(t, err)
+	require.Greater(t, len(body), 1<<20)
+	c := serve(t, &fakeManager{secrets: func(_ int, _ string, got []api.Secret) (api.Workspace, error) {
+		assert.Equal(t, list, got)
+		return api.Workspace{Name: "demo"}, nil
+	}})
+	resp := putSecrets(t, c, "", string(body))
+	assert.Equal(t, 200, resp.StatusCode)
+}
+
+func TestCreateSpecCarriesAFullSecretSet(t *testing.T) {
+	var list []api.Secret
+	for i := range 16 {
+		list = append(list, api.Secret{Name: fmt.Sprintf("S%02d", i), Value: bytes.Repeat([]byte{0xff}, 64<<10)})
+	}
+	spec, err := json.Marshal(api.CreateSpec{Name: "demo", Secrets: list})
+	require.NoError(t, err)
+	require.Greater(t, len(spec), 1<<20)
+	var got api.CreateSpec
+	c := serve(t, &fakeManager{create: func(_ int, cs api.CreateSpec, _ []byte, _ io.Writer) (api.Workspace, error) {
+		got = cs
+		return api.Workspace{Name: cs.Name}, nil
+	}})
+	body, ct := multipartBody(t, [2]string{"spec", string(spec)}, [2]string{"context", "x"})
+	resp, err := c.Post("http://hvmd/v1/workspaces", ct, body)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	assert.Equal(t, 200, resp.StatusCode)
+	assert.Equal(t, list, got.Secrets)
 }

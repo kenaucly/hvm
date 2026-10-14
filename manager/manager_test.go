@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"io/fs"
@@ -25,6 +26,7 @@ import (
 	"github.com/kenaucly/hvm/store"
 	"github.com/kenaucly/hvm/vmm"
 	"github.com/kenaucly/hvm/vmm/fcapi/fcapitest"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -258,6 +260,14 @@ func (f *fixture) createWithData(t *testing.T, owner int, name, mount string, gi
 	return w
 }
 
+// createWithSecrets is create with the secrets list.
+func (f *fixture) createWithSecrets(t *testing.T, owner int, name string, list []api.Secret) api.Workspace {
+	t.Helper()
+	w, err := f.m.Create(ctx, owner, api.CreateSpec{Name: name, Secrets: list}, contextTar(t), io.Discard)
+	require.NoError(t, err)
+	return w
+}
+
 // storeRow returns the store's row for workspace id.
 func storeRow(t *testing.T, f *fixture, id string) store.Workspace {
 	t.Helper()
@@ -304,4 +314,32 @@ func writeFile(t *testing.T, tw *tar.Writer, name, content string) {
 	require.NoError(t, tw.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: name, Mode: 0o644, Size: int64(len(content))}))
 	_, err := tw.Write([]byte(content))
 	require.NoError(t, err)
+}
+
+func TestGetListsSecretsInNameOrder(t *testing.T) {
+	f := newFixture(t)
+	f.createWithSecrets(t, 1000, "demo", []api.Secret{
+		{Name: "TOKEN", Export: true, Value: []byte("t")},
+		{Name: "DEPLOY_KEY", Value: []byte("k")},
+	})
+	got, err := f.m.Get(ctx, 1000, "demo")
+	require.NoError(t, err)
+	assert.Equal(t, []api.SecretInfo{{Name: "DEPLOY_KEY"}, {Name: "TOKEN", Export: true}}, got.Secrets)
+	js, err := json.Marshal(got)
+	require.NoError(t, err)
+	assert.NotContains(t, string(js), `"value"`)
+}
+
+func TestGetWithoutSecretsMarshalsEmptyList(t *testing.T) {
+	f := newFixture(t)
+	f.create(t, 1000, "demo")
+	got, err := f.m.Get(ctx, 1000, "demo")
+	require.NoError(t, err)
+	js, err := json.Marshal(got)
+	require.NoError(t, err)
+	assert.Contains(t, string(js), `"secrets":[]`)
+	list, err := f.m.List(ctx, 1000, false)
+	require.NoError(t, err)
+	require.Len(t, list, 1)
+	assert.NotNil(t, list[0].Secrets)
 }

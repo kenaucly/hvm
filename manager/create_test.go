@@ -419,3 +419,22 @@ func TestConcurrentActionsReturnErrBusy(t *testing.T) {
 	pw.CloseWithError(errors.New("client went away"))
 	assert.Error(t, <-done)
 }
+
+func TestCreateStoresSecrets(t *testing.T) {
+	f := newFixture(t)
+	w := f.createWithSecrets(t, 1000, "demo", []api.Secret{{Name: "TOKEN", Export: true, Value: []byte("t")}})
+	assert.Equal(t, []api.SecretInfo{{Name: "TOKEN", Export: true}}, w.Secrets)
+	rows, err := f.st.Secrets(ctx, w.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []store.Secret{{Name: "TOKEN", Export: true, Value: []byte("t")}}, rows)
+}
+
+func TestCreateRefusesInvalidSecrets(t *testing.T) {
+	f := newFixture(t)
+	_, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo", Secrets: []api.Secret{{Name: "TOKEN"}, {Name: "TOKEN"}}}, contextTar(t), io.Discard)
+	assert.ErrorIs(t, err, ErrInvalid)
+	assert.ErrorContains(t, err, "secrets[1].name: TOKEN is declared twice")
+	assert.Empty(t, f.r.calls(), "nothing ran")
+	_, err = f.st.Get(ctx, 1000, "demo")
+	assert.ErrorIs(t, err, store.ErrNotFound)
+}

@@ -118,7 +118,13 @@ func TestStartLogsLastProbeErrorWhenAgentNeverAnswers(t *testing.T) {
 func TestStartFailsWhenSSHDNeverAnswers(t *testing.T) {
 	f := newFixture(t)
 	ShortenAgentTimeout(t, 500*time.Millisecond)
-	f.withAgent(t, guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: wire.Protocol}, nil))) // hello, then nothing
+	// Setup is answered, then nothing.
+	f.withAgent(t, guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: wire.Protocol}, func(c net.Conn) {
+		if fr, err := wire.NewDecoder(c).Read(); err == nil && fr.Type == wire.TypeSetup {
+			wire.NewEncoder(c).Write(wire.Frame{Type: wire.TypeDone})
+		}
+		io.Copy(io.Discard, c)
+	})))
 	w := f.create(t, 1000, "demo")
 	f.r.show = []string{showActive}
 	f.r.afterKill = showKilled
@@ -137,6 +143,10 @@ func TestStartWaitsForLateSSHD(t *testing.T) {
 	var connects atomic.Int32
 	f.withAgent(t, guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: wire.Protocol}, func(c net.Conn) {
 		fr, err := wire.NewDecoder(c).Read()
+		if err == nil && fr.Type == wire.TypeSetup {
+			wire.NewEncoder(c).Write(wire.Frame{Type: wire.TypeDone})
+			return
+		}
 		if err != nil || fr.Type != wire.TypeConnect {
 			return
 		}
@@ -186,14 +196,18 @@ func TestStartAttachesAndMountsDataDisk(t *testing.T) {
 	assert.Equal(t, "running", storeRow(t, f, w.ID).State)
 }
 
-func TestStartWithoutDataDiskSendsNoSetup(t *testing.T) {
+func TestStartWithoutDataDiskSendsEmptySetup(t *testing.T) {
 	f := newFixture(t)
 	f.withAgent(t, guesttest.Mounting(t, wire.Hello{Protocol: wire.Protocol}))
 	w := f.create(t, 1000, "demo")
 	f.r.show = []string{showActive}
 	_, err := f.m.Start(ctx, 1000, "demo")
 	require.NoError(t, err)
-	assert.Empty(t, f.agent.Mounts())
+	setups := f.agent.Setups()
+	require.Len(t, setups, 1, "a setup is sent at every start, mounts or not")
+	assert.Empty(t, setups[0].Mounts)
+	assert.Empty(t, setups[0].Secrets)
+	assert.Empty(t, setups[0].User)
 	assert.NotContains(t, f.rec.Lines(), "PUT /drives/data")
 	assert.NoFileExists(t, filepath.Join(f.chroot, "firecracker", w.ID, "root", "data.ext4"))
 }
@@ -222,9 +236,23 @@ func TestStartSetupHangIsNamed(t *testing.T) {
 	f.r.afterKill = showKilled
 	logs := captureLog(t)
 	_, err := f.m.Start(ctx, 1000, "demo")
-	assert.EqualError(t, err, "agent: data disk did not answer within 300ms")
+	assert.EqualError(t, err, "agent: setup did not answer within 300ms")
 	assert.Equal(t, store.StateStopped, storeRow(t, f, w.ID).State)
-	assert.Contains(t, logs.String(), `level=WARN msg="agent: data disk setup failed" workspace=`+w.ID)
+	assert.Contains(t, logs.String(), `level=WARN msg="agent: setup request failed" workspace=`+w.ID)
+}
+
+func TestStartDeliversSecrets(t *testing.T) {
+	f := newFixture(t)
+	f.withAgent(t, guesttest.Mounting(t, wire.Hello{Protocol: wire.Protocol}))
+	f.r.output("docker image inspect", "dev\n")
+	f.createWithSecrets(t, 1000, "demo", []api.Secret{{Name: "TOKEN", Export: true, Value: []byte("t")}})
+	f.r.show = []string{showActive}
+	_, err := f.m.Start(ctx, 1000, "demo")
+	require.NoError(t, err)
+	assert.Equal(t, []wire.Setup{{
+		Secrets: []wire.Secret{{Name: "TOKEN", Export: true, Value: []byte("t")}},
+		User:    "dev",
+	}}, f.agent.Setups())
 }
 
 func TestStartRetriesSetupUntilDone(t *testing.T) {

@@ -12,6 +12,7 @@ import (
 
 	"github.com/kenaucly/hvm/api"
 	. "github.com/kenaucly/hvm/manager"
+	"github.com/kenaucly/hvm/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -190,4 +191,16 @@ func exitErr(t *testing.T, code int) error {
 	var ee *exec.ExitError
 	require.True(t, errors.As(err, &ee), "sh -c exit %d: %v", code, err)
 	return ee
+}
+
+func TestResizeKeepsSecrets(t *testing.T) {
+	f := newFixture(t)
+	w := f.createWithSecrets(t, 1000, "demo", []api.Secret{{Name: "TOKEN", Export: true, Value: []byte("t")}})
+	got, err := f.m.Resize(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Resources: api.Resources{VCPUs: api.Int(4)}, Secrets: []api.Secret{{Name: "OTHER", Value: []byte("o")}}})
+	require.NoError(t, err)
+	assert.Equal(t, 4, got.VCPUs)
+	assert.Equal(t, []api.SecretInfo{{Name: "TOKEN", Export: true}}, got.Secrets)
+	rows, err := f.st.Secrets(ctx, w.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []store.Secret{{Name: "TOKEN", Export: true, Value: []byte("t")}}, rows)
 }

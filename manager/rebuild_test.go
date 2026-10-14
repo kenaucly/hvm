@@ -296,3 +296,28 @@ func indexOf(calls []string, prefix string) int {
 	}
 	return -1
 }
+
+func TestRebuildReplacesSecrets(t *testing.T) {
+	f := newFixture(t)
+	w := f.createWithSecrets(t, 1000, "demo", []api.Secret{{Name: "OLD", Value: []byte("o")}, {Name: "TOKEN", Value: []byte("t")}})
+	_, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Secrets: []api.Secret{{Name: "TOKEN", Export: true, Value: []byte("new")}}}, contextTar(t), io.Discard)
+	require.NoError(t, err)
+	rows, err := f.st.Secrets(ctx, w.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []store.Secret{{Name: "TOKEN", Export: true, Value: []byte("new")}}, rows)
+
+	n := len(f.r.calls())
+	_, err = f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Secrets: []api.Secret{{Name: "HOME", Value: []byte("x")}}}, contextTar(t), io.Discard)
+	assert.ErrorIs(t, err, ErrInvalid)
+	assert.ErrorContains(t, err, "secrets[0].name: HOME is reserved")
+	assert.Len(t, f.r.calls(), n, "nothing ran")
+	rows, err = f.st.Secrets(ctx, w.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []store.Secret{{Name: "TOKEN", Export: true, Value: []byte("new")}}, rows)
+
+	_, err = f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo"}, contextTar(t), io.Discard)
+	require.NoError(t, err)
+	rows, err = f.st.Secrets(ctx, w.ID)
+	require.NoError(t, err)
+	assert.Empty(t, rows, "a spec without secrets leaves none")
+}

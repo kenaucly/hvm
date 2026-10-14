@@ -25,13 +25,18 @@ import (
 // buildCtx and registers it stopped, recording the image's default user. The
 // output of the build commands goes to log, and nothing else does. With
 // cs.Data, the workspace also gets a data disk seeded from the image's
-// directory at its mount path. An invalid spec, build context or Dockerfile,
+// directory at its mount path; cs.Secrets are stored with the record. An
+// invalid spec, secret list, build context or Dockerfile,
 // or a data mount path that is not a directory in the image, fails with an
 // error wrapping ErrInvalid; a disk too small for its contents with
 // storage.ErrDiskTooSmall; an existing name with store.ErrExists. A failure
 // after the workspace is registered removes it and its directory again.
 func (m *Manager) Create(ctx context.Context, ownerUID int, cs api.CreateSpec, buildCtx io.Reader, log io.Writer) (api.Workspace, error) {
 	sp, err := specFromCreate(cs)
+	if err != nil {
+		return api.Workspace{}, err
+	}
+	secretList, err := secretRows(cs.Secrets)
 	if err != nil {
 		return api.Workspace{}, err
 	}
@@ -56,7 +61,7 @@ func (m *Manager) Create(ctx context.Context, ownerUID int, cs api.CreateSpec, b
 	if sp.Data != nil {
 		row.DataMount, row.DataGiB = sp.Data.Mount, sp.Data.SizeGiB
 	}
-	w, err := m.insert(ctx, row)
+	w, err := m.insert(ctx, row, secretList)
 	if err != nil {
 		return api.Workspace{}, err
 	}
@@ -81,7 +86,7 @@ func (m *Manager) Create(ctx context.Context, ownerUID int, cs api.CreateSpec, b
 		return api.Workspace{}, errors.Join(err, os.RemoveAll(m.dir(w.ID)), m.st.Delete(cleanup, w.ID))
 	}
 	w.DefaultUser = res.DefaultUser
-	return m.toAPI(w), nil
+	return m.toAPI(ctx, w), nil
 }
 
 // specFromCreate validates cs as Create always has and returns the spec with
@@ -117,15 +122,15 @@ func specFromCreate(cs api.CreateSpec) (spec.Workspace, error) {
 	return sp, nil
 }
 
-// insert records w once its owner's quota allows it, holding createMu
-// across the check and the insert.
-func (m *Manager) insert(ctx context.Context, w store.Workspace) (store.Workspace, error) {
+// insert records w with the secrets list once its owner's quota allows it,
+// holding createMu across the check and the insert.
+func (m *Manager) insert(ctx context.Context, w store.Workspace, list []store.Secret) (store.Workspace, error) {
 	m.createMu.Lock()
 	defer m.createMu.Unlock()
 	if err := m.checkQuota(ctx, w, ""); err != nil {
 		return store.Workspace{}, err
 	}
-	return m.st.Create(ctx, w, nil)
+	return m.st.Create(ctx, w, list)
 }
 
 // checkQuota fails with ErrQuota if adding w to its owner's workspaces would

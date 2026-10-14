@@ -91,12 +91,17 @@ func upgrade(w http.ResponseWriter, r *http.Request, token string, guest io.Clos
 // readRequest decodes into v a request body of at most maxExecRequest bytes;
 // what names the body in its errors.
 func readRequest(body io.Reader, what string, v any) error {
-	b, err := io.ReadAll(io.LimitReader(body, maxExecRequest+1))
+	return readRequestMax(body, what, maxExecRequest, v)
+}
+
+// readRequestMax is readRequest with a limit of limit bytes.
+func readRequestMax(body io.Reader, what string, limit int, v any) error {
+	b, err := io.ReadAll(io.LimitReader(body, int64(limit)+1))
 	if err != nil {
 		return fmt.Errorf("%w: %s: %w", errBadRequest, what, err)
 	}
-	if len(b) > maxExecRequest {
-		return fmt.Errorf("%w: %s: over %d bytes", errBadRequest, what, maxExecRequest)
+	if len(b) > limit {
+		return fmt.Errorf("%w: %s: over %d bytes", errBadRequest, what, limit)
 	}
 	if err := json.Unmarshal(b, v); err != nil {
 		return fmt.Errorf("%w: %s: %w", errBadRequest, what, err)

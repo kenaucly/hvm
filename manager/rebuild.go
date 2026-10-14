@@ -16,17 +16,18 @@ import (
 )
 
 // Rebuild replaces ownerUID's stopped workspace name's root disk from a
-// fresh build of cs and applies every change in cs; the data disk is kept,
+// fresh build of cs and applies every change in cs, its secrets replacing
+// the workspace's; the data disk is kept,
 // grown when cs asks, created and seeded when the workspace gains one. A
 // workspace whose row has a data disk but whose data.ext4 is missing, as a
 // create interrupted after its row was written leaves it, has the disk
 // created and seeded too. The
 // host key is kept, or generated when the workspace has none. A workspace in
 // any other state fails with ErrState; an invalid spec, a spec naming
-// another workspace, a shrink of either disk or a spec without the
-// workspace's data disk with an error wrapping ErrInvalid; a spec past the
-// owner's quota, the workspace's own current sizes left out, with ErrQuota.
-// A failed build removes <dir>/build and leaves the record, both disks and
+// another workspace, a shrink of either disk, a spec without the
+// workspace's data disk or a secret list secrets.Check refuses with an error
+// wrapping ErrInvalid; a spec past the owner's quota, the workspace's own
+// current sizes left out, with ErrQuota. A failed build removes <dir>/build and leaves the record, both disks and
 // the image the workspace runs from as they were.
 func (m *Manager) Rebuild(ctx context.Context, ownerUID int, name string, cs api.CreateSpec, buildCtx io.Reader, log io.Writer) (api.Workspace, error) {
 	unlock, err := m.lock(ownerUID, name)
@@ -42,6 +43,10 @@ func (m *Manager) Rebuild(ctx context.Context, ownerUID int, name string, cs api
 		return api.Workspace{}, stateError(w.State)
 	}
 	sp, err := specFromCreate(cs)
+	if err != nil {
+		return api.Workspace{}, err
+	}
+	secretList, err := secretRows(cs.Secrets)
 	if err != nil {
 		return api.Workspace{}, err
 	}
@@ -85,11 +90,14 @@ func (m *Manager) Rebuild(ctx context.Context, ownerUID int, name string, cs api
 	if err := m.st.UpdateSpec(bg, w.ID, u); err != nil {
 		return api.Workspace{}, err
 	}
+	if err := m.st.ReplaceSecrets(bg, w.ID, secretList); err != nil {
+		return api.Workspace{}, err
+	}
 	w, err = m.st.GetByID(bg, w.ID)
 	if err != nil {
 		return api.Workspace{}, err
 	}
-	return m.toAPI(w), nil
+	return m.toAPI(bg, w), nil
 }
 
 // planUpdate diffs sp against w: the SpecUpdate to write, whether the data

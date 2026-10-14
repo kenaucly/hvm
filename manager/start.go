@@ -16,7 +16,6 @@ import (
 	"github.com/kenaucly/hvm/guest"
 	"github.com/kenaucly/hvm/internal/run"
 	"github.com/kenaucly/hvm/network"
-	"github.com/kenaucly/hvm/storage"
 	"github.com/kenaucly/hvm/store"
 	"github.com/kenaucly/hvm/vmm"
 	"github.com/kenaucly/hvm/vmm/fcapi"
@@ -41,12 +40,13 @@ var agentReadyTimeout = 30 * time.Second
 
 // Start boots ownerUID's stopped workspace called name as the transient unit
 // hvm-vm-<id> and returns it running, which it is once the guest agent
-// answered with the protocol hvmd speaks, mounted the data disk if the
-// workspace has one, and the guest's sshd accepted a connection through it. A workspace in any other state fails with
-// ErrState, and so does one without <dir>/ssh_host_ed25519_key.pub, such as
-// one created before phase 4a-2, whose image has no sshd to wait for; one
-// whose previous unit outlived its kill and is still active fails with
-// ErrStuck. In these cases nothing is touched (see Stop). Once the
+// answered with the protocol hvmd speaks, answered its Setup, which mounts
+// the data disk if the workspace has one and writes the workspace's secrets,
+// and the guest's sshd accepted a connection through it. A workspace in any
+// other state fails with ErrState, and so does one without
+// <dir>/ssh_host_ed25519_key.pub, such as one created before phase 4a-2,
+// whose image has no sshd to wait for; one whose previous unit outlived its
+// kill and is still active fails with ErrStuck. In these cases nothing is touched (see Stop). Once the
 // workspace is recorded starting, the boot runs to the end even if ctx is
 // cancelled: it is bounded, and the VM outlives the request. A failed start
 // is undone, the workspace is left stopped with the error, prefixed by its
@@ -99,7 +99,7 @@ func (m *Manager) Start(ctx context.Context, ownerUID int, name string) (api.Wor
 	if err != nil {
 		return api.Workspace{}, err
 	}
-	return m.toAPI(w), nil
+	return m.toAPI(bg, w), nil
 }
 
 // boot runs w's start stages in order, returning the first error prefixed
@@ -165,12 +165,12 @@ func (m *Manager) boot(ctx context.Context, r run.Runner, w store.Workspace) (la
 	}); err != nil {
 		return true, fmt.Errorf("configure: %w", err)
 	}
-	var mounts []wire.Mount
-	if hasData(w) {
-		mounts = []wire.Mount{{Label: storage.DataLabel, Path: w.DataMount}}
+	req, err := m.setupRequest(ctx, w)
+	if err != nil {
+		return true, fmt.Errorf("agent: %w", err)
 	}
 	path, owner := m.cfg.VsockSocket(jail, jc.UID)
-	if err := waitForAgent(ctx, r, w.ID, unit, path, owner, wire.Setup{Mounts: mounts}); err != nil {
+	if err := waitForAgent(ctx, r, w.ID, unit, path, owner, req); err != nil {
 		return true, fmt.Errorf("agent: %w", err)
 	}
 	return true, nil
@@ -195,24 +195,21 @@ func waitForAPI(ctx context.Context, r run.Runner, unit string, client *fcapi.Cl
 
 // waitForAgent waits up to agentReadyTimeout for the guest agent of
 // workspace id behind the vsock socket at path, owned by owner, to answer a
-// probe, then, when req has mounts, to answer req, and then for the
-// guest's sshd to accept a connection through it, giving up early as
-// waitWithUnit does. The waits share the one budget. A refused or failed
-// probe or setup is retried every statusPoll; an agent speaking another
-// protocol fails at once, and so does one that answers the setup with an
-// error, as "setup failed: <message>". Giving up on the deadline fails with
-// "<stage> did not answer within <timeout>", stage being "guest agent",
-// "data disk" or "sshd", and logs the last attempt's error, which the
-// returned error leaves out.
+// probe, then to answer req, and then for the guest's sshd to accept a
+// connection through it, giving up early as waitWithUnit does. The waits
+// share the one budget. A refused or failed probe or setup is retried every
+// statusPoll; an agent speaking another protocol fails at once, and so does
+// one that answers the setup with an error, as "setup failed: <message>".
+// Giving up on the deadline fails with "<stage> did not answer within
+// <timeout>", stage being "guest agent", "setup" or "sshd", and logs the
+// last attempt's error, which the returned error leaves out.
 func waitForAgent(ctx context.Context, r run.Runner, id, unit, path string, owner int, req wire.Setup) error {
 	err := waitWithUnit(ctx, r, unit, agentReadyTimeout, func(ctx context.Context) error {
 		if err := probeLoop(ctx, path, owner); err != nil {
 			return err
 		}
-		if len(req.Mounts) > 0 {
-			if err := setupLoop(ctx, path, owner, req); err != nil {
-				return err
-			}
+		if err := setupLoop(ctx, path, owner, req); err != nil {
+			return err
 		}
 		return connectLoop(ctx, path, owner)
 	})
@@ -223,8 +220,8 @@ func waitForAgent(ctx context.Context, r run.Runner, id, unit, path string, owne
 			stage = pe.stage
 			msg := "agent: readiness probe failed"
 			switch stage {
-			case stageData:
-				msg = "agent: data disk setup failed"
+			case stageSetup:
+				msg = "agent: setup request failed"
 			case stageSSHD:
 				msg = "agent: sshd probe failed"
 			}
@@ -238,7 +235,7 @@ func waitForAgent(ctx context.Context, r run.Runner, id, unit, path string, owne
 // The stages of waitForAgent, as its deadline error names them.
 const (
 	stageAgent = "guest agent"
-	stageData  = "data disk"
+	stageSetup = "setup"
 	stageSSHD  = "sshd"
 )
 
@@ -293,7 +290,7 @@ func setupLoop(ctx context.Context, path string, owner int, req wire.Setup) erro
 		}
 		select {
 		case <-ctx.Done():
-			return &probeError{ctxErr: ctx.Err(), stage: stageData, last: err}
+			return &probeError{ctxErr: ctx.Err(), stage: stageSetup, last: err}
 		case <-tick.C:
 		}
 	}

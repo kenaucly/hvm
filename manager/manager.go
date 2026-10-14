@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -156,7 +157,7 @@ func (m *Manager) Get(ctx context.Context, ownerUID int, name string) (api.Works
 	if err != nil {
 		return api.Workspace{}, err
 	}
-	return m.toAPI(w), nil
+	return m.toAPI(ctx, w), nil
 }
 
 // List returns ownerUID's workspaces, or every workspace when all is set,
@@ -168,7 +169,7 @@ func (m *Manager) List(ctx context.Context, ownerUID int, all bool) ([]api.Works
 	}
 	out := make([]api.Workspace, len(rows))
 	for i, w := range rows {
-		out[i] = m.toAPI(w)
+		out[i] = m.toAPI(ctx, w)
 	}
 	return out, nil
 }
@@ -179,10 +180,11 @@ func stateError(state string) error {
 }
 
 // toAPI converts a store record to its API form, adding its network
-// addresses, unit name and the ssh host key line read from
-// <dir>/ssh_host_ed25519_key.pub, "" when the file is missing. An empty
-// default user is reported as "root".
-func (m *Manager) toAPI(w store.Workspace) api.Workspace {
+// addresses, unit name, the ssh host key line read from
+// <dir>/ssh_host_ed25519_key.pub, "" when the file is missing, and its
+// secrets without their values, an empty list when they cannot be read. An
+// empty default user is reported as "root".
+func (m *Manager) toAPI(ctx context.Context, w store.Workspace) api.Workspace {
 	out := api.Workspace{
 		ID: w.ID, Name: w.Name, OwnerUID: w.OwnerUID, Index: w.Idx,
 		State: w.State, LastError: w.LastError,
@@ -196,6 +198,11 @@ func (m *Manager) toAPI(w store.Workspace) api.Workspace {
 	if out.DefaultUser == "" {
 		out.DefaultUser = "root"
 	}
+	infos, err := m.secretInfos(ctx, w.ID)
+	if err != nil {
+		slog.Warn("read secrets", "workspace", w.ID, "err", err)
+	}
+	out.Secrets = infos
 	if pub, err := os.ReadFile(hostKeyPath(m.dir(w.ID)) + ".pub"); err == nil {
 		out.HostKey = strings.TrimSpace(string(pub))
 	}
