@@ -35,7 +35,8 @@ func contextCmd(args []string, path string, stdout, stderr io.Writer) error {
 	}
 }
 
-// contextAdd stores NAME URL [--socket PATH] [--user NAME].
+// contextAdd stores NAME URL [--socket PATH] [--user NAME]. A user with
+// whitespace or a control character, which hvm ssh would refuse, exits 2.
 func contextAdd(args []string, path string, stderr io.Writer) error {
 	fs := newFlagSet("context", stderr)
 	socket := fs.String("socket", contexts.DefaultSocket, "hvmd's socket on the host")
@@ -47,6 +48,9 @@ func contextAdd(args []string, path string, stderr io.Writer) error {
 	u, err := contexts.ParseURL(pos[1])
 	if err != nil {
 		return &exitError{Code: 2, Err: err}
+	}
+	if !validUser(*user) {
+		return &exitError{Code: 2, Err: fmt.Errorf("invalid user %q", *user)}
 	}
 	s, err := contexts.Load(path)
 	if err != nil {

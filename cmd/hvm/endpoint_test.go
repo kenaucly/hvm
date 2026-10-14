@@ -190,14 +190,13 @@ func TestSelectionPrecedence(t *testing.T) {
 	require.Equal(t, 0, code, errb)
 	assert.Equal(t, want, out)
 
-	// A socket and a context together, from the flags or the environment.
+	// A socket and a context together, both flags or both variables.
 	for _, tc := range []struct {
 		args []string
 		vars map[string]string
 	}{
 		{[]string{"--socket", stub, "--context", "box", "ls"}, nil},
-		{[]string{"--socket", stub, "ls"}, map[string]string{"HVM_CONTEXT": "box"}},
-		{[]string{"--context", "box", "ls"}, map[string]string{"HVM_SOCKET": stub}},
+		{[]string{"--socket", stub, "--context", "box", "ls"}, map[string]string{"HVM_SOCKET": stub, "HVM_CONTEXT": "box"}},
 		{[]string{"ls"}, map[string]string{"HVM_SOCKET": stub, "HVM_CONTEXT": "box"}},
 	} {
 		clear(vars)
@@ -224,6 +223,48 @@ func TestSelectionPrecedence(t *testing.T) {
 	code, out, errb = runHVM(getenv, "--context", "default", "ls")
 	require.Equal(t, 0, code, errb)
 	assert.Equal(t, want, out)
+}
+
+// A flag beats the other flag's variable, so a ProxyCommand pinned with
+// --context or --socket survives an exported $HVM_SOCKET or $HVM_CONTEXT.
+func TestFlagBeatsOtherVariable(t *testing.T) {
+	noSSH(t)
+	stub := emptyLsStub(t)
+	vars := map[string]string{}
+	getenv, path := remoteEnv(t, vars)
+	writeContexts(t, path, "box")
+	want := emptyTable(t, false)
+
+	// --socket with $HVM_CONTEXT naming a remote context: the socket wins,
+	// so nothing tries ssh, which noSSH would fail.
+	vars["HVM_CONTEXT"] = "box"
+	code, out, errb := runHVM(getenv, "--socket", stub, "ls")
+	require.Equal(t, 0, code, errb)
+	assert.Equal(t, want, out)
+
+	// --context default with $HVM_SOCKET naming an absent socket: the
+	// context wins and reaches defaultSocket.
+	orig := defaultSocket
+	defaultSocket = stub
+	t.Cleanup(func() { defaultSocket = orig })
+	clear(vars)
+	vars["HVM_SOCKET"] = filepath.Join(t.TempDir(), "absent.sock")
+	code, out, errb = runHVM(getenv, "--context", "default", "ls")
+	require.Equal(t, 0, code, errb)
+	assert.Equal(t, want, out)
+
+	ep, err := resolve("", "default", getenv, io.Discard)
+	require.NoError(t, err)
+	assert.Empty(t, ep.socket, "the ProxyCommand pins --context default, not the variable's socket")
+	ep, err = resolve(stub, "", func(k string) string {
+		if k == "HVM_CONTEXT" {
+			return "box"
+		}
+		return getenv(k)
+	}, io.Discard)
+	require.NoError(t, err)
+	assert.Equal(t, stub, ep.socket)
+	assert.Equal(t, "default", ep.name)
 }
 
 func TestDanglingCurrentContextFails(t *testing.T) {

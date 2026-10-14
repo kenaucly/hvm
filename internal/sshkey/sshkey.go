@@ -71,8 +71,9 @@ func Ensure(path, comment string) (private, public []byte, err error) {
 	return private, public, nil
 }
 
-// create writes private to an O_EXCL temporary file 0600 beside path and
-// links it to path, failing with fs.ErrExist when path already exists.
+// create writes private to an O_EXCL temporary file 0600 beside path,
+// syncs it and links it to path, failing with fs.ErrExist when path already
+// exists.
 func create(path string, private []byte) error {
 	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp*")
 	if err != nil {
@@ -80,6 +81,9 @@ func create(path string, private []byte) error {
 	}
 	defer os.Remove(f.Name())
 	_, err = f.Write(private)
+	if err == nil {
+		err = f.Sync() // a crash after the link must not leave path empty
+	}
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}

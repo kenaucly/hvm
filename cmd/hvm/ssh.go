@@ -22,13 +22,14 @@ var execve = syscall.Exec
 // ProxyCommand runs; a var so tests can replace it.
 var executable = os.Executable
 
-// sshLabel names ep in hvm's ssh files: the context's name, with "-UID"
+// sshLabel names ep in hvm's ssh files: the context's name, with "_UID"
 // appended under --owner, so another owner's key and host names never mix
-// with the caller's own. It is the directory of the identity and the middle
-// of the alias.
+// with the caller's own. Context names cannot contain "_", so no context's
+// label is another's under --owner. It is the directory of the identity and
+// the middle of the alias.
 func sshLabel(ep *endpoint) string {
 	if ep.owner != "" {
-		return ep.name + "-" + ep.owner
+		return ep.name + "_" + ep.owner
 	}
 	return ep.name
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -126,6 +127,17 @@ func TestContextAddErrors(t *testing.T) {
 		assert.Equal(t, 2, code, "%q", tc.args)
 		assert.Contains(t, errb, tc.want, "%q", tc.args)
 		assert.Empty(t, out, "%q", tc.args)
+	}
+}
+
+func TestContextAddRejectsInvalidUser(t *testing.T) {
+	getenv, path := contextEnv(t)
+	for _, user := range []string{"a b", "a\x01b"} {
+		code, out, errb := runContext(getenv, "add", "box", "ssh://me@box", "--user", user)
+		assert.Equal(t, 2, code, "%q", user)
+		assert.Equal(t, fmt.Sprintf("hvm: invalid user %q\n", user), errb)
+		assert.Empty(t, out)
+		assert.NoFileExists(t, path, "nothing is saved")
 	}
 }
 

@@ -173,20 +173,20 @@ func TestSSHOwnerIsPassedToTheProxy(t *testing.T) {
 	require.Equal(t, 0, code, errb)
 	assert.Equal(t, "1000", owner)
 	// Another owner's key and host names are kept apart from the caller's own.
-	identity := filepath.Join(cfgDir, "hvm", "ssh", "default-1000", "id_ed25519")
+	identity := filepath.Join(cfgDir, "hvm", "ssh", "default_1000", "id_ed25519")
 	known := filepath.Join(cfgDir, "hvm", "ssh", "known_hosts")
 	assert.Equal(t, "ProxyCommand="+hvm+" --socket "+sock+" --owner 1000 dial-guest demo", rec.argv[2])
-	assert.Equal(t, "HostKeyAlias=demo.default-1000.hvm", rec.argv[4])
+	assert.Equal(t, "HostKeyAlias=demo.default_1000.hvm", rec.argv[4])
 	assert.Equal(t, identity, rec.argv[slices.Index(rec.argv, "-i")+1])
-	assert.Equal(t, "demo.default-1000.hvm", rec.argv[len(rec.argv)-1])
+	assert.Equal(t, "demo.default_1000.hvm", rec.argv[len(rec.argv)-1])
 	assert.FileExists(t, identity)
 	b, _ := os.ReadFile(known)
-	assert.Equal(t, "demo.default-1000.hvm ssh-ed25519 AAAAHOST hvm host 1a2b\n", string(b))
+	assert.Equal(t, "demo.default_1000.hvm ssh-ed25519 AAAAHOST hvm host 1a2b\n", string(b))
 
 	code, out, errb := runHVM(getenv, "--socket", sock, "--owner", "1000", "ssh-config", "demo")
 	require.Equal(t, 0, code, errb)
-	assert.True(t, strings.HasPrefix(out, "Host demo.default-1000.hvm\n"), out)
-	assert.Contains(t, out, "    HostKeyAlias demo.default-1000.hvm\n")
+	assert.True(t, strings.HasPrefix(out, "Host demo.default_1000.hvm\n"), out)
+	assert.Contains(t, out, "    HostKeyAlias demo.default_1000.hvm\n")
 	assert.Contains(t, out, "    IdentityFile "+identity+"\n")
 }
 

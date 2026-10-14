@@ -20,11 +20,13 @@ type endpoint struct {
 	getenv func(string) string // the environment run was given
 }
 
-// resolve picks the daemon from the flags and the environment: a socket
-// (--socket, then $HVM_SOCKET) means the local daemon and never reads the
-// contexts file; otherwise --context, then $HVM_CONTEXT, then the file's
-// current context, then "default". A socket and a context together is errUsage
-// after printing "hvm: --socket and --context are exclusive".
+// resolve picks the daemon from the flags and the environment. A flag
+// wins over both variables, so --context ignores $HVM_SOCKET and --socket
+// ignores $HVM_CONTEXT; with neither flag, $HVM_SOCKET and $HVM_CONTEXT are
+// read. A socket means the local daemon and never reads the contexts file;
+// otherwise the context, then the file's current context, then "default".
+// Both flags, or both variables without a flag, is errUsage after printing
+// "hvm: --socket and --context are exclusive".
 //
 // "default" is the local daemon at defaultSocket, its user the file's
 // default entry's when the file loads; a file that fails to load does not
@@ -33,21 +35,21 @@ type endpoint struct {
 // there is no contexts file, so no current context: "default" again. resolve
 // fills every field but owner.
 func resolve(socket, ctxName string, getenv func(string) string, stderr io.Writer) (*endpoint, error) {
-	if socket == "" {
-		socket = getenv("HVM_SOCKET")
-	}
-	if ctxName == "" {
-		ctxName = getenv("HVM_CONTEXT")
+	switch {
+	case socket != "" && ctxName != "":
+		return nil, exclusive(stderr)
+	case socket != "" || ctxName != "":
+		// A flag beats the other's environment variable.
+	default:
+		socket, ctxName = getenv("HVM_SOCKET"), getenv("HVM_CONTEXT")
+		if socket != "" && ctxName != "" {
+			return nil, exclusive(stderr)
+		}
 	}
 	local := func(user string) *endpoint {
 		return &endpoint{client: client.New(defaultSocket), name: contexts.Default, user: user, getenv: getenv}
 	}
-	switch {
-	case socket != "" && ctxName != "":
-		fmt.Fprintln(stderr, "hvm: --socket and --context are exclusive")
-		fmt.Fprint(stderr, usage)
-		return nil, errUsage
-	case socket != "":
+	if socket != "" {
 		return &endpoint{client: client.New(socket), name: contexts.Default, socket: socket, getenv: getenv}, nil
 	}
 	path, err := contexts.Path(getenv)
@@ -77,6 +79,14 @@ func resolve(socket, ctxName string, getenv func(string) string, stderr io.Write
 	cl := client.NewDialer(tunnel.Dialer{Dest: c.SSH, Socket: c.Socket, Stderr: stderr}.Dial)
 	cl.Remote = true
 	return &endpoint{client: cl, name: ctxName, user: c.User, getenv: getenv}, nil
+}
+
+// exclusive prints that a socket and a context were both given, then the
+// usage, and returns errUsage.
+func exclusive(stderr io.Writer) error {
+	fmt.Fprintln(stderr, "hvm: --socket and --context are exclusive")
+	fmt.Fprint(stderr, usage)
+	return errUsage
 }
 
 // sshError maps an ssh failure under a command's error to exit 1 with a

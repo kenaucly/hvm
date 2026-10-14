@@ -28,9 +28,9 @@ func sshDir(getenv func(string) string) (string, error) {
 // fetch when the file is missing and writing it 0600 in a 0700 directory; an
 // existing file is never refreshed.
 //
-// The key is written to a temporary file and hard-linked into place, so the
-// file never holds a partial key and a caller that loses a race keeps the
-// winner's key.
+// The key is written to a temporary file, synced and hard-linked into
+// place, so the file never holds a partial key and a caller that loses a
+// race keeps the winner's key.
 func ensureIdentity(dir, endpoint string, fetch func() (api.SSHKey, error)) (string, error) {
 	path := filepath.Join(dir, endpoint, "id_ed25519")
 	switch _, err := os.Lstat(path); {
@@ -54,6 +54,9 @@ func ensureIdentity(dir, endpoint string, fetch func() (api.SSHKey, error)) (str
 	_, err = f.WriteString(key.Private)
 	if err == nil {
 		err = f.Chmod(0o600)
+	}
+	if err == nil {
+		err = f.Sync() // a crash after the link must not leave path empty
 	}
 	if cerr := f.Close(); err == nil {
 		err = cerr
@@ -116,7 +119,7 @@ func writeKnownHost(dir, alias, hostKey string) (string, error) {
 // and a host key with a carriage return or a line feed.
 func loginUser(ws api.Workspace, override string) (string, error) {
 	user := cmp.Or(override, ws.DefaultUser)
-	if strings.ContainsFunc(user, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
+	if !validUser(user) {
 		if override == "" {
 			return "", fmt.Errorf("workspace %s has an invalid default user %q", ws.Name, user)
 		}
@@ -126,6 +129,12 @@ func loginUser(ws api.Workspace, override string) (string, error) {
 		return "", fmt.Errorf("workspace %s has an invalid host key", ws.Name)
 	}
 	return user, nil
+}
+
+// validUser reports whether user has neither whitespace nor a control
+// character, which would add lines to an ssh config stanza.
+func validUser(user string) bool {
+	return !strings.ContainsFunc(user, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) })
 }
 
 // proxyCommand returns the ProxyCommand for name: hvm's absolute path, then
