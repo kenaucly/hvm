@@ -42,6 +42,7 @@ commands:
   context rm NAME         forget NAME
   context ls              list contexts as NAME SSH SOCKET USER; * marks the current one
   dial-stdio              relay stdio to the daemon socket; used by remote contexts, not meant to be run by hand
+  dial-guest NAME          relay stdio to the workspace's sshd; the ProxyCommand of hvm ssh, not meant to be run by hand
 `
 
 // exitError carries an exit status for run: Code is returned, and Err, when
@@ -68,15 +69,16 @@ type command func(ctx context.Context, ep *endpoint, args []string, stdout, stde
 
 // commands maps each subcommand name to its implementation.
 var commands = map[string]command{
-	"create":  create,
-	"ls":      ls,
-	"inspect": inspect,
-	"start":   start,
-	"stop":    stop,
-	"rm":      rm,
-	"logs":    logs,
-	"version": showVersion,
-	"exec":    exec,
+	"create":     create,
+	"ls":         ls,
+	"inspect":    inspect,
+	"start":      start,
+	"stop":       stop,
+	"rm":         rm,
+	"logs":       logs,
+	"version":    showVersion,
+	"exec":       exec,
+	"dial-guest": dialGuest,
 }
 
 func main() {
