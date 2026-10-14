@@ -1,6 +1,7 @@
 package manager_test
 
 import (
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -87,6 +88,28 @@ func TestRebuildReplacesRootKeepsDataAndGrowsIt(t *testing.T) {
 	row := storeRow(t, f, w.ID)
 	assert.Equal(t, [4]int{4, 4096, 12, 30}, [4]int{row.VCPUs, row.MemoryMiB, row.DiskGiB, row.DataGiB})
 	assert.Equal(t, "/home", row.DataMount)
+}
+
+func TestRebuildCommitOutlivesCancelledRequest(t *testing.T) {
+	f := newFixture(t)
+	w := f.createWithData(t, 1000, "demo", "/home", 20)
+	reqCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	ctxErrs := map[string]error{}
+	f.r.onRun = func(c context.Context, call string) {
+		switch {
+		case strings.HasPrefix(call, "mkfs.ext4"):
+			cancel() // the client goes away as the build's last step runs
+		case strings.HasPrefix(call, "truncate"), strings.HasPrefix(call, "e2fsck"), strings.HasPrefix(call, "resize2fs"):
+			ctxErrs[strings.Fields(call)[0]] = c.Err()
+		}
+	}
+	got, err := f.m.Rebuild(reqCtx, 1000, "demo", api.CreateSpec{Name: "demo", Resources: res(4, 4096, 12), Data: &api.DataSpec{SizeGiB: api.Int(30)}}, contextTar(t), io.Discard)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]error{"truncate": nil, "e2fsck": nil, "resize2fs": nil}, ctxErrs, "the grow runs to the end")
+	assert.Equal(t, [4]int{4, 4096, 12, 30}, [4]int{got.VCPUs, got.MemoryMiB, got.DiskGiB, got.DataGiB})
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, [4]int{4, 4096, 12, 30}, [4]int{row.VCPUs, row.MemoryMiB, row.DiskGiB, row.DataGiB})
 }
 
 func TestRebuildAppliesDNSAndDefaultUser(t *testing.T) {

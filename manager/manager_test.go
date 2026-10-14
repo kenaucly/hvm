@@ -31,13 +31,15 @@ var ctx = context.Background()
 // each call takes the next entry, and the last entry repeats. A "systemctl kill"
 // call replaces the script with afterKill. A "tar" call copies tree, when
 // set, into the directory after its -C, standing in for the extracted image.
-// All methods are goroutine-safe.
+// A Run call is passed to onRun, when set, before it is recorded. All methods
+// are goroutine-safe.
 type seqRunner struct {
 	mu        sync.Mutex
 	fake      run.Fake
 	show      []string
 	afterKill string
 	tree      string
+	onRun     func(ctx context.Context, call string)
 }
 
 func (r *seqRunner) Run(ctx context.Context, name string, args ...string) error {
@@ -45,6 +47,9 @@ func (r *seqRunner) Run(ctx context.Context, name string, args ...string) error 
 	defer r.mu.Unlock()
 	if strings.HasPrefix(joinCall(name, args), "systemctl kill") && r.afterKill != "" {
 		r.show = []string{r.afterKill}
+	}
+	if r.onRun != nil {
+		r.onRun(ctx, joinCall(name, args))
 	}
 	if err := r.fake.Run(ctx, name, args...); err != nil {
 		return err

@@ -58,19 +58,23 @@ func (m *Manager) Rebuild(ctx context.Context, ownerUID int, name string, cs api
 	if err != nil {
 		return api.Workspace{}, errors.Join(err, os.RemoveAll(filepath.Join(dir, "build")))
 	}
+	// Detach from the request: a client that goes away must not kill
+	// resize2fs halfway through the data disk, nor leave the new disks in
+	// place with the old row.
+	bg := context.WithoutCancel(ctx)
 	if err := m.commit(dir, res); err != nil {
 		return api.Workspace{}, err
 	}
 	if grow {
-		if err := storage.Grow(ctx, m.cfg.NewRunner(log), filepath.Join(dir, "data.ext4"), int64(u.DataGiB)<<30); err != nil {
+		if err := storage.Grow(bg, m.cfg.NewRunner(log), filepath.Join(dir, "data.ext4"), int64(u.DataGiB)<<30); err != nil {
 			return api.Workspace{}, err
 		}
 	}
 	u.DefaultUser = res.DefaultUser
-	if err := m.st.UpdateSpec(ctx, w.ID, u); err != nil {
+	if err := m.st.UpdateSpec(bg, w.ID, u); err != nil {
 		return api.Workspace{}, err
 	}
-	w, err = m.st.GetByID(ctx, w.ID)
+	w, err = m.st.GetByID(bg, w.ID)
 	if err != nil {
 		return api.Workspace{}, err
 	}
