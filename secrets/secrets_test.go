@@ -1,0 +1,205 @@
+package secrets
+
+import (
+	"bytes"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/kenaucly/hvm/api"
+	"github.com/kenaucly/hvm/spec"
+)
+
+// fakeEnv returns an env lookup over m; a missing key is unset.
+func fakeEnv(m map[string]string) func(string) string {
+	return func(k string) string { return m[k] }
+}
+
+// call is one invocation of a fake Runner.
+type call struct{ command, dir string }
+
+// fakeRunner returns a Runner that records its calls in calls and answers
+// from out, failing the test for a command it does not know.
+func fakeRunner(t *testing.T, calls *[]call, out map[string]string) Runner {
+	return func(command, dir string) ([]byte, error) {
+		*calls = append(*calls, call{command, dir})
+		v, ok := out[command]
+		if !ok {
+			t.Errorf("unexpected command %q", command)
+			return nil, nil
+		}
+		return []byte(v), nil
+	}
+}
+
+// noRunner is a Runner that fails the test when called.
+func noRunner(t *testing.T) Runner {
+	return func(command, dir string) ([]byte, error) {
+		t.Errorf("unexpected command %q", command)
+		return nil, nil
+	}
+}
+
+func TestResolvePrecedence(t *testing.T) {
+	dir := t.TempDir()
+	npmrc := filepath.Join(dir, "npmrc")
+	require.NoError(t, os.WriteFile(npmrc, []byte("//registry\n"), 0o600))
+	decls := []spec.Secret{
+		{Name: "GITHUB_TOKEN", Export: true},
+		{Name: "npmrc", Source: spec.Source{File: npmrc}},
+		{Name: "OPENAI_API_KEY", Export: true, Source: spec.Source{Command: "op read x"}},
+	}
+	overrides := map[string]spec.Source{
+		"GITHUB_TOKEN":   {Env: "GH_TOKEN_WORK"},
+		"OPENAI_API_KEY": {Command: "pass show y"},
+	}
+	env := fakeEnv(map[string]string{"GH_TOKEN_WORK": "t1", "GITHUB_TOKEN": "wrong"})
+	var calls []call
+	run := fakeRunner(t, &calls, map[string]string{"pass show y": "sk\n"})
+
+	got, err := Resolve(dir, decls, overrides, env, run)
+	require.NoError(t, err)
+	assert.Equal(t, []api.Secret{
+		{Name: "GITHUB_TOKEN", Export: true, Value: []byte("t1")},
+		{Name: "npmrc", Value: []byte("//registry\n")},
+		{Name: "OPENAI_API_KEY", Export: true, Value: []byte("sk")},
+	}, got)
+	assert.Equal(t, []call{{"pass show y", dir}}, calls)
+}
+
+func TestResolveDefaultsToOwnVariable(t *testing.T) {
+	decls := []spec.Secret{{Name: "GITHUB_TOKEN", Export: true}}
+
+	got, err := Resolve("/w", decls, nil, fakeEnv(map[string]string{"GITHUB_TOKEN": "t0"}), noRunner(t))
+	require.NoError(t, err)
+	assert.Equal(t, []api.Secret{{Name: "GITHUB_TOKEN", Export: true, Value: []byte("t0")}}, got)
+
+	_, err = Resolve("/w", decls, nil, fakeEnv(nil), noRunner(t))
+	require.EqualError(t, err, "secret GITHUB_TOKEN: variable GITHUB_TOKEN is not set")
+
+	overrides := map[string]spec.Source{"GITHUB_TOKEN": {Env: "GH_TOKEN_WORK"}}
+	_, err = Resolve("/w", decls, overrides, fakeEnv(map[string]string{"GITHUB_TOKEN": "t0"}), noRunner(t))
+	require.EqualError(t, err, "secret GITHUB_TOKEN: variable GH_TOKEN_WORK is not set")
+}
+
+func TestResolveUndeclaredOverride(t *testing.T) {
+	decls := []spec.Secret{{Name: "GITHUB_TOKEN"}}
+	overrides := map[string]spec.Source{"OTHER": {Value: "v"}}
+	_, err := Resolve("/w", decls, overrides, fakeEnv(map[string]string{"GITHUB_TOKEN": "t"}), noRunner(t))
+	require.EqualError(t, err, "hvm.secrets.yaml: secret OTHER is not declared in hvm.yaml")
+}
+
+func TestResolveValueAndFileErrors(t *testing.T) {
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "missing")
+	decls := []spec.Secret{{Name: "npmrc", Source: spec.Source{File: missing}}}
+
+	overrides := map[string]spec.Source{"npmrc": {Value: "v"}}
+	got, err := Resolve(dir, decls, overrides, fakeEnv(nil), noRunner(t))
+	require.NoError(t, err)
+	assert.Equal(t, []api.Secret{{Name: "npmrc", Value: []byte("v")}}, got)
+
+	_, err = Resolve(dir, decls, nil, fakeEnv(nil), noRunner(t))
+	require.EqualError(t, err, "secret npmrc: open "+missing+": no such file or directory")
+}
+
+func TestResolveCommandErrors(t *testing.T) {
+	dir := t.TempDir()
+	decls := []spec.Secret{{Name: "OPENAI_API_KEY", Export: true, Source: spec.Source{Command: "op read x"}}}
+	_, exitErr := ShellRunner(io.Discard)("exit 1", dir)
+	require.Error(t, exitErr)
+
+	failing := func(command, dir string) ([]byte, error) { return nil, exitErr }
+	_, err := Resolve(dir, decls, nil, fakeEnv(nil), failing)
+	require.EqualError(t, err, "secret OPENAI_API_KEY: command exited with status 1")
+
+	unstarted := func(command, dir string) ([]byte, error) { return nil, exec.ErrNotFound }
+	_, err = Resolve(dir, decls, nil, fakeEnv(nil), unstarted)
+	require.EqualError(t, err, "secret OPENAI_API_KEY: command: executable file not found in $PATH")
+
+	for _, out := range []string{"", "\n"} {
+		var calls []call
+		_, err = Resolve(dir, decls, nil, fakeEnv(nil), fakeRunner(t, &calls, map[string]string{"op read x": out}))
+		require.EqualError(t, err, "secret OPENAI_API_KEY: command printed nothing", "output %q", out)
+	}
+
+	var calls []call
+	got, err := Resolve(dir, decls, nil, fakeEnv(nil), fakeRunner(t, &calls, map[string]string{"op read x": "x\n\n"}))
+	require.NoError(t, err)
+	assert.Equal(t, []api.Secret{{Name: "OPENAI_API_KEY", Export: true, Value: []byte("x\n")}}, got)
+}
+
+func TestResolveChecksResult(t *testing.T) {
+	decls := []spec.Secret{{Name: "TOKEN", Export: true, Source: spec.Source{Command: "c"}}}
+	var calls []call
+	_, err := Resolve("/w", decls, nil, fakeEnv(nil), fakeRunner(t, &calls, map[string]string{"c": "a\x00b"}))
+	require.EqualError(t, err, "secret TOKEN: exported value contains a NUL byte")
+}
+
+func TestShellRunner(t *testing.T) {
+	dir := t.TempDir()
+	var buf bytes.Buffer
+	out, err := ShellRunner(&buf)("echo out; echo err >&2; pwd", dir)
+	require.NoError(t, err)
+	assert.Equal(t, "out\n"+dir+"\n", string(out))
+	assert.Equal(t, "err\n", buf.String())
+}
+
+func TestShellRunnerStdinIsEmpty(t *testing.T) {
+	out, err := ShellRunner(io.Discard)("cat", t.TempDir())
+	require.NoError(t, err)
+	assert.Empty(t, out)
+}
+
+func TestCheck(t *testing.T) {
+	kib := func(n int) []byte { return bytes.Repeat([]byte("a"), n<<10) }
+
+	require.NoError(t, Check(nil))
+	require.NoError(t, Check([]api.Secret{{Name: "DEPLOY_KEY", Value: kib(64)}}))
+
+	err := Check([]api.Secret{{Name: "DEPLOY_KEY", Value: kib(70)}})
+	require.EqualError(t, err, "secret DEPLOY_KEY: 70 KiB is over the 64 KiB limit")
+
+	err = Check([]api.Secret{{Name: "DEPLOY_KEY", Value: append(kib(64), 'a')}})
+	require.EqualError(t, err, "secret DEPLOY_KEY: 65 KiB is over the 64 KiB limit")
+
+	var many []api.Secret
+	for i := range 17 {
+		many = append(many, api.Secret{Name: "S" + strings.Repeat("_", i), Value: kib(64)})
+	}
+	err = Check(many)
+	require.EqualError(t, err, "secrets: 1.1 MiB in all is over the 1 MiB limit")
+	require.NoError(t, Check(many[:16]))
+
+	err = Check([]api.Secret{{Name: "TOKEN", Export: true, Value: []byte("a\x00b")}})
+	require.EqualError(t, err, "secret TOKEN: exported value contains a NUL byte")
+	require.NoError(t, Check([]api.Secret{{Name: "TOKEN", Value: []byte("a\x00b")}}))
+
+	long := strings.Repeat("A", 65)
+	err = Check([]api.Secret{
+		{Name: "PATH"},
+		{Name: "my-token"},
+		{Name: "GITHUB_TOKEN"},
+		{Name: "GITHUB_TOKEN"},
+		{Name: long},
+	})
+	require.EqualError(t, err, strings.Join([]string{
+		"secrets[0].name: PATH is reserved",
+		`secrets[1].name: "my-token" is not a valid name; use letters, digits and _`,
+		"secrets[3].name: GITHUB_TOKEN is declared twice",
+		"secrets[4].name: " + long + " is longer than 64 bytes",
+	}, "\n"))
+
+	err = Check([]api.Secret{{Name: "my-token", Export: true, Value: []byte{0}}, {Name: "BIG", Value: kib(65)}})
+	require.EqualError(t, err, strings.Join([]string{
+		`secrets[0].name: "my-token" is not a valid name; use letters, digits and _`,
+		"secret my-token: exported value contains a NUL byte",
+		"secret BIG: 65 KiB is over the 64 KiB limit",
+	}, "\n"))
+}

@@ -68,32 +68,53 @@ type CreateSpec struct {
 	Resources  Resources `json:"resources"`
 	Network    Network   `json:"network"`
 	Data       *DataSpec `json:"data,omitempty"` // nil for no data disk
+	Secrets    []Secret  `json:"secrets,omitempty"`
+}
+
+// Secret is one secret as create, rebuild and the secrets route carry it.
+// Value marshals as base64.
+type Secret struct {
+	Name   string `json:"name"`
+	Export bool   `json:"export"` // also a variable in login shells and hvm exec
+	Value  []byte `json:"value"`
+}
+
+// SecretInfo is a secret as GET reports it: never the value.
+type SecretInfo struct {
+	Name   string `json:"name"`
+	Export bool   `json:"export"`
+}
+
+// SecretsRequest is the body of PUT /v1/workspaces/{name}/secrets.
+type SecretsRequest struct {
+	Secrets []Secret `json:"secrets"`
 }
 
 // Workspace is a workspace as the API reports it.
 type Workspace struct {
-	ID                 string    `json:"id"`
-	Name               string    `json:"name"`
-	OwnerUID           int       `json:"owner_uid"`
-	Index              int       `json:"index"`
-	State              string    `json:"state"`
-	LastError          string    `json:"last_error"`
-	VCPUs              int       `json:"vcpus"`
-	MemoryMiB          int       `json:"memory_mib"`
-	DiskGiB            int       `json:"disk_gib"`
-	DNS                []string  `json:"dns"`
-	DataMount          string    `json:"data_mount"` // the data disk's mount path, "" when the workspace has none
-	DataGiB            int       `json:"data_gib"`   // the data disk's size, 0 when the workspace has none
-	ImageTag           string    `json:"image_tag"`
-	FirecrackerVersion string    `json:"firecracker_version"`
-	KernelPath         string    `json:"kernel_path"`
-	CreatedAt          time.Time `json:"created_at"`
-	UpdatedAt          time.Time `json:"updated_at"`
-	Address            string    `json:"address"`      // the guest's address with prefix, e.g. "172.16.0.2/30"
-	Gateway            string    `json:"gateway"`      // the host side of the guest's link, e.g. "172.16.0.1"
-	Unit               string    `json:"unit"`         // the VM's systemd unit, "hvm-vm-<id>.service"
-	DefaultUser        string    `json:"default_user"` // the user hvm ssh and exec default to; "root" when the image sets none
-	HostKey            string    `json:"host_key"`     // the guest sshd's public host key line, "" when the workspace has none
+	ID                 string       `json:"id"`
+	Name               string       `json:"name"`
+	OwnerUID           int          `json:"owner_uid"`
+	Index              int          `json:"index"`
+	State              string       `json:"state"`
+	LastError          string       `json:"last_error"`
+	VCPUs              int          `json:"vcpus"`
+	MemoryMiB          int          `json:"memory_mib"`
+	DiskGiB            int          `json:"disk_gib"`
+	DNS                []string     `json:"dns"`
+	DataMount          string       `json:"data_mount"` // the data disk's mount path, "" when the workspace has none
+	DataGiB            int          `json:"data_gib"`   // the data disk's size, 0 when the workspace has none
+	ImageTag           string       `json:"image_tag"`
+	FirecrackerVersion string       `json:"firecracker_version"`
+	KernelPath         string       `json:"kernel_path"`
+	CreatedAt          time.Time    `json:"created_at"`
+	UpdatedAt          time.Time    `json:"updated_at"`
+	Address            string       `json:"address"`      // the guest's address with prefix, e.g. "172.16.0.2/30"
+	Gateway            string       `json:"gateway"`      // the host side of the guest's link, e.g. "172.16.0.1"
+	Unit               string       `json:"unit"`         // the VM's systemd unit, "hvm-vm-<id>.service"
+	DefaultUser        string       `json:"default_user"` // the user hvm ssh and exec default to; "root" when the image sets none
+	HostKey            string       `json:"host_key"`     // the guest sshd's public host key line, "" when the workspace has none
+	Secrets            []SecretInfo `json:"secrets"`      // the workspace's secrets, without values
 }
 
 // SSHKey is an owner's ssh keypair, as GET /v1/ssh-key returns it.

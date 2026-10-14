@@ -1,0 +1,132 @@
+// Package secrets resolves the secrets an hvm.yaml declares into the values
+// the CLI sends to hvmd, and checks a list of them; hvmd repeats the check on
+// what it receives.
+package secrets
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"slices"
+
+	"github.com/kenaucly/hvm/api"
+	"github.com/kenaucly/hvm/spec"
+)
+
+// MaxValue is the largest secret value in bytes.
+const MaxValue = 64 << 10
+
+// MaxTotal is the largest sum of a workspace's secret values in bytes.
+const MaxTotal = 1 << 20
+
+// maxName is the longest secret name in bytes, as spec checks it.
+const maxName = 64
+
+// Runner runs a command source: sh -c command in dir, returning stdout.
+type Runner func(command, dir string) ([]byte, error)
+
+// ShellRunner returns the Runner production uses, stderr passed to w and
+// stdin from /dev/null; a non-zero exit is an *exec.ExitError.
+func ShellRunner(w io.Writer) Runner {
+	return func(command, dir string) ([]byte, error) {
+		var out bytes.Buffer
+		cmd := exec.Command("sh", "-c", command)
+		cmd.Dir = dir
+		cmd.Stdout = &out
+		cmd.Stderr = w
+		err := cmd.Run()
+		return out.Bytes(), err
+	}
+}
+
+// Resolve resolves every declared secret, overrides first, then the
+// declaration's own source, then env(name). dir is hvm.yaml's directory.
+// It fails on the first secret it cannot resolve, and finishes with Check.
+func Resolve(dir string, decls []spec.Secret, overrides map[string]spec.Source, env func(string) string, run Runner) ([]api.Secret, error) {
+	if err := spec.CheckOverrides(decls, overrides); err != nil {
+		return nil, err
+	}
+	list := make([]api.Secret, 0, len(decls))
+	for _, d := range decls {
+		src, ok := overrides[d.Name]
+		if !ok {
+			src = d.Source
+		}
+		if src.Kind() == "" {
+			src = spec.Source{Env: d.Name}
+		}
+		v, err := resolveOne(src, dir, env, run)
+		if err != nil {
+			return nil, fmt.Errorf("secret %s: %w", d.Name, err)
+		}
+		list = append(list, api.Secret{Name: d.Name, Export: d.Export, Value: v})
+	}
+	if err := Check(list); err != nil {
+		return nil, err
+	}
+	return list, nil
+}
+
+// resolveOne reads the value src names.
+func resolveOne(src spec.Source, dir string, env func(string) string, run Runner) ([]byte, error) {
+	switch src.Kind() {
+	case "env":
+		v := env(src.Env)
+		if v == "" {
+			return nil, fmt.Errorf("variable %s is not set", src.Env)
+		}
+		return []byte(v), nil
+	case "file":
+		return os.ReadFile(src.File)
+	case "command":
+		out, err := run(src.Command, dir)
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && exit.ExitCode() >= 0 {
+			return nil, fmt.Errorf("command exited with status %d", exit.ExitCode())
+		} else if err != nil {
+			return nil, fmt.Errorf("command: %w", err)
+		}
+		out = bytes.TrimSuffix(out, []byte("\n"))
+		if len(out) == 0 {
+			return nil, errors.New("command printed nothing")
+		}
+		return out, nil
+	default:
+		return []byte(src.Value), nil
+	}
+}
+
+// Check validates names, uniqueness, reserved names, the NUL rule for
+// exported values and both size limits; the CLI and hvmd both call it.
+func Check(list []api.Secret) error {
+	var errs []error
+	seen := map[string]bool{}
+	total := 0
+	for i, s := range list {
+		switch {
+		case !spec.SecretNamePattern.MatchString(s.Name):
+			errs = append(errs, fmt.Errorf("secrets[%d].name: %q is not a valid name; use letters, digits and _", i, s.Name))
+		case len(s.Name) > maxName:
+			errs = append(errs, fmt.Errorf("secrets[%d].name: %s is longer than %d bytes", i, s.Name, maxName))
+		case slices.Contains(spec.ReservedNames, s.Name):
+			errs = append(errs, fmt.Errorf("secrets[%d].name: %s is reserved", i, s.Name))
+		case seen[s.Name]:
+			errs = append(errs, fmt.Errorf("secrets[%d].name: %s is declared twice", i, s.Name))
+		}
+		seen[s.Name] = true
+		if s.Export && bytes.IndexByte(s.Value, 0) >= 0 {
+			errs = append(errs, fmt.Errorf("secret %s: exported value contains a NUL byte", s.Name))
+		}
+		if len(s.Value) > MaxValue {
+			errs = append(errs, fmt.Errorf("secret %s: %d KiB is over the %d KiB limit", s.Name, (len(s.Value)+1023)/1024, MaxValue>>10))
+		}
+		total += len(s.Value)
+	}
+	if total > MaxTotal {
+		errs = append(errs, fmt.Errorf("secrets: %.1f MiB in all is over the %d MiB limit", float64(total)/(1<<20), MaxTotal>>20))
+	}
+	return errors.Join(errs...)
+}
