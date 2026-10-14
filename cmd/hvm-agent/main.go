@@ -1,10 +1,11 @@
 // Command hvm-agent is the HVM guest agent. It runs inside every workspace
 // VM, listens on AF_VSOCK port wire.Port on any CID and serves each
-// connection as one exec or connect session. An exec session runs the
-// requested command as the requested user and streams its input, output and
-// exit code over the wire protocol; a connect session relays raw bytes to a
-// TCP port on the guest's loopback. SIGTERM closes the listener and ends the
-// running sessions.
+// connection as one exec, connect or setup session. An exec session runs
+// the requested command as the requested user and streams its input, output
+// and exit code over the wire protocol; a connect session relays raw bytes
+// to a TCP port on the guest's loopback; a setup session mounts data disks
+// by filesystem label. SIGTERM closes the listener and ends the running
+// sessions.
 package main
 
 import (
@@ -54,7 +55,7 @@ func run() error {
 		slog.Warn("hostname", "err", err)
 	}
 	slog.Info("listening", "port", wire.Port, "version", version)
-	return serve(ctx, l, agent.ExecRunner{Hostname: hostname}, slog.Default())
+	return serve(ctx, l, agent.ExecRunner{Hostname: hostname}, agent.LabelMounter{}, slog.Default())
 }
 
 // acceptor is what serve takes connections from: the vsock listener, or a
@@ -68,12 +69,12 @@ type acceptor interface {
 // descriptor (EMFILE, ENFILE).
 var acceptRetryDelay = 100 * time.Millisecond
 
-// serve accepts connections on l and serves each as one session with r
+// serve accepts connections on l and serves each as one session with r and mnt
 // until ctx ends or Accept fails for a reason other than running out of
 // descriptors, which is logged and retried after acceptRetryDelay. It
 // closes l, waits for every session, and returns nil when ctx ended it,
 // else the Accept error.
-func serve(ctx context.Context, l acceptor, r agent.Runner, log *slog.Logger) error {
+func serve(ctx context.Context, l acceptor, r agent.Runner, mnt agent.Mounter, log *slog.Logger) error {
 	ctx, cancel := context.WithCancel(ctx)
 	// Ending ctx ends every session; closing the listener ends the accept
 	// loop.
@@ -105,7 +106,7 @@ func serve(ctx context.Context, l acceptor, r agent.Runner, log *slog.Logger) er
 		sessions.Add(1)
 		go func() {
 			defer sessions.Done()
-			if err := agent.Serve(ctx, f, r, version); err != nil {
+			if err := agent.Serve(ctx, f, r, mnt, version); err != nil {
 				log.Warn("session", "err", err)
 			}
 		}()

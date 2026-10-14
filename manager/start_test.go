@@ -164,7 +164,7 @@ func TestStartFailsAtOnceOnProtocolMismatch(t *testing.T) {
 	f.r.afterKill = showKilled
 	start := time.Now()
 	_, err := f.m.Start(ctx, 1000, "demo")
-	require.EqualError(t, err, "agent: protocol 1 not supported")
+	require.EqualError(t, err, "agent: protocol 1 not supported; run hvm rebuild")
 	assert.Less(t, time.Since(start), 2*time.Second)
 	row, _ := f.st.GetByID(ctx, w.ID)
 	assert.Equal(t, "stopped", row.State)

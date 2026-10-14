@@ -97,14 +97,16 @@ func TestTypeString(t *testing.T) {
 	assert.Equal(t, "type 42", Type(42).String())
 }
 
-func TestProtocolIsTwo(t *testing.T) { assert.Equal(t, 2, Protocol) }
+func TestProtocolIsThree(t *testing.T) { assert.Equal(t, 3, Protocol) }
 
 func TestNewTypeNames(t *testing.T) {
 	assert.Equal(t, "connect", TypeConnect.String())
 	assert.Equal(t, "connected", TypeConnected.String())
 	assert.Equal(t, "resize", TypeResize.String())
 	assert.Equal(t, "credit", TypeCredit.String())
-	assert.Equal(t, "type 13", Type(13).String())
+	assert.Equal(t, "setup", TypeSetup.String())
+	assert.Equal(t, "done", TypeDone.String())
+	assert.Equal(t, "type 15", Type(15).String())
 }
 
 func TestExecRequestPtyFieldsOmittedWhenZero(t *testing.T) {

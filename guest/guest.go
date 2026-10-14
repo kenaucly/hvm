@@ -29,7 +29,7 @@ import (
 )
 
 // replyTimeout bounds the wait for Firecracker's CONNECT reply, for the
-// agent's Hello and for its answer to a Connect.
+// agent's Hello and for its answer to a Connect or a Setup.
 const replyTimeout = 5 * time.Second
 
 // ErrProtocol is matched (errors.Is) by a Hello whose protocol is not
@@ -40,9 +40,9 @@ var ErrProtocol = errors.New("protocol not supported")
 // other than wire.Protocol.
 type ProtocolError struct{ Protocol int }
 
-// Error returns "protocol <p> not supported".
+// Error returns "protocol <p> not supported; run hvm rebuild".
 func (e *ProtocolError) Error() string {
-	return fmt.Sprintf("protocol %d not supported", e.Protocol)
+	return fmt.Sprintf("protocol %d not supported; run hvm rebuild", e.Protocol)
 }
 
 // Is reports whether target is ErrProtocol.
@@ -274,6 +274,61 @@ func ProbeConnect(ctx context.Context, socketPath string, uid int, port int) err
 		return err
 	}
 	return Connect(ctx, conn, port)
+}
+
+// SetupError is the agent's Error answer to a Setup.
+type SetupError struct{ Message string }
+
+// Error returns the agent's message, as in "mount /home: no such device".
+func (e *SetupError) Error() string { return e.Message }
+
+// Setup is Dial, Hello, Setup, Close: it asks the agent to mount mounts in
+// order and waits under replyTimeout, or ctx's deadline if earlier, for the
+// answer: nil on Done, a *SetupError on Error, "setup: expected done, got
+// <type>" on anything else. ctx's cancellation ends the wait with ctx's
+// error.
+func Setup(ctx context.Context, socketPath string, uid int, mounts []wire.Mount) error {
+	conn, err := Dial(ctx, socketPath, uid, wire.Port)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if _, err := Hello(ctx, conn); err != nil {
+		return err
+	}
+	if err := conn.SetDeadline(deadline(ctx, replyTimeout)); err != nil {
+		return fmt.Errorf("setup: %w", err)
+	}
+	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })
+	defer stop()
+	f, err := setupExchange(conn, mounts)
+	if errors.Is(err, os.ErrDeadlineExceeded) && ctx.Err() != nil {
+		return fmt.Errorf("setup: %w", ctx.Err())
+	}
+	if err != nil {
+		return fmt.Errorf("setup: %w", err)
+	}
+	switch f.Type {
+	case wire.TypeDone:
+		return nil
+	case wire.TypeError:
+		var e wire.Error
+		if err := f.Unmarshal(&e); err != nil {
+			return fmt.Errorf("setup: %w", err)
+		}
+		return &SetupError{Message: e.Message}
+	default:
+		return fmt.Errorf("setup: expected done, got %s", f.Type)
+	}
+}
+
+// setupExchange writes the Setup frame for mounts on conn and reads the
+// answer.
+func setupExchange(conn net.Conn, mounts []wire.Mount) (wire.Frame, error) {
+	if err := wire.NewEncoder(conn).WriteJSON(wire.TypeSetup, wire.Setup{Mounts: mounts}); err != nil {
+		return wire.Frame{}, err
+	}
+	return wire.NewDecoder(conn).Read()
 }
 
 // deadline returns now + d, or ctx's deadline if that is earlier.

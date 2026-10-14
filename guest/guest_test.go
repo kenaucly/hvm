@@ -146,7 +146,7 @@ func TestHelloProtocolMismatch(t *testing.T) {
 	srv := guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: 1, Version: "v1"}, nil))
 	err := guest.Probe(ctx, srv.Socket, os.Getuid())
 	assert.ErrorIs(t, err, guest.ErrProtocol)
-	assert.EqualError(t, err, "protocol 1 not supported")
+	assert.EqualError(t, err, "protocol 1 not supported; run hvm rebuild")
 }
 
 func TestHelloTimesOut(t *testing.T) {
@@ -247,6 +247,55 @@ func TestProbeConnect(t *testing.T) {
 	defer cancel()
 	err := guest.ProbeConnect(cctx, silent.Socket, os.Getuid(), 22)
 	assert.Error(t, err, "a peer that never answers is bounded by ctx")
+}
+
+func TestSetupDoneAndError(t *testing.T) {
+	hello := wire.Hello{Protocol: wire.Protocol}
+	mounts := []wire.Mount{{Label: "hvm-data", Path: "/home"}}
+	srv := guesttest.Mounting(t, hello)
+	require.NoError(t, guest.Setup(ctx, srv.Socket, os.Getuid(), mounts))
+	assert.Equal(t, mounts, srv.Mounts())
+
+	failing := guesttest.FailingSetup(t, hello, "mount /home: no such device")
+	err := guest.Setup(ctx, failing.Socket, os.Getuid(), mounts)
+	var se *guest.SetupError
+	require.ErrorAs(t, err, &se)
+	assert.Equal(t, "mount /home: no such device", se.Message)
+	assert.EqualError(t, err, "mount /home: no such device")
+	assert.Equal(t, mounts, failing.Mounts())
+
+	old := guesttest.Mounting(t, wire.Hello{Protocol: 2})
+	err = guest.Setup(ctx, old.Socket, os.Getuid(), mounts)
+	assert.ErrorIs(t, err, guest.ErrProtocol)
+	assert.ErrorContains(t, err, "protocol 2 not supported; run hvm rebuild")
+	assert.Empty(t, old.Mounts(), "no Setup goes to an agent of another protocol")
+}
+
+func TestSetupUnexpectedAnswer(t *testing.T) {
+	srv := guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: wire.Protocol}, func(c net.Conn) {
+		if _, err := wire.NewDecoder(c).Read(); err != nil {
+			return
+		}
+		_ = wire.NewEncoder(c).Write(wire.Frame{Type: wire.TypeConnected})
+		<-peerClosed(c)
+	}))
+	err := guest.Setup(ctx, srv.Socket, os.Getuid(), nil)
+	assert.EqualError(t, err, "setup: expected done, got connected")
+}
+
+func TestSetupBoundedByContext(t *testing.T) {
+	silent := guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: wire.Protocol}, nil))
+	cctx, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	err := guest.Setup(cctx, silent.Socket, os.Getuid(), nil)
+	assert.ErrorContains(t, err, "setup: ", "a peer that never answers is bounded by ctx")
+	assert.Less(t, time.Since(start), 2*time.Second)
+}
+
+func TestHoldOpenAnswersSetup(t *testing.T) {
+	srv := guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: wire.Protocol}, guesttest.HoldOpen))
+	assert.NoError(t, guest.Setup(ctx, srv.Socket, os.Getuid(), []wire.Mount{{Label: "hvm-data", Path: "/home"}}))
 }
 
 // peerClosed returns a channel closed once a Read on c fails (the peer closed it); it discards what it reads.

@@ -4,7 +4,7 @@
 //
 // The agent sends Hello first. The host's next frame picks the session: Exec
 // runs a command, Connect opens a raw byte pipe to a guest TCP port once the
-// agent answers Connected. During an exec the agent grants Stdin bytes with
+// agent answers Connected, Setup mounts data disks and ends with Done. During an exec the agent grants Stdin bytes with
 // Credit frames, StdinWindow on accepting the Exec and CreditStep each time
 // that many more bytes have reached the command; the host never has more
 // Stdin bytes in flight than granted.
@@ -26,7 +26,7 @@ import (
 
 const (
 	// Protocol is the compatibility contract the agent announces in Hello.
-	Protocol = 2
+	Protocol = 3
 	// Port is the agent's vsock port.
 	Port uint32 = 1024
 	// MaxPayload is the longest payload a Decoder accepts or an Encoder sends.
@@ -65,6 +65,8 @@ const (
 	TypeConnected Type = 10 // agent -> host, no payload; raw bytes follow
 	TypeResize    Type = 11 // host -> agent, JSON Size
 	TypeCredit    Type = 12 // agent -> host, JSON Credit
+	TypeSetup     Type = 13 // host -> agent, JSON Setup
+	TypeDone      Type = 14 // agent -> host, no payload
 )
 
 // String returns the type's name, or "type N" for an unknown one.
@@ -94,6 +96,10 @@ func (t Type) String() string {
 		return "resize"
 	case TypeCredit:
 		return "credit"
+	case TypeSetup:
+		return "setup"
+	case TypeDone:
+		return "done"
 	}
 	return fmt.Sprintf("type %d", byte(t))
 }
@@ -134,6 +140,17 @@ type ExecRequest struct {
 // loopback.
 type Connect struct {
 	Port int `json:"port"`
+}
+
+// Mount asks for the ext4 filesystem labelled Label at Path.
+type Mount struct {
+	Label string `json:"label"`
+	Path  string `json:"path"`
+}
+
+// Setup asks the agent to mount Mounts in order before the host goes on.
+type Setup struct {
+	Mounts []Mount `json:"mounts"`
 }
 
 // Size is a terminal size, carried by a Resize frame.

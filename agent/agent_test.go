@@ -149,9 +149,16 @@ func session(t *testing.T, r *fakeRunner) (net.Conn, *wire.Encoder, *wire.Decode
 // sessionContext is session with Serve running under ctx.
 func sessionContext(t *testing.T, ctx context.Context, r *fakeRunner) (net.Conn, *wire.Encoder, *wire.Decoder, <-chan error) {
 	t.Helper()
+	return serveSession(t, ctx, r, &fakeMounter{})
+}
+
+// serveSession is sessionContext with any Runner, nil included, and the
+// Mounter m.
+func serveSession(t *testing.T, ctx context.Context, r agent.Runner, m agent.Mounter) (net.Conn, *wire.Encoder, *wire.Decoder, <-chan error) {
+	t.Helper()
 	host, guest := net.Pipe()
 	done := make(chan error, 1)
-	go func() { done <- agent.Serve(ctx, guest, r, "test") }()
+	go func() { done <- agent.Serve(ctx, guest, r, m, "test") }()
 	t.Cleanup(func() { host.Close() })
 
 	enc, dec := wire.NewEncoder(host), wire.NewDecoder(host)
@@ -161,7 +168,7 @@ func sessionContext(t *testing.T, ctx context.Context, r *fakeRunner) (net.Conn,
 	var hello wire.Hello
 	require.NoError(t, f.Unmarshal(&hello))
 	assert.Equal(t, wire.Protocol, hello.Protocol)
-	assert.Equal(t, 2, hello.Protocol)
+	assert.Equal(t, 3, hello.Protocol)
 	assert.Equal(t, "test", hello.Version)
 	return host, enc, dec, done
 }
@@ -503,7 +510,7 @@ func TestServeNonExecFirstFrameIsError(t *testing.T) {
 	_, enc, dec, done := session(t, r)
 	require.NoError(t, enc.Write(wire.Frame{Type: wire.TypeStdin, Payload: []byte("x")}))
 
-	expectError(t, dec, "expected exec or connect, got stdin")
+	expectError(t, dec, "expected exec, connect or setup, got stdin")
 	assert.Error(t, waitDone(t, done))
 	assert.False(t, r.wasStarted())
 }
@@ -775,4 +782,57 @@ func TestServeForwardsResize(t *testing.T) {
 	go p.finish(0)
 	expectExit(t, dec, 0)
 	assert.NoError(t, waitDone(t, done))
+}
+
+// fakeMounter records each Mount as "label path" and fails them all with
+// err when it is set.
+type fakeMounter struct {
+	calls []string
+	err   error
+}
+
+func (m *fakeMounter) Mount(label, path string) error {
+	m.calls = append(m.calls, label+" "+path)
+	return m.err
+}
+
+func TestServeSetupMountsAndAnswersDone(t *testing.T) {
+	m := &fakeMounter{}
+	host, enc, dec, done := serveSession(t, context.Background(), nil, m)
+	mounts := []wire.Mount{{Label: "hvm-data", Path: "/home"}, {Label: "hvm-work", Path: "/work"}}
+	require.NoError(t, enc.WriteJSON(wire.TypeSetup, wire.Setup{Mounts: mounts}))
+
+	f := readFrame(t, dec)
+	assert.Equal(t, wire.TypeDone, f.Type)
+	assert.Empty(t, f.Payload)
+	assert.Equal(t, []string{"hvm-data /home", "hvm-work /work"}, m.calls)
+	_, err := dec.Read()
+	assert.ErrorIs(t, err, io.EOF, "the session ends after Done")
+	host.Close()
+	assert.NoError(t, waitDone(t, done))
+}
+
+func TestServeSetupReportsMountError(t *testing.T) {
+	m := &fakeMounter{err: errors.New("mount /home: no such device")}
+	_, enc, dec, done := serveSession(t, context.Background(), nil, m)
+	mounts := []wire.Mount{{Label: "hvm-data", Path: "/home"}, {Label: "hvm-work", Path: "/work"}}
+	require.NoError(t, enc.WriteJSON(wire.TypeSetup, wire.Setup{Mounts: mounts}))
+
+	expectError(t, dec, "mount /home: no such device")
+	assert.NoError(t, waitDone(t, done))
+	assert.Equal(t, []string{"hvm-data /home"}, m.calls, "stops at the first failure")
+}
+
+func TestServeBadSetupPayloadIsError(t *testing.T) {
+	m := &fakeMounter{}
+	_, enc, dec, done := serveSession(t, context.Background(), nil, m)
+	require.NoError(t, enc.Write(wire.Frame{Type: wire.TypeSetup, Payload: []byte("{")}))
+
+	f := readFrame(t, dec)
+	require.Equal(t, wire.TypeError, f.Type)
+	var e wire.Error
+	require.NoError(t, f.Unmarshal(&e))
+	assert.Contains(t, e.Message, "bad setup request: ")
+	assert.Error(t, waitDone(t, done))
+	assert.Empty(t, m.calls)
 }

@@ -1,11 +1,12 @@
 // Package agent is the guest agent's session logic: one connection, one
-// exec or connect session. Serve greets the host with Hello and takes one
-// request. An ExecRequest starts a command through a Runner, pumps stdin,
-// stdout and stderr as frames until the command exits, then sends Exit. A
-// Connect dials a TCP port on the guest's loopback, answers Connected and
-// relays raw bytes both ways until either side closes. cmd/hvm-agent
-// supplies the vsock listener and the real Runner; tests drive Serve with a
-// fake one over net.Pipe.
+// exec, connect or setup session. Serve greets the host with Hello and takes
+// one request. An ExecRequest starts a command through a Runner, pumps
+// stdin, stdout and stderr as frames until the command exits, then sends
+// Exit. A Connect dials a TCP port on the guest's loopback, answers
+// Connected and relays raw bytes both ways until either side closes. A Setup
+// mounts data disks through a Mounter and answers Done. cmd/hvm-agent
+// supplies the vsock listener, the real Runner and the real Mounter; tests
+// drive Serve with fakes over net.Pipe.
 package agent
 
 import (
@@ -69,15 +70,26 @@ type Runner interface {
 	Start(ctx context.Context, req wire.ExecRequest) (Process, error)
 }
 
+// Mounter mounts data disks for a Setup request.
+type Mounter interface {
+	// Mount mounts the ext4 filesystem labelled label at path, creating
+	// path, and returns nil when path is already mounted from that very
+	// device. Errors read "label hvm-data: no such disk",
+	// "mount /home: <errno text>" or "mount /home: already mounted from /dev/vdc".
+	Mount(label, path string) error
+}
+
 // Serve runs one session on conn: Hello carrying version, then one request
 // within requestTimeout. An Exec runs the command through r and pumps it
-// until Exit; a Connect runs serveConnect. It always closes conn, and ctx
-// ending closes it early. It returns nil after a normal Exit, after a
-// connect relay that ended, after a probe (the peer closed without a
-// request) and after a request it answered with an Error frame; otherwise it
-// returns why the session ended early, wrapping ctx.Err() when ctx ending was
-// the reason.
-func Serve(ctx context.Context, conn io.ReadWriteCloser, r Runner, version string) error {
+// until Exit; a Connect runs serveConnect; a Setup mounts each of its mounts
+// through mnt in order, answers Done and ends the session, or answers Error
+// with the first failure. r may be nil for a session that is not an Exec. It
+// always closes conn, and ctx ending closes it early. It returns nil after a
+// normal Exit, after a connect relay that ended, after Done, after a probe
+// (the peer closed without a request) and after a request it answered with
+// an Error frame; otherwise it returns why the session ended early, wrapping
+// ctx.Err() when ctx ending was the reason.
+func Serve(ctx context.Context, conn io.ReadWriteCloser, r Runner, mnt Mounter, version string) error {
 	var closeOnce sync.Once
 	closeConn := func() { closeOnce.Do(func() { conn.Close() }) }
 	defer closeConn()
@@ -122,8 +134,23 @@ func Serve(ctx context.Context, conn io.ReadWriteCloser, r Runner, version strin
 			return fmt.Errorf("bad connect request: %w", err)
 		}
 		return serveConnect(ctx, conn, enc, dec, req.Port, closeConn)
+	case wire.TypeSetup:
+		var req wire.Setup
+		if err := f.Unmarshal(&req); err != nil {
+			_ = sendError(enc, "bad setup request: "+err.Error())
+			return fmt.Errorf("bad setup request: %w", err)
+		}
+		for _, m := range req.Mounts {
+			if err := mnt.Mount(m.Label, m.Path); err != nil {
+				return sendError(enc, err.Error())
+			}
+		}
+		if err := enc.Write(wire.Frame{Type: wire.TypeDone}); err != nil {
+			return fmt.Errorf("write done: %w", err)
+		}
+		return nil
 	default:
-		msg := fmt.Sprintf("expected exec or connect, got %s", f.Type)
+		msg := fmt.Sprintf("expected exec, connect or setup, got %s", f.Type)
 		_ = sendError(enc, msg)
 		return errors.New(msg)
 	}

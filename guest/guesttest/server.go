@@ -4,6 +4,7 @@
 package guesttest
 
 import (
+	"encoding/json"
 	"io"
 	"net"
 	"path/filepath"
@@ -32,6 +33,7 @@ type Server struct {
 	accepted int
 	closed   bool
 	conns    map[net.Conn]struct{}
+	mounts   []wire.Mount
 }
 
 // Listen starts a Server that serves each connection with h after the
@@ -41,11 +43,15 @@ type Server struct {
 // open and waits for their handlers to return.
 func Listen(t testing.TB, h func(port uint32, conn net.Conn)) *Server {
 	t.Helper()
-	s := &Server{
-		Socket: filepath.Join(t.TempDir(), "v.sock"),
-		h:      h,
-		conns:  map[net.Conn]struct{}{},
-	}
+	return listen(t, &Server{}, h)
+}
+
+// listen is Listen on s, so that h may refer to s.
+func listen(t testing.TB, s *Server, h func(port uint32, conn net.Conn)) *Server {
+	t.Helper()
+	s.Socket = filepath.Join(t.TempDir(), "v.sock")
+	s.h = h
+	s.conns = map[net.Conn]struct{}{}
 	ln, err := net.Listen("unix", s.Socket)
 	if err != nil {
 		t.Fatalf("guesttest: listen: %v", err)
@@ -80,20 +86,83 @@ func Agent(hello wire.Hello, serve func(conn net.Conn)) func(port uint32, conn n
 }
 
 // HoldOpen is a serve func for Agent: it reads the frame after Hello,
-// answers a Connect with Connected, then reads until the peer closes. It
-// stands in for an agent whose sessions never end and lets a start's
-// sshd probe succeed.
+// answers a Setup with Done and a Connect with Connected, then reads until
+// the peer closes. It stands in for an agent whose sessions never end and
+// lets a start's setup and sshd probe succeed.
 func HoldOpen(conn net.Conn) {
 	f, err := wire.NewDecoder(conn).Read()
 	if err != nil {
 		return
 	}
-	if f.Type == wire.TypeConnect {
-		if err := wire.NewEncoder(conn).Write(wire.Frame{Type: wire.TypeConnected}); err != nil {
-			return
-		}
+	if !answer(conn, f, wire.Frame{Type: wire.TypeDone}) {
+		return
 	}
 	_, _ = io.Copy(io.Discard, conn)
+}
+
+// Mounting returns a Server standing in for an agent that greets with
+// hello, answers a Setup with Done after recording its mounts, answers a
+// Connect with Connected, then reads until the peer closes.
+func Mounting(t testing.TB, hello wire.Hello) *Server {
+	t.Helper()
+	return mounting(t, hello, wire.Frame{Type: wire.TypeDone})
+}
+
+// FailingSetup is Mounting whose Setup answer is Error{msg}.
+func FailingSetup(t testing.TB, hello wire.Hello, msg string) *Server {
+	t.Helper()
+	payload, err := json.Marshal(wire.Error{Message: msg})
+	if err != nil {
+		t.Fatalf("guesttest: %v", err)
+	}
+	return mounting(t, hello, wire.Frame{Type: wire.TypeError, Payload: payload})
+}
+
+// mounting returns a Server whose agent records each Setup's mounts and
+// answers it with reply.
+func mounting(t testing.TB, hello wire.Hello, reply wire.Frame) *Server {
+	t.Helper()
+	s := &Server{}
+	return listen(t, s, Agent(hello, func(conn net.Conn) {
+		f, err := wire.NewDecoder(conn).Read()
+		if err != nil {
+			return
+		}
+		if f.Type == wire.TypeSetup {
+			var req wire.Setup
+			if f.Unmarshal(&req) == nil {
+				s.mu.Lock()
+				s.mounts = append(s.mounts, req.Mounts...)
+				s.mu.Unlock()
+			}
+		}
+		if !answer(conn, f, reply) {
+			return
+		}
+		_, _ = io.Copy(io.Discard, conn)
+	}))
+}
+
+// answer writes setupReply on conn when f is a Setup and Connected when it
+// is a Connect, and reports whether the write, if any, succeeded.
+func answer(conn net.Conn, f wire.Frame, setupReply wire.Frame) bool {
+	var reply wire.Frame
+	switch f.Type {
+	case wire.TypeSetup:
+		reply = setupReply
+	case wire.TypeConnect:
+		reply = wire.Frame{Type: wire.TypeConnected}
+	default:
+		return true
+	}
+	return wire.NewEncoder(conn).Write(reply) == nil
+}
+
+// Mounts returns every mount a Setup asked for so far, in order.
+func (s *Server) Mounts() []wire.Mount {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]wire.Mount(nil), s.mounts...)
 }
 
 // Connections returns how many connections the Server has accepted so far.
