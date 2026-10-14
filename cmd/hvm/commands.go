@@ -21,8 +21,8 @@ import (
 
 // parseArgs parses args with fs, accepting flags before, between and after
 // the positional arguments, and returns the positional ones; want is how many
-// there must be. On a mismatch or a parse error it prints the usage to stderr
-// and returns errUsage.
+// there must be, any number when negative. On a mismatch or a parse error it
+// prints the usage to stderr and returns errUsage.
 func parseArgs(fs *flag.FlagSet, args []string, want int, stderr io.Writer) ([]string, error) {
 	var pos []string
 	for {
@@ -40,7 +40,7 @@ func parseArgs(fs *flag.FlagSet, args []string, want int, stderr io.Writer) ([]s
 		pos = append(pos, rest[0])
 		args = rest[1:]
 	}
-	if len(pos) != want {
+	if want >= 0 && len(pos) != want {
 		fmt.Fprint(stderr, usage)
 		return nil, errUsage
 	}

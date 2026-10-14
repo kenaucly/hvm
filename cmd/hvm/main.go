@@ -37,12 +37,14 @@ commands:
   logs NAME [-f]          print the console log
   version                 show daemon and CLI versions
   exec [-t] [--user NAME] [--workdir DIR] [--stdin] NAME -- CMD [ARGS]  run a command in a workspace; -t gives it a terminal
+  ssh [--user NAME] NAME [-- SSH-ARGS]  log into a workspace with the system ssh
+  ssh-config [NAME...]    print ~/.ssh/config stanzas for workspaces (all of them when none is named)
   context add NAME URL [--socket PATH] [--user NAME]  store a remote host, URL is ssh://[user@]host[:port]
   context use NAME        make NAME the current context
   context rm NAME         forget NAME
   context ls              list contexts as NAME SSH SOCKET USER; * marks the current one
   dial-stdio              relay stdio to the daemon socket; used by remote contexts, not meant to be run by hand
-  dial-guest NAME          relay stdio to the workspace's sshd; the ProxyCommand of hvm ssh, not meant to be run by hand
+  dial-guest NAME         relay stdio to the workspace's sshd; the ProxyCommand of hvm ssh, not meant to be run by hand
 `
 
 // exitError carries an exit status for run: Code is returned, and Err, when
@@ -79,6 +81,8 @@ var commands = map[string]command{
 	"version":    showVersion,
 	"exec":       exec,
 	"dial-guest": dialGuest,
+	"ssh":        sshCmd,
+	"ssh-config": sshConfig,
 }
 
 func main() {

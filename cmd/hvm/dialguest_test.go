@@ -102,7 +102,7 @@ func TestDialGuestUsage(t *testing.T) {
 	assert.Equal(t, 2, run(ctx, []string{"dial-guest", "a", "b"}, &out, &errb, noEnv))
 	assert.Contains(t, errb.String(), usage)
 	assert.Empty(t, out.String())
-	assert.Contains(t, usage, "\n  dial-guest NAME          relay stdio to the workspace's sshd; the ProxyCommand of hvm ssh, not meant to be run by hand\n")
+	assert.Contains(t, usage, "\n  dial-guest NAME         relay stdio to the workspace's sshd; the ProxyCommand of hvm ssh, not meant to be run by hand\n")
 }
 
 func TestDialGuestThroughContext(t *testing.T) {
