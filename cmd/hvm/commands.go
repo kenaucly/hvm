@@ -76,8 +76,8 @@ func rebuild(ctx context.Context, ep *endpoint, args []string, stdout, stderr io
 // buildFromSpec parses the -f and --secrets flags of the command name from
 // args, loads the hvm.yaml -f names, resolves its secrets with ep's
 // environment and passes its spec, secrets included, and its packed build
-// context to call, with stdout for the build output. A secret that does not
-// resolve fails before anything is sent.
+// context, never holding the secrets file, to call, with stdout for the
+// build output. A secret that does not resolve fails before anything is sent.
 func buildFromSpec(ctx context.Context, ep *endpoint, name string, args []string, stdout, stderr io.Writer,
 	call func(ctx context.Context, cs api.CreateSpec, buildCtx io.Reader, log io.Writer) (api.Workspace, error),
 ) (api.Workspace, error) {
@@ -99,8 +99,37 @@ func buildFromSpec(ctx context.Context, ep *endpoint, name string, args []string
 	pr, pw := io.Pipe()
 	// Closing the read side when the call returns ends a Pack still writing.
 	defer pr.Close()
-	go func() { pw.CloseWithError(buildctx.Pack(ctxDir, pw)) }()
+	exclude := contextPaths(ctxDir, secretsPath)
+	go func() { pw.CloseWithError(buildctx.Pack(ctxDir, pw, exclude...)) }()
 	return call(ctx, cs, pr, stdout)
+}
+
+// contextPaths returns the slash paths relative to ctxDir, a resolved
+// directory, under which the file p appears in the context: p with its
+// directory's symlinks resolved and p fully resolved, each when it lies
+// inside ctxDir. It returns nil for p "" or outside the context.
+func contextPaths(ctxDir, p string) []string {
+	if p == "" {
+		return nil
+	}
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return nil
+	}
+	var paths []string
+	add := func(p string) {
+		rel, err := filepath.Rel(ctxDir, p)
+		if err == nil && filepath.IsLocal(rel) && !slices.Contains(paths, filepath.ToSlash(rel)) {
+			paths = append(paths, filepath.ToSlash(rel))
+		}
+	}
+	if dir, err := filepath.EvalSymlinks(filepath.Dir(abs)); err == nil {
+		add(filepath.Join(dir, filepath.Base(abs)))
+	}
+	if real, err := filepath.EvalSymlinks(abs); err == nil {
+		add(real)
+	}
+	return paths
 }
 
 // resize applies the resources and disk sizes of the hvm.yaml named by -f to

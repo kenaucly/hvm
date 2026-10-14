@@ -146,9 +146,15 @@ func TestSecretsUsage(t *testing.T) {
 	}
 }
 
+// buildReq is what buildStub records of one request.
+type buildReq struct {
+	spec  api.CreateSpec
+	names []string // the build context's tar entries
+}
+
 // buildStub serves pattern, a create or rebuild route, recording the
-// CreateSpec of each request in *got after draining the build context.
-func buildStub(t *testing.T, pattern string, got *[]api.CreateSpec) string {
+// CreateSpec and the build context's entry names of each request in *got.
+func buildStub(t *testing.T, pattern string, got *[]buildReq) string {
 	t.Helper()
 	mux := http.NewServeMux()
 	mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
@@ -160,13 +166,13 @@ func buildStub(t *testing.T, pattern string, got *[]api.CreateSpec) string {
 		if !assert.NoError(t, err) {
 			return
 		}
-		var cs api.CreateSpec
-		assert.NoError(t, json.NewDecoder(p).Decode(&cs))
-		*got = append(*got, cs)
+		var req buildReq
+		assert.NoError(t, json.NewDecoder(p).Decode(&req.spec))
 		p, err = mr.NextPart()
 		if assert.NoError(t, err) {
-			io.Copy(io.Discard, p)
+			req.names = tarNames(t, p)
 		}
+		*got = append(*got, req)
 		io.WriteString(w, "{\"workspace\":{\"name\":\"demo\",\"id\":\"1a2b3c4d5e6f\"}}\n")
 	})
 	return stubServer(t, mux)
@@ -177,14 +183,16 @@ func buildStub(t *testing.T, pattern string, got *[]api.CreateSpec) string {
 // prints want; with TOKEN unset it fails before any request.
 func testBuildSendsSecrets(t *testing.T, cmd, pattern, want string) {
 	dir := writeSecretsSpec(t)
-	var got []api.CreateSpec
+	var got []buildReq
 	sock := buildStub(t, pattern, &got)
 	var out, errb bytes.Buffer
 	code := run(ctx, []string{cmd, "-f", filepath.Join(dir, "hvm.yaml")}, &out, &errb, envWith(sock, map[string]string{"TOKEN": "t"}))
 	require.Equal(t, 0, code, errb.String())
 	assert.Equal(t, want, out.String())
 	require.Len(t, got, 1)
-	assert.Equal(t, resolvedSecrets, got[0].Secrets)
+	assert.Equal(t, resolvedSecrets, got[0].spec.Secrets)
+	// The default secrets file sits in the context and is never packed.
+	assert.ElementsMatch(t, []string{"hvm.yaml", "Dockerfile.hvm", "npmrc"}, got[0].names)
 
 	got = nil
 	out.Reset()
@@ -228,4 +236,53 @@ func TestInspectShowsSecretInfo(t *testing.T) {
 	var out, errb bytes.Buffer
 	require.Equal(t, 0, run(ctx, []string{"--socket", stubServer(t, mux), "inspect", "demo"}, &out, &errb, noEnv), errb.String())
 	assert.Contains(t, out.String(), "\n  \"secrets\": [\n    {\n      \"name\": \"TOKEN\",\n      \"export\": true\n    }\n  ]")
+}
+
+// The secrets file stays out of the build context wherever it sits in it,
+// also when the context is reached through a symlink; one outside the
+// context leaves the context whole.
+func TestCreateNeverPacksSecretsFile(t *testing.T) {
+	var got []buildReq
+	sock := buildStub(t, "POST /v1/workspaces", &got)
+	env := envWith(sock, map[string]string{"TOKEN": "t"})
+	create := func(args ...string) []string {
+		t.Helper()
+		got = nil
+		var out, errb bytes.Buffer
+		require.Equal(t, 0, run(ctx, append([]string{"create"}, args...), &out, &errb, env), errb.String())
+		require.Len(t, got, 1)
+		return got[0].names
+	}
+
+	// --secrets naming another file inside the context.
+	dir := writeSecretsSpec(t)
+	require.NoError(t, os.Remove(filepath.Join(dir, "hvm.secrets.yaml")))
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "sub"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "sub", "mine.yaml"), []byte("npmrc:\n  value: v\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "sub", "keep"), nil, 0o644))
+	names := create("-f", filepath.Join(dir, "hvm.yaml"), "--secrets", filepath.Join(dir, "sub", "mine.yaml"))
+	assert.ElementsMatch(t, []string{"hvm.yaml", "Dockerfile.hvm", "npmrc", "sub", "sub/keep"}, names)
+
+	// The default file next to an hvm.yaml reached through a symlink.
+	dir = writeSecretsSpec(t)
+	link := filepath.Join(t.TempDir(), "link")
+	require.NoError(t, os.Symlink(dir, link))
+	names = create("-f", filepath.Join(link, "hvm.yaml"))
+	assert.ElementsMatch(t, []string{"hvm.yaml", "Dockerfile.hvm", "npmrc"}, names)
+
+	// A secrets file reached through a symlink inside the context: neither
+	// the link nor its target is packed.
+	dir = writeSecretsSpec(t)
+	require.NoError(t, os.Rename(filepath.Join(dir, "hvm.secrets.yaml"), filepath.Join(dir, "real.yaml")))
+	require.NoError(t, os.Symlink("real.yaml", filepath.Join(dir, "hvm.secrets.yaml")))
+	names = create("-f", filepath.Join(dir, "hvm.yaml"))
+	assert.ElementsMatch(t, []string{"hvm.yaml", "Dockerfile.hvm", "npmrc"}, names)
+
+	// --secrets outside the context packs the context whole.
+	dir = writeSecretsSpec(t)
+	require.NoError(t, os.Remove(filepath.Join(dir, "hvm.secrets.yaml")))
+	other := filepath.Join(t.TempDir(), "mine.yaml")
+	require.NoError(t, os.WriteFile(other, []byte("npmrc:\n  value: v\n"), 0o600))
+	names = create("-f", filepath.Join(dir, "hvm.yaml"), "--secrets", other)
+	assert.ElementsMatch(t, []string{"hvm.yaml", "Dockerfile.hvm", "npmrc"}, names)
 }

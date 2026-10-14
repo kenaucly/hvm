@@ -63,6 +63,27 @@ func TestPackSkipsIgnoredDirectoryWithoutNegation(t *testing.T) {
 	assert.ElementsMatch(t, []string{".dockerignore", "Dockerfile.hvm"}, tarNames(t, &buf))
 }
 
+func TestPackExcludes(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "a", "", 0o644)
+	writeFile(t, dir, "hvm.secrets.yaml", "TOKEN:\n  value: t\n", 0o600)
+	writeFile(t, dir, "sub/x", "", 0o644)
+	writeFile(t, dir, "sub/mine.yaml", "", 0o600)
+	var buf bytes.Buffer
+	require.NoError(t, Pack(dir, &buf, "hvm.secrets.yaml", "sub/mine.yaml"))
+	assert.ElementsMatch(t, []string{"a", "sub", "sub/x"}, tarNames(t, &buf))
+}
+
+// An excluded path is left out even when .dockerignore negates it.
+func TestPackExcludeBeatsDockerignore(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, ".dockerignore", "*\n!hvm.secrets.yaml\n", 0o644)
+	writeFile(t, dir, "hvm.secrets.yaml", "", 0o600)
+	var buf bytes.Buffer
+	require.NoError(t, Pack(dir, &buf, "hvm.secrets.yaml"))
+	assert.ElementsMatch(t, []string{".dockerignore"}, tarNames(t, &buf))
+}
+
 func TestPackThenExtractRoundTrip(t *testing.T) {
 	src := t.TempDir()
 	writeFile(t, src, "Dockerfile.hvm", "FROM ubuntu:24.04\n", 0o644)

@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -15,8 +16,10 @@ import (
 // included). Directories, regular files and symlinks (target verbatim) are
 // written with their permission bits; sockets, devices and fifos are skipped.
 // An ignored directory is skipped whole unless some pattern starts with "!",
-// in which case each of its children is judged on its own.
-func Pack(contextDir string, w io.Writer) error {
+// in which case each of its children is judged on its own. exclude holds
+// context-relative slash paths left out whatever .dockerignore says; the CLI
+// names the secrets file there so it never leaves the laptop.
+func Pack(contextDir string, w io.Writer, exclude ...string) error {
 	patterns, err := ReadIgnore(contextDir)
 	if err != nil {
 		return fmt.Errorf("buildctx: %w", err)
@@ -40,6 +43,12 @@ func Pack(contextDir string, w io.Writer) error {
 			return nil
 		}
 		rel := filepath.ToSlash(relOS)
+		if slices.Contains(exclude, rel) {
+			if d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
 		if rel != ".dockerignore" && Ignored(patterns, rel) {
 			if d.IsDir() && !negated {
 				return fs.SkipDir
