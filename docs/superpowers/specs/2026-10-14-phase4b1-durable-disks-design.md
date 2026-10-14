@@ -123,6 +123,7 @@ hvm resize  -f hvm.yaml   # stopped workspace: applies vcpus, memory, dns and bo
 | Agent cannot mount at start | `agent: setup failed: <message>`, workspace `stopped` with that last error |
 | Agent speaks protocol 2 | `agent: protocol 2 not supported; run hvm rebuild` |
 | Data disk missing on the host at start | `PrepareJail` fails `place data disk in jail: <error>`, workspace stays `stopped` |
+| Start or `hvm ssh` of a workspace without a host key | Amended in 4b-1: `wrong workspace state: workspace has no host key; run hvm rebuild` (409) and `hvm: workspace NAME has no host key; run hvm rebuild`, where 4a said re-create it; `hvm rebuild` generates the key |
 
 ## Testing
 
