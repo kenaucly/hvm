@@ -50,33 +50,104 @@ func parseArgs(fs *flag.FlagSet, args []string, want int, stderr io.Writer) ([]s
 // create builds and registers the workspace of the hvm.yaml named by -f,
 // streaming the build output to stdout.
 func create(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.Writer) error {
-	fs := newFlagSet("create", stderr)
+	w, err := buildFromSpec(ctx, "create", args, stdout, stderr, ep.client.Create)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "created %s (%s)\n", w.Name, w.ID)
+	return nil
+}
+
+// rebuild rebuilds the stopped workspace of the hvm.yaml named by -f from a
+// fresh build, keeping its data disk, and streams the build output to
+// stdout.
+func rebuild(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.Writer) error {
+	w, err := buildFromSpec(ctx, "rebuild", args, stdout, stderr, func(ctx context.Context, cs api.CreateSpec, buildCtx io.Reader, log io.Writer) (api.Workspace, error) {
+		return ep.client.Rebuild(ctx, cs.Name, cs, buildCtx, log)
+	})
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "rebuilt %s (%s)\n", w.Name, w.ID)
+	return nil
+}
+
+// buildFromSpec parses the -f flag of the command name from args, loads the
+// hvm.yaml it names and passes its spec and its packed build context to
+// call, with stdout for the build output.
+func buildFromSpec(ctx context.Context, name string, args []string, stdout, stderr io.Writer,
+	call func(ctx context.Context, cs api.CreateSpec, buildCtx io.Reader, log io.Writer) (api.Workspace, error),
+) (api.Workspace, error) {
+	path, err := specFlag(name, args, stderr)
+	if err != nil {
+		return api.Workspace{}, err
+	}
+	cs, ctxDir, err := loadBuildSpec(path)
+	if err != nil {
+		return api.Workspace{}, err
+	}
+	pr, pw := io.Pipe()
+	// Closing the read side when the call returns ends a Pack still writing.
+	defer pr.Close()
+	go func() { pw.CloseWithError(buildctx.Pack(ctxDir, pw)) }()
+	return call(ctx, cs, pr, stdout)
+}
+
+// resize applies the resources and disk sizes of the hvm.yaml named by -f to
+// its stopped workspace.
+func resize(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.Writer) error {
+	path, err := specFlag("resize", args, stderr)
+	if err != nil {
+		return err
+	}
+	cs, _, err := loadBuildSpec(path)
+	if err != nil {
+		return err
+	}
+	w, err := ep.client.Resize(ctx, cs.Name, cs)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "resized %s (%s)\n", w.Name, w.ID)
+	return nil
+}
+
+// specFlag parses the arguments of the command name, which take a required
+// -f naming an hvm.yaml and no positional ones, and returns the path.
+func specFlag(name string, args []string, stderr io.Writer) (string, error) {
+	fs := newFlagSet(name, stderr)
 	path := fs.String("f", "", "path to hvm.yaml")
 	if _, err := parseArgs(fs, args, 0, stderr); err != nil {
-		return err
+		return "", err
 	}
 	if *path == "" {
 		fmt.Fprint(stderr, usage)
-		return errUsage
+		return "", errUsage
 	}
-	ws, err := spec.Load(*path)
+	return *path, nil
+}
+
+// loadBuildSpec loads path, resolves the context and Dockerfile as create
+// does, and returns the CreateSpec and the context directory to pack.
+func loadBuildSpec(path string) (api.CreateSpec, string, error) {
+	ws, err := spec.Load(path)
 	if err != nil {
-		return err
+		return api.CreateSpec{}, "", err
 	}
 	// Pack walks nothing below a context that is itself a symlink, so both
 	// paths are resolved first and the Dockerfile is placed relative to the
 	// resolved context.
 	ctxDir, err := filepath.EvalSymlinks(ws.Build.Context)
 	if err != nil {
-		return fmt.Errorf("build.context: %w", err)
+		return api.CreateSpec{}, "", fmt.Errorf("build.context: %w", err)
 	}
 	dockerfile, err := filepath.EvalSymlinks(ws.Build.Dockerfile)
 	if err != nil {
-		return fmt.Errorf("build.dockerfile: %w", err)
+		return api.CreateSpec{}, "", fmt.Errorf("build.dockerfile: %w", err)
 	}
 	rel, err := filepath.Rel(ctxDir, dockerfile)
 	if err != nil || !filepath.IsLocal(rel) {
-		return errors.New("dockerfile must be inside build.context")
+		return api.CreateSpec{}, "", errors.New("dockerfile must be inside build.context")
 	}
 	cs := api.CreateSpec{
 		Name:       ws.Name,
@@ -88,17 +159,10 @@ func create(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.
 		},
 		Network: api.Network{DNS: ws.Network.DNS},
 	}
-
-	pr, pw := io.Pipe()
-	// Closing the read side when create returns ends a Pack still writing.
-	defer pr.Close()
-	go func() { pw.CloseWithError(buildctx.Pack(ctxDir, pw)) }()
-	w, err := ep.client.Create(ctx, cs, pr, stdout)
-	if err != nil {
-		return err
+	if ws.Data != nil {
+		cs.Data = &api.DataSpec{Mount: ws.Data.Mount, SizeGiB: api.Int(ws.Data.SizeGiB)}
 	}
-	fmt.Fprintf(stdout, "created %s (%s)\n", w.Name, w.ID)
-	return nil
+	return cs, ctxDir, nil
 }
 
 // ls prints the workspaces as a table, with their owners when run as root or

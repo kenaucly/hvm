@@ -66,6 +66,7 @@ func TestLsTable(t *testing.T) {
 		json.NewEncoder(w).Encode([]api.Workspace{
 			{Name: "demo", OwnerUID: 1000, State: "running", Address: "172.16.0.2/30", VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10},
 			{Name: "big", OwnerUID: 1001, State: "stopped", Address: "172.16.0.6/30", VCPUs: 8, MemoryMiB: 16384, DiskGiB: 100},
+			{Name: "data", OwnerUID: 1000, State: "stopped", Address: "172.16.0.9/30", VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10, DataMount: "/home", DataGiB: 20},
 		})
 	})
 	var out, errb bytes.Buffer
@@ -73,11 +74,13 @@ func TestLsTable(t *testing.T) {
 	require.Equal(t, 0, code, errb.String())
 	want := "NAME  STATE    ADDRESS        VCPUS  MEMORY     DISK\n" +
 		"demo  running  172.16.0.2/30  2      2048 MiB   10 GiB\n" +
-		"big   stopped  172.16.0.6/30  8      16384 MiB  100 GiB\n"
+		"big   stopped  172.16.0.6/30  8      16384 MiB  100 GiB\n" +
+		"data  stopped  172.16.0.9/30  2      2048 MiB   10+20 GiB\n"
 	if os.Getuid() == 0 {
-		want = "NAME  STATE    ADDRESS        VCPUS  MEMORY     DISK     OWNER\n" +
-			"demo  running  172.16.0.2/30  2      2048 MiB   10 GiB   1000\n" +
-			"big   stopped  172.16.0.6/30  8      16384 MiB  100 GiB  1001\n"
+		want = "NAME  STATE    ADDRESS        VCPUS  MEMORY     DISK       OWNER\n" +
+			"demo  running  172.16.0.2/30  2      2048 MiB   10 GiB     1000\n" +
+			"big   stopped  172.16.0.6/30  8      16384 MiB  100 GiB    1001\n" +
+			"data  stopped  172.16.0.9/30  2      2048 MiB   10+20 GiB  1000\n"
 	}
 	assert.Equal(t, want, out.String())
 	assert.Empty(t, errb.String())
@@ -87,9 +90,11 @@ func TestWriteTableWithoutOwner(t *testing.T) {
 	var out bytes.Buffer
 	require.NoError(t, writeTable(&out, []api.Workspace{
 		{Name: "demo", OwnerUID: 1000, State: "running", Address: "172.16.0.2/30", VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10},
+		{Name: "data", OwnerUID: 1000, State: "stopped", Address: "172.16.0.6/30", VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10, DataMount: "/home", DataGiB: 20},
 	}, false))
 	assert.Equal(t, "NAME  STATE    ADDRESS        VCPUS  MEMORY    DISK\n"+
-		"demo  running  172.16.0.2/30  2      2048 MiB  10 GiB\n", out.String())
+		"demo  running  172.16.0.2/30  2      2048 MiB  10 GiB\n"+
+		"data  stopped  172.16.0.6/30  2      2048 MiB  10+20 GiB\n", out.String())
 }
 
 func TestCreatePacksContextAndStreamsLog(t *testing.T) {
@@ -119,6 +124,87 @@ func TestCreatePacksContextAndStreamsLog(t *testing.T) {
 	})
 	require.Equal(t, 0, code, errb.String())
 	assert.Equal(t, "#1 FROM ubuntu:24.04\ncreated demo (1a2b3c4d5e6f)\n", out.String())
+}
+
+// writeDataSpec writes an hvm.yaml for demo with a data disk and its
+// Dockerfile.hvm to a new directory and returns the hvm.yaml's path.
+func writeDataSpec(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "hvm.yaml"), []byte("name: demo\nresources:\n  disk_gib: 20\ndata:\n  size_gib: 40\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, "Dockerfile.hvm"), []byte("FROM ubuntu:24.04\n"), 0o644)
+	return filepath.Join(dir, "hvm.yaml")
+}
+
+// dataSpec is the CreateSpec of writeDataSpec's hvm.yaml.
+var dataSpec = api.CreateSpec{
+	Name:       "demo",
+	Dockerfile: "Dockerfile.hvm",
+	Resources:  api.Resources{VCPUs: api.Int(2), MemoryMiB: api.Int(2048), DiskGiB: api.Int(20)},
+	Network:    api.Network{DNS: []string{"1.1.1.1"}},
+	Data:       &api.DataSpec{Mount: "/home", SizeGiB: api.Int(40)},
+}
+
+func TestLoadBuildSpecFillsData(t *testing.T) {
+	path := writeDataSpec(t)
+	cs, ctxDir, err := loadBuildSpec(path)
+	require.NoError(t, err)
+	assert.Equal(t, dataSpec, cs)
+	want, err := filepath.EvalSymlinks(filepath.Dir(path))
+	require.NoError(t, err)
+	assert.Equal(t, want, ctxDir)
+}
+
+func TestRebuildPacksContextAndStreamsLog(t *testing.T) {
+	path := writeDataSpec(t)
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/workspaces/demo/rebuild", func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "1000", r.URL.Query().Get("owner"))
+		mr, _ := r.MultipartReader()
+		p, _ := mr.NextPart()
+		var cs api.CreateSpec
+		json.NewDecoder(p).Decode(&cs)
+		assert.Equal(t, dataSpec, cs)
+		p, _ = mr.NextPart()
+		assert.ElementsMatch(t, []string{"hvm.yaml", "Dockerfile.hvm"}, tarNames(t, p))
+		io.WriteString(w, "{\"log\":\"#1 FROM ubuntu:24.04\"}\n{\"workspace\":{\"name\":\"demo\",\"id\":\"1a2b3c4d5e6f\"}}\n")
+	})
+	var out, errb bytes.Buffer
+	code := run(ctx, []string{"--socket", stubServer(t, mux), "--owner", "1000", "rebuild", "-f", path}, &out, &errb, noEnv)
+	require.Equal(t, 0, code, errb.String())
+	assert.Equal(t, "#1 FROM ubuntu:24.04\nrebuilt demo (1a2b3c4d5e6f)\n", out.String())
+}
+
+func TestResizePostsSpec(t *testing.T) {
+	path := writeDataSpec(t)
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/workspaces/demo/resize", func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "application/json", r.Header.Get("Content-Type"))
+		var cs api.CreateSpec
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&cs))
+		assert.Equal(t, dataSpec, cs)
+		json.NewEncoder(w).Encode(api.Workspace{Name: "demo", ID: "1a2b3c4d5e6f", DiskGiB: 20, DataGiB: 40})
+	})
+	var out, errb bytes.Buffer
+	code := run(ctx, []string{"--socket", stubServer(t, mux), "resize", "-f", path}, &out, &errb, noEnv)
+	require.Equal(t, 0, code, errb.String())
+	assert.Equal(t, "resized demo (1a2b3c4d5e6f)\n", out.String())
+	assert.Empty(t, errb.String())
+}
+
+func TestResizeShrinkExitsOne(t *testing.T) {
+	path := writeDataSpec(t)
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/workspaces/demo/resize", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(400)
+		w.Write([]byte(`{"error":"data disk is 20 GiB; 10 GiB would shrink it"}`))
+	})
+	var out, errb bytes.Buffer
+	code := run(ctx, []string{"--socket", stubServer(t, mux), "resize", "-f", path}, &out, &errb, noEnv)
+	assert.Equal(t, 1, code)
+	assert.Equal(t, "hvm: data disk is 20 GiB; 10 GiB would shrink it\n", errb.String())
+	assert.Empty(t, out.String())
 }
 
 // A build context reached through a symlink is packed from its target, and
@@ -180,6 +266,9 @@ func TestUsage(t *testing.T) {
 		{"stop"},                            // missing NAME
 		{"inspect", "a", "b"},               // extra argument
 		{"create"},                          // create without -f
+		{"rebuild"},                         // rebuild without -f
+		{"resize"},                          // resize without -f
+		{"resize", "-f", "hvm.yaml", "x"},   // extra argument
 		{"ls", "--bogus"},                   // unknown flag
 		{"--bogus", "ls"},                   // unknown global flag
 		{"stop", "demo", "--grace", "soon"}, // bad duration
@@ -191,6 +280,9 @@ func TestUsage(t *testing.T) {
 	}
 	assert.Contains(t, usage, "\n  exec [-t] [--user NAME] [--workdir DIR] [--stdin] NAME -- CMD [ARGS]  run a command in a workspace; -t gives it a terminal\n")
 	assert.Contains(t, usage, "\n       hvm --version\n")
+	assert.Contains(t, usage, "\n  create -f hvm.yaml      build and register a workspace\n"+
+		"  rebuild -f hvm.yaml     rebuild a stopped workspace from a fresh build; its data disk is kept\n"+
+		"  resize -f hvm.yaml      apply the YAML's resources and disk sizes to a stopped workspace; disks only grow\n")
 }
 
 func TestVersionFlag(t *testing.T) {
