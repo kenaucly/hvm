@@ -100,7 +100,7 @@ Then, in order:
 4. If `/opt/hvm/bin/firecracker` or `/opt/hvm/bin/jailer` is missing, run
    `./fetch-firecracker.sh`. If `/opt/hvm/vmlinux` is missing, run
    `./fetch-kernel.sh`. Otherwise print
-   `install: keeping /opt/hvm/vmlinux (run ./fetch-kernel.sh to refresh)`
+   `install: keeping /opt/hvm/vmlinux; run ./fetch-kernel.sh to refresh`
    and likewise for Firecracker. An upgrade therefore never changes the
    kernel or Firecracker on its own.
 5. `systemctl daemon-reload`, `systemctl enable hvmd`,
