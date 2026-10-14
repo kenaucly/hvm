@@ -14,6 +14,9 @@ with buildx, nftables, iproute2, GNU `tar`, `mke2fs` and Go 1.24, plus
 `iptables` where Docker is installed (guest traffic is let through its
 DOCKER-USER chain). Workspaces boot Debian and Ubuntu images only.
 
+[docs/INSTALL.md](docs/INSTALL.md) is the full installation manual, with
+host requirements, daemon configuration, upgrading and uninstalling.
+
 ## Install Firecracker and the guest kernel
 
 ```sh
