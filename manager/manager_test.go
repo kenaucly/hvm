@@ -76,6 +76,16 @@ func (r *seqRunner) fail(prefix string, err error) {
 	r.fake.Fail[prefix] = err
 }
 
+// output makes every later Output call starting with prefix return value.
+func (r *seqRunner) output(prefix, value string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.fake.Outputs == nil {
+		r.fake.Outputs = map[string]string{}
+	}
+	r.fake.Outputs[prefix] = value
+}
+
 func joinCall(name string, args []string) string {
 	return strings.Join(append([]string{name}, args...), " ")
 }

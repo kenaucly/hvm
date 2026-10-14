@@ -21,8 +21,8 @@ import (
 )
 
 // Create builds ownerUID's workspace cs from the build context tar stream
-// buildCtx and registers it stopped. The output of the build commands goes to
-// log, and nothing else does. An invalid spec, build context or Dockerfile
+// buildCtx and registers it stopped, recording the image's default user. The
+// output of the build commands goes to log, and nothing else does. An invalid spec, build context or Dockerfile
 // fails with an error wrapping ErrInvalid; an existing name with
 // store.ErrExists. A failure after the workspace is registered removes it
 // and its directory again.
@@ -70,7 +70,10 @@ func (m *Manager) Create(ctx context.Context, ownerUID int, cs api.CreateSpec, b
 	if err != nil {
 		return api.Workspace{}, err
 	}
-	imaged, err := m.build(ctx, w, sp.Build.Dockerfile, buildCtx, log)
+	user, imaged, err := m.build(ctx, w, sp.Build.Dockerfile, buildCtx, log)
+	if err == nil {
+		err = m.st.SetDefaultUser(ctx, w.ID, user)
+	}
 	if err != nil {
 		// Clean up even when the request's context is what failed.
 		cleanup := context.WithoutCancel(ctx)
@@ -84,7 +87,8 @@ func (m *Manager) Create(ctx context.Context, ownerUID int, cs api.CreateSpec, b
 		}
 		return api.Workspace{}, errors.Join(err, os.RemoveAll(m.dir(w.ID)), m.st.Delete(cleanup, w.ID))
 	}
-	return toAPI(w), nil
+	w.DefaultUser = user
+	return m.toAPI(w), nil
 }
 
 // insert records w once its owner's quota allows it, holding createMu
@@ -135,32 +139,33 @@ func (m *Manager) checkQuota(ctx context.Context, w store.Workspace) error {
 // build turns the build context into w's root disk at <dir>/rootfs.ext4,
 // working in <dir>/build and removing it when done. The image carries w's
 // ssh host key, generated at hostKeyPath(dir), and authorizes its owner's
-// key, generated at keyPath on the owner's first create. imaged reports
+// key, generated at keyPath on the owner's first create. defaultUser is the
+// image's default user as image.DockerBuildx.Build reports it. imaged reports
 // whether the image build was started, after which <ImageTag>:user may exist.
-func (m *Manager) build(ctx context.Context, w store.Workspace, dockerfile string, buildCtx io.Reader, log io.Writer) (imaged bool, err error) {
+func (m *Manager) build(ctx context.Context, w store.Workspace, dockerfile string, buildCtx io.Reader, log io.Writer) (defaultUser string, imaged bool, err error) {
 	dir := m.dir(w.ID)
 	work := filepath.Join(dir, "build")
 	ctxDir := filepath.Join(work, "context")
 	if err := os.MkdirAll(ctxDir, 0o700); err != nil {
-		return false, err
+		return "", false, err
 	}
 	if err := buildctx.Extract(buildCtx, ctxDir, m.cfg.MaxContext); err != nil {
-		return false, fmt.Errorf("%w: %w", ErrInvalid, err)
+		return "", false, fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
 	if err := checkDockerfile(ctxDir, dockerfile); err != nil {
-		return false, err
+		return "", false, err
 	}
-	_, ownerPub, err := sshkey.Ensure(m.keyPath(w.OwnerUID), "hvm owner "+strconv.Itoa(w.OwnerUID))
+	_, ownerPub, err := sshkey.Ensure(m.keyPath(w.OwnerUID), ownerKeyComment(w.OwnerUID))
 	if err != nil {
-		return false, err
+		return "", false, err
 	}
 	hostKey, hostPub, err := sshkey.Ensure(hostKeyPath(dir), "hvm host "+w.ID)
 	if err != nil {
-		return false, err
+		return "", false, err
 	}
 	tarPath := filepath.Join(work, "rootfs.tar")
 	builder := image.DockerBuildx{Run: m.cfg.NewRunner(log), WorkDir: work, Agent: m.cfg.Agent}
-	if _, err := builder.Build(ctx, image.BuildRequest{
+	defaultUser, err = builder.Build(ctx, image.BuildRequest{
 		ContextDir:    ctxDir,
 		Dockerfile:    filepath.Join(ctxDir, dockerfile),
 		Tag:           w.ImageTag,
@@ -168,30 +173,31 @@ func (m *Manager) build(ctx context.Context, w store.Workspace, dockerfile strin
 		HostKey:       hostKey,
 		HostKeyPub:    hostPub,
 		AuthorizedKey: ownerPub,
-	}); err != nil {
-		return true, err
+	})
+	if err != nil {
+		return "", true, err
 	}
 	plan, err := network.PlanFor(w.Idx)
 	if err != nil {
-		return true, err
+		return "", true, err
 	}
 	root := filepath.Join(work, "root")
 	if err := os.Mkdir(root, 0o700); err != nil {
-		return true, err
+		return "", true, err
 	}
 	r := m.cfg.NewRunner(log)
 	if err := storage.ExtractTar(ctx, r, tarPath, root); err != nil {
-		return true, err
+		return "", true, err
 	}
 	if err := storage.Finalize(root, storage.GuestIdentity{
 		Hostname: w.Name, Addr: plan.GuestAddr, Gateway: plan.Gateway, DNS: w.DNS,
 	}); err != nil {
-		return true, err
+		return "", true, err
 	}
 	if err := storage.MakeExt4(ctx, r, root, filepath.Join(dir, "rootfs.ext4"), int64(w.DiskGiB)<<30); err != nil {
-		return true, err
+		return "", true, err
 	}
-	return true, os.RemoveAll(work)
+	return defaultUser, true, os.RemoveAll(work)
 }
 
 // checkDockerfile requires dockerfile to be a regular file inside the

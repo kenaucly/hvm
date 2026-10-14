@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"sync"
 
 	"github.com/kenaucly/hvm/agent/wire"
@@ -17,6 +18,7 @@ import (
 // side of the session: a stream of wire frames on which the caller sends
 // Stdin/StdinEOF and receives Stdout/Stderr/Exit/Error, and which the caller
 // closes. Closing it also gives back the owner's place under Quota.Sessions.
+// An empty req.User runs as the workspace's default user.
 // An empty argv or a request whose JSON exceeds wire.MaxPayload fails with
 // ErrInvalid, before any dial; an owner already at Quota.Sessions open sessions
 // with ErrQuota, before any dial; a workspace that is not running with
@@ -32,6 +34,13 @@ func (m *Manager) Exec(ctx context.Context, ownerUID int, name string, req wire.
 	if len(req.Argv) == 0 {
 		return nil, fmt.Errorf("%w: exec: argv must not be empty", ErrInvalid)
 	}
+	w, err := m.runningWorkspace(ctx, ownerUID, name)
+	if err != nil {
+		return nil, err
+	}
+	if req.User == "" {
+		req.User = w.DefaultUser
+	}
 	body, err := json.Marshal(req)
 	if err != nil {
 		return nil, fmt.Errorf("exec: encode request: %w", err)
@@ -42,25 +51,26 @@ func (m *Manager) Exec(ctx context.Context, ownerUID int, name string, req wire.
 	if err := m.claimSession(ownerUID); err != nil {
 		return nil, err
 	}
-	conn, err := m.openExec(ctx, ownerUID, name, body)
+	conn, err := m.openSession(ctx, w)
 	if err != nil {
 		m.releaseSession(ownerUID)
 		return nil, err
 	}
+	if err := wire.NewEncoder(conn).Write(wire.Frame{Type: wire.TypeExec, Payload: body}); err != nil {
+		_ = conn.Close()
+		m.releaseSession(ownerUID)
+		return nil, fmt.Errorf("%w: %w", ErrGuest, err)
+	}
 	return &execStream{ReadWriteCloser: conn, release: func() { m.releaseSession(ownerUID) }}, nil
 }
 
-// openExec dials the agent of ownerUID's running workspace name, says hello
-// and sends the Exec frame carrying body, returning the connection.
-func (m *Manager) openExec(ctx context.Context, ownerUID int, name string, body []byte) (io.ReadWriteCloser, error) {
-	w, err := m.runningWorkspace(ctx, ownerUID, name)
-	if err != nil {
-		return nil, err
-	}
+// openSession dials w's agent and says hello, returning the connection.
+// Dial and hello failures are ErrGuest.
+func (m *Manager) openSession(ctx context.Context, w store.Workspace) (net.Conn, error) {
 	jc := m.jailConfig(w)
 	jail, err := vmm.JailFor(jc)
 	if err != nil {
-		return nil, fmt.Errorf("exec: %w", err)
+		return nil, fmt.Errorf("session: %w", err)
 	}
 	path, owner := m.cfg.VsockSocket(jail, jc.UID)
 	conn, err := guest.Dial(ctx, path, owner, wire.Port)
@@ -68,10 +78,6 @@ func (m *Manager) openExec(ctx context.Context, ownerUID int, name string, body 
 		return nil, fmt.Errorf("%w: %w", ErrGuest, err)
 	}
 	if _, err := guest.Hello(ctx, conn); err != nil {
-		_ = conn.Close()
-		return nil, fmt.Errorf("%w: %w", ErrGuest, err)
-	}
-	if err := wire.NewEncoder(conn).Write(wire.Frame{Type: wire.TypeExec, Payload: body}); err != nil {
 		_ = conn.Close()
 		return nil, fmt.Errorf("%w: %w", ErrGuest, err)
 	}

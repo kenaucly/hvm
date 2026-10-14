@@ -32,6 +32,8 @@ func TestCreateBuildsAndRegisters(t *testing.T) {
 	assert.Equal(t, "172.16.0.2/30", w.Address)
 	assert.Equal(t, "172.16.0.1", w.Gateway)
 	assert.Equal(t, "hvm-vm-"+w.ID+".service", w.Unit)
+	assert.Equal(t, "root", w.DefaultUser)
+	assert.NotEmpty(t, w.HostKey)
 	dir := filepath.Join(f.data, "vms", w.ID)
 	ctxDir := filepath.Join(dir, "build", "context")
 	calls := f.r.calls()
@@ -45,6 +47,47 @@ func TestCreateBuildsAndRegisters(t *testing.T) {
 	row, err := f.st.Get(ctx, 1000, "demo")
 	require.NoError(t, err)
 	assert.Equal(t, w.ID, row.ID)
+}
+
+func TestHostKeyInAPIAndSSHKeyPerOwner(t *testing.T) {
+	f := newFixture(t)
+	w := f.create(t, 1000, "a")
+	hostPub, _ := os.ReadFile(filepath.Join(f.data, "vms", w.ID, "ssh_host_ed25519_key.pub"))
+	assert.Equal(t, strings.TrimSpace(string(hostPub)), w.HostKey)
+	got, err := f.m.Get(ctx, 1000, "a")
+	require.NoError(t, err)
+	assert.Equal(t, w.HostKey, got.HostKey, "Get reads the key too")
+	list, _ := f.m.List(ctx, 1000, false)
+	assert.Equal(t, w.HostKey, list[0].HostKey)
+
+	ownerPub, _ := os.ReadFile(filepath.Join(f.data, "keys", "1000", "id_ed25519.pub"))
+	key, err := f.m.SSHKey(ctx, 1000)
+	require.NoError(t, err)
+	assert.Equal(t, string(ownerPub), key.Public)
+	assert.True(t, strings.HasPrefix(key.Private, "-----BEGIN OPENSSH PRIVATE KEY-----\n"))
+	other, err := f.m.SSHKey(ctx, 1001)
+	require.NoError(t, err)
+	assert.NotEqual(t, key.Public, other.Public, "one key per owner")
+	info, err := os.Stat(filepath.Join(f.data, "keys", "1001"))
+	require.NoError(t, err, "SSHKey creates the key of an owner without workspaces")
+	assert.Equal(t, os.FileMode(0o700), info.Mode().Perm())
+}
+
+func TestCreateRecordsDefaultUser(t *testing.T) {
+	for in, want := range map[string]string{"": "", "root\n": "root", "vscode\n": "vscode", "vscode:vscode\n": "vscode", "1001\n": "1001"} {
+		f := newFixture(t)
+		f.r.output("docker image inspect", in)
+		w := f.create(t, 1000, "demo")
+		row, err := f.st.Get(ctx, 1000, "demo")
+		require.NoError(t, err)
+		assert.Equal(t, want, row.DefaultUser, "%q", in)
+		wantAPI := want
+		if wantAPI == "" {
+			wantAPI = "root"
+		}
+		assert.Equal(t, wantAPI, w.DefaultUser, "%q", in)
+		assert.Contains(t, f.r.calls(), "docker image inspect --format {{.Config.User}} hvm/1000/demo:user")
+	}
 }
 
 func TestCreateBakesKeys(t *testing.T) {

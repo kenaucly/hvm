@@ -8,8 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -149,7 +151,7 @@ func (m *Manager) Get(ctx context.Context, ownerUID int, name string) (api.Works
 	if err != nil {
 		return api.Workspace{}, err
 	}
-	return toAPI(w), nil
+	return m.toAPI(w), nil
 }
 
 // List returns ownerUID's workspaces, or every workspace when all is set,
@@ -161,7 +163,7 @@ func (m *Manager) List(ctx context.Context, ownerUID int, all bool) ([]api.Works
 	}
 	out := make([]api.Workspace, len(rows))
 	for i, w := range rows {
-		out[i] = toAPI(w)
+		out[i] = m.toAPI(w)
 	}
 	return out, nil
 }
@@ -172,15 +174,24 @@ func stateError(state string) error {
 }
 
 // toAPI converts a store record to its API form, adding its network
-// addresses and unit name.
-func toAPI(w store.Workspace) api.Workspace {
+// addresses, unit name and the ssh host key line read from
+// <dir>/ssh_host_ed25519_key.pub, "" when the file is missing. An empty
+// default user is reported as "root".
+func (m *Manager) toAPI(w store.Workspace) api.Workspace {
 	out := api.Workspace{
 		ID: w.ID, Name: w.Name, OwnerUID: w.OwnerUID, Index: w.Idx,
 		State: w.State, LastError: w.LastError,
 		VCPUs: w.VCPUs, MemoryMiB: w.MemoryMiB, DiskGiB: w.DiskGiB, DNS: w.DNS,
 		ImageTag: w.ImageTag, FirecrackerVersion: w.FirecrackerVersion, KernelPath: w.KernelPath,
 		CreatedAt: w.CreatedAt, UpdatedAt: w.UpdatedAt,
-		Unit: vmunit.UnitName(w.ID) + ".service",
+		Unit:        vmunit.UnitName(w.ID) + ".service",
+		DefaultUser: w.DefaultUser,
+	}
+	if out.DefaultUser == "" {
+		out.DefaultUser = "root"
+	}
+	if pub, err := os.ReadFile(hostKeyPath(m.dir(w.ID)) + ".pub"); err == nil {
+		out.HostKey = strings.TrimSpace(string(pub))
 	}
 	// The store only hands out indexes PlanFor accepts.
 	if plan, err := network.PlanFor(w.Idx); err == nil {

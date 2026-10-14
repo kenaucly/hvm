@@ -53,7 +53,7 @@ func (m *Manager) Stop(ctx context.Context, ownerUID int, name string, grace tim
 	}
 	switch w.State {
 	case store.StateStopped:
-		return toAPI(w), nil
+		return m.toAPI(w), nil
 	case store.StateStarting:
 		return api.Workspace{}, stateError(w.State)
 	}
@@ -61,7 +61,7 @@ func (m *Manager) Stop(ctx context.Context, ownerUID int, name string, grace tim
 	if err != nil {
 		return api.Workspace{}, err
 	}
-	return toAPI(w), nil
+	return m.toAPI(w), nil
 }
 
 // stop is Stop for w, whose lock the caller holds, returning the updated

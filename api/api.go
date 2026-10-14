@@ -63,9 +63,17 @@ type Workspace struct {
 	KernelPath         string    `json:"kernel_path"`
 	CreatedAt          time.Time `json:"created_at"`
 	UpdatedAt          time.Time `json:"updated_at"`
-	Address            string    `json:"address"` // the guest's address with prefix, e.g. "172.16.0.2/30"
-	Gateway            string    `json:"gateway"` // the host side of the guest's link, e.g. "172.16.0.1"
-	Unit               string    `json:"unit"`    // the VM's systemd unit, "hvm-vm-<id>.service"
+	Address            string    `json:"address"`      // the guest's address with prefix, e.g. "172.16.0.2/30"
+	Gateway            string    `json:"gateway"`      // the host side of the guest's link, e.g. "172.16.0.1"
+	Unit               string    `json:"unit"`         // the VM's systemd unit, "hvm-vm-<id>.service"
+	DefaultUser        string    `json:"default_user"` // the user hvm ssh and exec default to; "root" when the image sets none
+	HostKey            string    `json:"host_key"`     // the guest sshd's public host key line, "" when the workspace has none
+}
+
+// SSHKey is an owner's ssh keypair, as GET /v1/ssh-key returns it.
+type SSHKey struct {
+	Private string `json:"private"` // OpenSSH PEM
+	Public  string `json:"public"`  // one authorized-keys line
 }
 
 // VersionInfo reports the versions of hvmd and the VM components it runs.

@@ -87,7 +87,7 @@ func (m *Manager) Start(ctx context.Context, ownerUID int, name string) (api.Wor
 	if err != nil {
 		return api.Workspace{}, err
 	}
-	return toAPI(w), nil
+	return m.toAPI(w), nil
 }
 
 // boot runs w's start stages in order, returning the first error prefixed

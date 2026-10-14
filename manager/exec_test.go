@@ -114,6 +114,30 @@ func TestExecDialFailureIsErrGuest(t *testing.T) {
 	assert.ErrorIs(t, err, guest.ErrRefused)
 }
 
+func TestExecFillsDefaultUser(t *testing.T) {
+	f := newFixture(t)
+	f.r.output("docker image inspect", "vscode\n")
+	got := make(chan wire.ExecRequest, 2)
+	f.running(t, 1000, "demo")
+	f.withAgent(t, guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: wire.Protocol}, func(c net.Conn) {
+		fr, err := wire.NewDecoder(c).Read()
+		if err != nil {
+			return
+		}
+		var req wire.ExecRequest
+		_ = fr.Unmarshal(&req)
+		got <- req
+	})))
+	s, err := f.m.Exec(ctx, 1000, "demo", wire.ExecRequest{Argv: []string{"id"}})
+	require.NoError(t, err)
+	s.Close()
+	assert.Equal(t, "vscode", (<-got).User)
+	s, err = f.m.Exec(ctx, 1000, "demo", wire.ExecRequest{Argv: []string{"id"}, User: "nobody"})
+	require.NoError(t, err)
+	s.Close()
+	assert.Equal(t, "nobody", (<-got).User, "a given user is left alone")
+}
+
 func TestExecProtocolMismatchIsErrGuest(t *testing.T) {
 	f := newFixture(t)
 	f.running(t, 1000, "demo")
