@@ -1,0 +1,130 @@
+#!/bin/sh
+# Tests release.sh: it refuses a bad version before building anything, then
+# packs a vtest release into a temporary DIST and checks the archive names,
+# their contents, modes and owners, SHA256SUMS and the built binaries.
+set -eu
+LC_ALL=C
+export LC_ALL
+
+fail() { echo "release_test: $*" >&2; exit 1; }
+
+cd "$(dirname "$0")/.."
+[ -f scripts/release.sh ] || fail "scripts/release.sh: No such file"
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+DIST=$tmp/dist
+export DIST
+
+# refuse VERSION expects release.sh VERSION to exit 1, print nothing on
+# stdout, print release: bad version "VERSION" on stderr and leave no DIST.
+refuse() {
+	rc=0
+	sh scripts/release.sh "$1" >"$tmp/out" 2>"$tmp/err" || rc=$?
+	[ "$rc" = 1 ] || fail "version \"$1\": exit $rc, want 1"
+	[ ! -s "$tmp/out" ] || fail "version \"$1\": unexpected stdout:
+$(cat "$tmp/out")"
+	printf 'release: bad version "%s"\n' "$1" >"$tmp/want"
+	cmp -s "$tmp/err" "$tmp/want" || fail "version \"$1\": stderr:
+$(cat "$tmp/err")
+want:
+$(cat "$tmp/want")"
+	[ ! -e "$DIST" ] || fail "version \"$1\": created $DIST"
+}
+
+# 1. Bad versions are refused before anything is created.
+refuse 'v0.1/x'
+refuse 'v0.1 x'
+refuse ''
+
+# 2. A good version prints the five archive paths in release order.
+sh scripts/release.sh vtest >"$tmp/out" 2>"$tmp/err" || fail "release.sh vtest failed:
+$(cat "$tmp/err")"
+host=hvm-vtest-linux-amd64.tar.gz
+clients='hvm-cli-vtest-darwin-arm64.tar.gz hvm-cli-vtest-darwin-amd64.tar.gz hvm-cli-vtest-linux-amd64.tar.gz hvm-cli-vtest-linux-arm64.tar.gz'
+: >"$tmp/want"
+for a in $host $clients; do
+	echo "$DIST/$a" >>"$tmp/want"
+done
+cmp -s "$tmp/out" "$tmp/want" || fail "stdout:
+$(cat "$tmp/out")
+want:
+$(cat "$tmp/want")"
+
+# 3. DIST holds exactly the five archives and SHA256SUMS.
+ls "$DIST" >"$tmp/ls"
+{ for a in $host $clients SHA256SUMS; do echo "$a"; done; } | sort >"$tmp/want"
+cmp -s "$tmp/ls" "$tmp/want" || fail "ls DIST:
+$(cat "$tmp/ls")
+want:
+$(cat "$tmp/want")"
+
+# 4. The host archive unpacks into hvm-vtest/ with exactly these entries.
+tar tzf "$DIST/$host" | sort >"$tmp/list"
+cat >"$tmp/want" <<'LIST'
+hvm-vtest/
+hvm-vtest/INSTALL.md
+hvm-vtest/bin/
+hvm-vtest/bin/hvm
+hvm-vtest/bin/hvm-agent
+hvm-vtest/bin/hvmd
+hvm-vtest/fetch-firecracker.sh
+hvm-vtest/fetch-kernel.sh
+hvm-vtest/hvmd.service
+hvm-vtest/install.sh
+LIST
+cmp -s "$tmp/list" "$tmp/want" || fail "host archive entries:
+$(cat "$tmp/list")
+want:
+$(cat "$tmp/want")"
+
+# 5. Host archive owners and modes.
+tar tvzf "$DIST/$host" >"$tmp/tv"
+while read -r mode owner _ _ _ name; do
+	[ "$owner" = 0/0 ] || fail "host archive: $name owned by $owner, want 0/0"
+	case $name in
+	*/bin/?* | *.sh) want=-rwxr-xr-x ;;
+	*/INSTALL.md | */hvmd.service) want=-rw-r--r-- ;;
+	*) continue ;;
+	esac
+	[ "$mode" = "$want" ] || fail "host archive: $name mode $mode, want $want"
+done <"$tmp/tv"
+
+# 6. Each client archive holds exactly hvm, 0755, owned by 0/0.
+for a in $clients; do
+	list=$(tar tzf "$DIST/$a")
+	[ "$list" = hvm ] || fail "$a entries:
+$list
+want: hvm"
+	set -- $(tar tvzf "$DIST/$a")
+	[ "$1" = -rwxr-xr-x ] || fail "$a: hvm mode $1, want -rwxr-xr-x"
+	[ "$2" = 0/0 ] || fail "$a: hvm owned by $2, want 0/0"
+done
+
+# 7. SHA256SUMS verifies from inside DIST and names five bare files.
+(cd "$DIST" && sha256sum -c --quiet SHA256SUMS) || fail "SHA256SUMS does not verify"
+n=$(wc -l <"$DIST/SHA256SUMS")
+[ "$n" -eq 5 ] || fail "SHA256SUMS has $n lines, want 5"
+! grep -q / "$DIST/SHA256SUMS" || fail "SHA256SUMS names a path:
+$(cat "$DIST/SHA256SUMS")"
+
+# 8. The binaries carry the version, and host and client hvm are one build.
+x=$tmp/x
+mkdir "$x"
+tar -C "$x" -xzf "$DIST/$host"
+tar -C "$x" -xzf "$DIST/hvm-cli-vtest-linux-amd64.tar.gz"
+out=$("$x/hvm-vtest/bin/hvm" --version)
+[ "$out" = 'hvm vtest' ] || fail "host hvm --version: $out, want hvm vtest"
+out=$("$x/hvm-vtest/bin/hvmd" --version)
+[ "$out" = 'hvmd vtest' ] || fail "hvmd --version: $out, want hvmd vtest"
+out=$("$x/hvm" --version)
+[ "$out" = 'hvm vtest' ] || fail "client hvm --version: $out, want hvm vtest"
+cmp -s "$x/hvm-vtest/bin/hvm" "$x/hvm" || fail "host and client linux-amd64 hvm differ"
+
+# 9. hvmd is static.
+if command -v file >/dev/null; then
+	case $(file "$x/hvm-vtest/bin/hvmd") in
+	*'statically linked'*) ;;
+	*) fail "hvmd is not statically linked: $(file "$x/hvm-vtest/bin/hvmd")" ;;
+	esac
+fi

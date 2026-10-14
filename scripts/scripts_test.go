@@ -20,3 +20,10 @@ func runScript(t *testing.T, name string) {
 }
 
 func TestInstallReleasePreflight(t *testing.T) { runScript(t, "install_release_test.sh") }
+
+func TestRelease(t *testing.T) {
+	if testing.Short() {
+		t.Skip("cross-builds seven binaries")
+	}
+	runScript(t, "release_test.sh")
+}

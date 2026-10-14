@@ -4,3 +4,4 @@
 *.ext4
 *.tar
 .superpowers/
+/dist/
