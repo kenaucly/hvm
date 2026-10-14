@@ -354,8 +354,8 @@ Measured in phase 1 on the development KVM host (Firecracker v1.17.0, kernel
   bakes the current one; `hvm start` refuses an older agent with
   `agent: protocol 2 not supported; run hvm rebuild`. One that was running
   when hvmd was upgraded stays `running`, and every exec and ssh fails with
-  `guest unreachable: protocol N not supported; run hvm rebuild` until
-  `hvm stop`.
+  `guest unreachable: protocol N not supported; run hvm rebuild` until it is
+  stopped, rebuilt and started.
 - Workspaces created before phase 4a-2 have no ssh host key; `hvm rebuild`
   gives them one, after which they start.
 - Disks only grow: `hvm rebuild` and `hvm resize` refuse a smaller `disk_gib`
