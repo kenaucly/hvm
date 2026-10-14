@@ -13,6 +13,7 @@ import (
 
 	"github.com/kenaucly/hvm/api"
 	. "github.com/kenaucly/hvm/manager"
+	"github.com/kenaucly/hvm/storage"
 	"github.com/kenaucly/hvm/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -42,11 +43,125 @@ func TestCreateBuildsAndRegisters(t *testing.T) {
 	assert.Contains(t, calls[2], "--output type=tar,dest="+filepath.Join(dir, "build", "rootfs.tar"))
 	assert.Contains(t, calls[3], "tar --numeric-owner")
 	assert.Contains(t, calls[4], "mkfs.ext4")
-	assert.Contains(t, calls[4], filepath.Join(dir, "rootfs.ext4"))
+	assert.Contains(t, calls[4], filepath.Join(dir, "build", "rootfs.ext4"), "built in the work directory")
+	assert.FileExists(t, filepath.Join(dir, "rootfs.ext4"), "then moved into place")
+	assert.NoFileExists(t, filepath.Join(dir, "data.ext4"))
+	assert.Empty(t, w.DataMount)
+	assert.Zero(t, w.DataGiB)
 	assert.NoDirExists(t, filepath.Join(dir, "build"))
 	row, err := f.st.Get(ctx, 1000, "demo")
 	require.NoError(t, err)
 	assert.Equal(t, w.ID, row.ID)
+}
+
+func TestCreateWithDataDisk(t *testing.T) {
+	f := newFixture(t)
+	w, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo", Data: &api.DataSpec{Mount: "/home", SizeGiB: api.Int(20)}}, contextTar(t), io.Discard)
+	require.NoError(t, err)
+	assert.Equal(t, "/home", w.DataMount)
+	assert.Equal(t, 20, w.DataGiB)
+	dir := filepath.Join(f.data, "vms", w.ID)
+	assert.FileExists(t, filepath.Join(dir, "data.ext4"))
+	assert.FileExists(t, filepath.Join(dir, "rootfs.ext4"))
+	info, err := os.Stat(filepath.Join(dir, "data.ext4"))
+	require.NoError(t, err)
+	assert.Equal(t, int64(20)<<30, info.Size())
+	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	calls := f.r.calls()
+	data := calls[len(calls)-2] // the data disk's mkfs comes before the root disk's
+	assert.Contains(t, data, "mkfs.ext4")
+	assert.Contains(t, data, "-L hvm-data -E root_owner=0:0 -d "+filepath.Join(dir, "build", "seed"))
+	assert.Contains(t, calls[len(calls)-1], "-L hvm-root")
+	assert.NoDirExists(t, filepath.Join(dir, "build"))
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, [2]any{"/home", 20}, [2]any{row.DataMount, row.DataGiB})
+	got, err := f.m.Get(ctx, 1000, "demo")
+	require.NoError(t, err)
+	assert.Equal(t, [2]any{"/home", 20}, [2]any{got.DataMount, got.DataGiB})
+}
+
+func TestCreateDataDefaults(t *testing.T) {
+	f := newFixture(t)
+	w, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "a", Data: &api.DataSpec{}}, contextTar(t), io.Discard)
+	require.NoError(t, err)
+	assert.Equal(t, [2]any{"/home", 10}, [2]any{w.DataMount, w.DataGiB})
+	assert.FileExists(t, filepath.Join(f.data, "vms", w.ID, "data.ext4"))
+	w, err = f.m.Create(ctx, 1000, api.CreateSpec{Name: "b"}, contextTar(t), io.Discard)
+	require.NoError(t, err)
+	assert.Equal(t, [2]any{"", 0}, [2]any{w.DataMount, w.DataGiB})
+	assert.NoFileExists(t, filepath.Join(f.data, "vms", w.ID, "data.ext4"))
+}
+
+func TestCreateDataSeedsOwnerFromDefaultUser(t *testing.T) {
+	tree := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(tree, "etc"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(tree, "etc", "passwd"), []byte("root:x:0:0::/root:/bin/sh\ndev:x:1001:1002::/srv/dev:/bin/sh\n"), 0o644))
+	f := newFixture(t)
+	f.r.tree = tree
+	f.r.output("docker image inspect", "dev\n")
+	w, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo", Data: &api.DataSpec{Mount: "/srv/data"}}, contextTar(t), io.Discard)
+	require.NoError(t, err)
+	calls := f.r.calls()
+	assert.Contains(t, calls[len(calls)-2], "-L hvm-data -E root_owner=1001:1002 -d "+filepath.Join(f.data, "vms", w.ID, "build", "seed"),
+		"an absent mount path is owned by the default user")
+}
+
+func TestCreateDataSeedRefusesFile(t *testing.T) {
+	tree := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(tree, "data"), []byte("x"), 0o644))
+	f := newFixture(t)
+	f.r.tree = tree
+	_, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo", Data: &api.DataSpec{Mount: "/data"}}, contextTar(t), io.Discard)
+	assert.ErrorIs(t, err, ErrInvalid)
+	assert.ErrorIs(t, err, storage.ErrSeed)
+	assert.ErrorContains(t, err, "data mount /data is not a directory in the image")
+	_, err = f.st.Get(ctx, 1000, "demo")
+	assert.ErrorIs(t, err, store.ErrNotFound)
+	assert.Contains(t, f.r.calls(), "docker rmi hvm/1000/demo:user", "the user image is dropped")
+}
+
+func TestCreateDataDiskTooSmallRegistersNothing(t *testing.T) {
+	// The fixture's tar is faked, so the extracted tree is empty unless the
+	// seqRunner's tree field names a directory to copy into tar's -C target.
+	tree := t.TempDir()
+	big := filepath.Join(tree, "home", "big")
+	require.NoError(t, os.MkdirAll(filepath.Dir(big), 0o755))
+	bf, err := os.Create(big)
+	require.NoError(t, err)
+	require.NoError(t, bf.Truncate(900<<20)) // sparse, counts as 900 MiB
+	require.NoError(t, bf.Close())
+	f := newFixture(t)
+	f.r.tree = tree
+	_, err = f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo", Data: &api.DataSpec{SizeGiB: api.Int(1)}}, contextTar(t), io.Discard)
+	assert.ErrorIs(t, err, storage.ErrDiskTooSmall)
+	_, err = f.st.Get(ctx, 1000, "demo")
+	assert.ErrorIs(t, err, store.ErrNotFound)
+	entries, _ := os.ReadDir(filepath.Join(f.data, "vms"))
+	assert.Empty(t, entries)
+}
+
+func TestCreateQuotaCountsDataDisk(t *testing.T) {
+	f := newFixture(t)
+	f.m = New(f.cfgWith(func(c *Config) { c.Quota = Quota{DiskGiB: 25} }), f.st)
+	_, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "a", Resources: res(1, 256, 10), Data: &api.DataSpec{SizeGiB: api.Int(20)}}, contextTar(t), io.Discard)
+	require.ErrorIs(t, err, ErrQuota)
+	assert.EqualError(t, err, "quota exceeded: disk_gib: 0 in use, 30 requested, limit 25")
+	_, err = f.m.Create(ctx, 1000, api.CreateSpec{Name: "a", Resources: res(1, 256, 10), Data: &api.DataSpec{SizeGiB: api.Int(10)}}, contextTar(t), io.Discard)
+	require.NoError(t, err)
+	_, err = f.m.Create(ctx, 1000, api.CreateSpec{Name: "b", Resources: res(1, 256, 5), Data: &api.DataSpec{SizeGiB: api.Int(1)}}, contextTar(t), io.Discard)
+	require.ErrorIs(t, err, ErrQuota)
+	assert.EqualError(t, err, "quota exceeded: disk_gib: 20 in use, 6 requested, limit 25", "the data disk counts as used too")
+}
+
+func TestCreateRejectsBadMount(t *testing.T) {
+	f := newFixture(t)
+	_, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo", Data: &api.DataSpec{Mount: "/usr"}}, contextTar(t), io.Discard)
+	assert.ErrorIs(t, err, ErrInvalid)
+	assert.ErrorContains(t, err, "data.mount: /usr is a path the image owns")
+	_, err = f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo", Data: &api.DataSpec{SizeGiB: api.Int(0)}}, contextTar(t), io.Discard)
+	assert.ErrorIs(t, err, ErrInvalid)
+	assert.ErrorContains(t, err, "data.size_gib: must be 1-1024, got 0", "an explicit 0 is refused, not defaulted")
+	assert.Empty(t, f.r.calls())
 }
 
 func TestHostKeyInAPIAndSSHKeyPerOwner(t *testing.T) {

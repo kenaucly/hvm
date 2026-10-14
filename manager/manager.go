@@ -187,6 +187,7 @@ func (m *Manager) toAPI(w store.Workspace) api.Workspace {
 		ID: w.ID, Name: w.Name, OwnerUID: w.OwnerUID, Index: w.Idx,
 		State: w.State, LastError: w.LastError,
 		VCPUs: w.VCPUs, MemoryMiB: w.MemoryMiB, DiskGiB: w.DiskGiB, DNS: w.DNS,
+		DataMount: w.DataMount, DataGiB: w.DataGiB,
 		ImageTag: w.ImageTag, FirecrackerVersion: w.FirecrackerVersion, KernelPath: w.KernelPath,
 		CreatedAt: w.CreatedAt, UpdatedAt: w.UpdatedAt,
 		Unit:        vmunit.UnitName(w.ID) + ".service",
@@ -212,9 +213,9 @@ func (m *Manager) dir(id string) string {
 }
 
 // jailConfig returns the jail that runs w's Firecracker, as uid and gid
-// 10000+index.
+// 10000+index, with <dir>/data.ext4 as its data disk when w has one.
 func (m *Manager) jailConfig(w store.Workspace) vmm.JailConfig {
-	return vmm.JailConfig{
+	jc := vmm.JailConfig{
 		ID:             w.ID,
 		JailerBin:      m.cfg.Jailer,
 		FirecrackerBin: m.cfg.Firecracker,
@@ -224,4 +225,12 @@ func (m *Manager) jailConfig(w store.Workspace) vmm.JailConfig {
 		KernelPath:     w.KernelPath,
 		RootfsPath:     filepath.Join(m.dir(w.ID), "rootfs.ext4"),
 	}
+	if hasData(w) {
+		jc.DataPath = filepath.Join(m.dir(w.ID), "data.ext4")
+	}
+	return jc
 }
+
+// hasData reports whether w has a data disk; the jail and the machine
+// config both follow it, so they cannot disagree.
+func hasData(w store.Workspace) bool { return w.DataMount != "" }

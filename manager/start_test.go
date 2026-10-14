@@ -170,6 +170,90 @@ func TestStartFailsAtOnceOnProtocolMismatch(t *testing.T) {
 	assert.Equal(t, "stopped", row.State)
 }
 
+func TestStartAttachesAndMountsDataDisk(t *testing.T) {
+	f := newFixture(t)
+	f.withAgent(t, guesttest.Mounting(t, wire.Hello{Protocol: wire.Protocol}))
+	w := f.createWithData(t, 1000, "demo", "/home", 20)
+	f.r.show = []string{showActive}
+	_, err := f.m.Start(ctx, 1000, "demo")
+	require.NoError(t, err)
+	lines := f.rec.Lines()
+	assert.Contains(t, lines, "PUT /drives/data")
+	assert.Less(t, lastIndex(lines, "PUT /drives/rootfs"), lastIndex(lines, "PUT /drives/data"))
+	assert.Equal(t, []wire.Mount{{Label: "hvm-data", Path: "/home"}}, f.agent.Mounts())
+	jail := filepath.Join(f.chroot, "firecracker", w.ID, "root")
+	assert.FileExists(t, filepath.Join(jail, "data.ext4"))
+	assert.Equal(t, "running", storeRow(t, f, w.ID).State)
+}
+
+func TestStartWithoutDataDiskSendsNoSetup(t *testing.T) {
+	f := newFixture(t)
+	f.withAgent(t, guesttest.Mounting(t, wire.Hello{Protocol: wire.Protocol}))
+	w := f.create(t, 1000, "demo")
+	f.r.show = []string{showActive}
+	_, err := f.m.Start(ctx, 1000, "demo")
+	require.NoError(t, err)
+	assert.Empty(t, f.agent.Mounts())
+	assert.NotContains(t, f.rec.Lines(), "PUT /drives/data")
+	assert.NoFileExists(t, filepath.Join(f.chroot, "firecracker", w.ID, "root", "data.ext4"))
+}
+
+func TestStartFailsWhenSetupFails(t *testing.T) {
+	f := newFixture(t)
+	f.withAgent(t, guesttest.FailingSetup(t, wire.Hello{Protocol: wire.Protocol}, "mount /home: no such device"))
+	w := f.createWithData(t, 1000, "demo", "/home", 20)
+	f.r.show = []string{showActive}
+	f.r.afterKill = showKilled
+	start := time.Now()
+	_, err := f.m.Start(ctx, 1000, "demo")
+	assert.EqualError(t, err, "agent: setup failed: mount /home: no such device")
+	assert.Less(t, time.Since(start), 2*time.Second, "a refused setup is not retried")
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, store.StateStopped, row.State)
+	assert.Equal(t, "agent: setup failed: mount /home: no such device", row.LastError)
+}
+
+func TestStartSetupHangIsNamed(t *testing.T) {
+	f := newFixture(t)
+	ShortenAgentTimeout(t, 300*time.Millisecond)
+	f.withAgent(t, guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: wire.Protocol}, nil))) // hello, then nothing
+	w := f.createWithData(t, 1000, "demo", "/home", 20)
+	f.r.show = []string{showActive}
+	f.r.afterKill = showKilled
+	logs := captureLog(t)
+	_, err := f.m.Start(ctx, 1000, "demo")
+	assert.EqualError(t, err, "agent: data disk did not answer within 300ms")
+	assert.Equal(t, store.StateStopped, storeRow(t, f, w.ID).State)
+	assert.Contains(t, logs.String(), `level=WARN msg="agent: data disk setup failed" workspace=`+w.ID)
+}
+
+func TestStartRetriesSetupUntilDone(t *testing.T) {
+	f := newFixture(t)
+	ShortenAgentTimeout(t, 3*time.Second)
+	var setups atomic.Int32
+	f.withAgent(t, guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: wire.Protocol}, func(c net.Conn) {
+		fr, err := wire.NewDecoder(c).Read()
+		if err != nil {
+			return
+		}
+		switch fr.Type {
+		case wire.TypeSetup:
+			if setups.Add(1) < 3 { // the first two replies are lost
+				return
+			}
+			wire.NewEncoder(c).Write(wire.Frame{Type: wire.TypeDone})
+		case wire.TypeConnect:
+			wire.NewEncoder(c).Write(wire.Frame{Type: wire.TypeConnected})
+		}
+		io.Copy(io.Discard, c)
+	})))
+	f.createWithData(t, 1000, "demo", "/home", 20)
+	f.r.show = []string{showActive}
+	_, err := f.m.Start(ctx, 1000, "demo")
+	require.NoError(t, err)
+	assert.Equal(t, int32(3), setups.Load())
+}
+
 func TestStartFailsWhenVMDiesWaitingForAgent(t *testing.T) {
 	f := newFixture(t)
 	ShortenAgentTimeout(t, 5*time.Second)

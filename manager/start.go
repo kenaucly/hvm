@@ -11,10 +11,12 @@ import (
 	"runtime"
 	"time"
 
+	"github.com/kenaucly/hvm/agent/wire"
 	"github.com/kenaucly/hvm/api"
 	"github.com/kenaucly/hvm/guest"
 	"github.com/kenaucly/hvm/internal/run"
 	"github.com/kenaucly/hvm/network"
+	"github.com/kenaucly/hvm/storage"
 	"github.com/kenaucly/hvm/store"
 	"github.com/kenaucly/hvm/vmm"
 	"github.com/kenaucly/hvm/vmm/fcapi"
@@ -39,8 +41,8 @@ var agentReadyTimeout = 30 * time.Second
 
 // Start boots ownerUID's stopped workspace called name as the transient unit
 // hvm-vm-<id> and returns it running, which it is once the guest agent
-// answered with the protocol hvmd speaks and the guest's sshd accepted a
-// connection through it. A workspace in any other state fails with
+// answered with the protocol hvmd speaks, mounted the data disk if the
+// workspace has one, and the guest's sshd accepted a connection through it. A workspace in any other state fails with
 // ErrState, and so does one without <dir>/ssh_host_ed25519_key.pub, such as
 // one created before phase 4a-2, whose image has no sshd to wait for; one
 // whose previous unit outlived its kill and is still active fails with
@@ -159,11 +161,16 @@ func (m *Manager) boot(ctx context.Context, r run.Runner, w store.Workspace) (la
 		Tap:       plan.Tap,
 		MAC:       plan.MAC,
 		VsockPath: vmm.VsockInJail,
+		DataDisk:  hasData(w),
 	}); err != nil {
 		return true, fmt.Errorf("configure: %w", err)
 	}
+	var mounts []wire.Mount
+	if hasData(w) {
+		mounts = []wire.Mount{{Label: storage.DataLabel, Path: w.DataMount}}
+	}
 	path, owner := m.cfg.VsockSocket(jail, jc.UID)
-	if err := waitForAgent(ctx, r, w.ID, unit, path, owner); err != nil {
+	if err := waitForAgent(ctx, r, w.ID, unit, path, owner, mounts); err != nil {
 		return true, fmt.Errorf("agent: %w", err)
 	}
 	return true, nil
@@ -188,17 +195,24 @@ func waitForAPI(ctx context.Context, r run.Runner, unit string, client *fcapi.Cl
 
 // waitForAgent waits up to agentReadyTimeout for the guest agent of
 // workspace id behind the vsock socket at path, owned by owner, to answer a
-// probe and then for the guest's sshd to accept a connection through it,
-// giving up early as waitWithUnit does. Both waits share the one budget. A
-// refused or failed probe is retried every statusPoll; an agent speaking
-// another protocol fails at once. Giving up on the deadline fails with
-// "<stage> did not answer within <timeout>", stage being "guest agent" or
-// "sshd", and logs the last probe's error, which the returned error leaves
-// out.
-func waitForAgent(ctx context.Context, r run.Runner, id, unit, path string, owner int) error {
+// probe, then, when mounts is not empty, to mount them, and then for the
+// guest's sshd to accept a connection through it, giving up early as
+// waitWithUnit does. The waits share the one budget. A refused or failed
+// probe or setup is retried every statusPoll; an agent speaking another
+// protocol fails at once, and so does one that answers the setup with an
+// error, as "setup failed: <message>". Giving up on the deadline fails with
+// "<stage> did not answer within <timeout>", stage being "guest agent",
+// "data disk" or "sshd", and logs the last attempt's error, which the
+// returned error leaves out.
+func waitForAgent(ctx context.Context, r run.Runner, id, unit, path string, owner int, mounts []wire.Mount) error {
 	err := waitWithUnit(ctx, r, unit, agentReadyTimeout, func(ctx context.Context) error {
 		if err := probeLoop(ctx, path, owner); err != nil {
 			return err
+		}
+		if len(mounts) > 0 {
+			if err := setupLoop(ctx, path, owner, mounts); err != nil {
+				return err
+			}
 		}
 		return connectLoop(ctx, path, owner)
 	})
@@ -208,7 +222,10 @@ func waitForAgent(ctx context.Context, r run.Runner, id, unit, path string, owne
 		if errors.As(err, &pe) {
 			stage = pe.stage
 			msg := "agent: readiness probe failed"
-			if stage == stageSSHD {
+			switch stage {
+			case stageData:
+				msg = "agent: data disk setup failed"
+			case stageSSHD:
 				msg = "agent: sshd probe failed"
 			}
 			slog.Warn(msg, "workspace", id, "err", pe.last)
@@ -221,10 +238,11 @@ func waitForAgent(ctx context.Context, r run.Runner, id, unit, path string, owne
 // The stages of waitForAgent, as its deadline error names them.
 const (
 	stageAgent = "guest agent"
+	stageData  = "data disk"
 	stageSSHD  = "sshd"
 )
 
-// probeError is probeLoop's or connectLoop's error when ctx ends before the
+// probeError is probeLoop's, setupLoop's or connectLoop's error when ctx ends before the
 // stage answered: ctx's error, which it wraps, the stage and the last
 // probe's error.
 type probeError struct {
@@ -250,6 +268,32 @@ func probeLoop(ctx context.Context, path string, owner int) error {
 		select {
 		case <-ctx.Done():
 			return &probeError{ctxErr: ctx.Err(), stage: stageAgent, last: err}
+		case <-tick.C:
+		}
+	}
+}
+
+// setupLoop asks the agent to mount mounts at once and then every
+// statusPoll until it answers Done, answers an error (returned at once as
+// "setup failed: <message>"), announces another protocol (that error is
+// returned as is), or ctx is done (a *probeError is returned). A Setup whose
+// reply was lost can be sent again: the agent answers a repeated one with
+// Done.
+func setupLoop(ctx context.Context, path string, owner int, mounts []wire.Mount) error {
+	tick := time.NewTicker(statusPoll)
+	defer tick.Stop()
+	for {
+		err := guest.Setup(ctx, path, owner, mounts)
+		var se *guest.SetupError
+		switch {
+		case err == nil, errors.Is(err, guest.ErrProtocol):
+			return err
+		case errors.As(err, &se):
+			return fmt.Errorf("setup failed: %s", se.Message)
+		}
+		select {
+		case <-ctx.Done():
+			return &probeError{ctxErr: ctx.Err(), stage: stageData, last: err}
 		case <-tick.C:
 		}
 	}

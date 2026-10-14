@@ -13,6 +13,7 @@ import (
 	"github.com/kenaucly/hvm/api"
 	"github.com/kenaucly/hvm/buildctx"
 	"github.com/kenaucly/hvm/image"
+	"github.com/kenaucly/hvm/internal/run"
 	"github.com/kenaucly/hvm/internal/sshkey"
 	"github.com/kenaucly/hvm/network"
 	"github.com/kenaucly/hvm/spec"
@@ -22,32 +23,17 @@ import (
 
 // Create builds ownerUID's workspace cs from the build context tar stream
 // buildCtx and registers it stopped, recording the image's default user. The
-// output of the build commands goes to log, and nothing else does. An invalid spec, build context or Dockerfile
-// fails with an error wrapping ErrInvalid; an existing name with
-// store.ErrExists. A failure after the workspace is registered removes it
-// and its directory again.
+// output of the build commands goes to log, and nothing else does. With
+// cs.Data, the workspace also gets a data disk seeded from the image's
+// directory at its mount path. An invalid spec, build context or Dockerfile,
+// or a data mount path that is not a directory in the image, fails with an
+// error wrapping ErrInvalid; a disk too small for its contents with
+// storage.ErrDiskTooSmall; an existing name with store.ErrExists. A failure
+// after the workspace is registered removes it and its directory again.
 func (m *Manager) Create(ctx context.Context, ownerUID int, cs api.CreateSpec, buildCtx io.Reader, log io.Writer) (api.Workspace, error) {
-	sp := spec.Workspace{
-		Name:    cs.Name,
-		Build:   spec.Build{Dockerfile: cs.Dockerfile},
-		Network: spec.Network{DNS: cs.Network.DNS},
-	}
-	sp.ApplyDefaults()
-	// Resources given in the request replace the defaults, a 0 included, so
-	// that Validate sees exactly what the caller asked for.
-	for _, r := range []struct {
-		given *int
-		dst   *int
-	}{{cs.Resources.VCPUs, &sp.Resources.VCPUs}, {cs.Resources.MemoryMiB, &sp.Resources.MemoryMiB}, {cs.Resources.DiskGiB, &sp.Resources.DiskGiB}} {
-		if r.given != nil {
-			*r.dst = *r.given
-		}
-	}
-	if err := sp.Validate(); err != nil {
-		return api.Workspace{}, fmt.Errorf("%w: %w", ErrInvalid, err)
-	}
-	if !filepath.IsLocal(sp.Build.Dockerfile) {
-		return api.Workspace{}, fmt.Errorf("%w: dockerfile: must be a relative path inside the context, got %q", ErrInvalid, sp.Build.Dockerfile)
+	sp, err := specFromCreate(cs)
+	if err != nil {
+		return api.Workspace{}, err
 	}
 
 	unlock, err := m.lock(ownerUID, sp.Name)
@@ -56,7 +42,7 @@ func (m *Manager) Create(ctx context.Context, ownerUID int, cs api.CreateSpec, b
 	}
 	defer unlock()
 
-	w, err := m.insert(ctx, store.Workspace{
+	row := store.Workspace{
 		Name:               sp.Name,
 		OwnerUID:           ownerUID,
 		VCPUs:              sp.Resources.VCPUs,
@@ -66,13 +52,20 @@ func (m *Manager) Create(ctx context.Context, ownerUID int, cs api.CreateSpec, b
 		ImageTag:           "hvm/" + strconv.Itoa(ownerUID) + "/" + sp.Name,
 		FirecrackerVersion: m.cfg.FirecrackerVersion,
 		KernelPath:         m.cfg.Kernel,
-	})
+	}
+	if sp.Data != nil {
+		row.DataMount, row.DataGiB = sp.Data.Mount, sp.Data.SizeGiB
+	}
+	w, err := m.insert(ctx, row)
 	if err != nil {
 		return api.Workspace{}, err
 	}
-	user, imaged, err := m.build(ctx, w, sp.Build.Dockerfile, buildCtx, log)
+	res, imaged, err := m.build(ctx, w, sp.Build.Dockerfile, buildCtx, log, hasData(w))
 	if err == nil {
-		err = m.st.SetDefaultUser(ctx, w.ID, user)
+		err = m.commit(m.dir(w.ID), res)
+	}
+	if err == nil {
+		err = m.st.SetDefaultUser(ctx, w.ID, res.DefaultUser)
 	}
 	if err != nil {
 		// Clean up even when the request's context is what failed.
@@ -87,8 +80,41 @@ func (m *Manager) Create(ctx context.Context, ownerUID int, cs api.CreateSpec, b
 		}
 		return api.Workspace{}, errors.Join(err, os.RemoveAll(m.dir(w.ID)), m.st.Delete(cleanup, w.ID))
 	}
-	w.DefaultUser = user
+	w.DefaultUser = res.DefaultUser
 	return m.toAPI(w), nil
+}
+
+// specFromCreate validates cs as Create always has and returns the spec with
+// defaults applied, data included; errors wrap ErrInvalid.
+func specFromCreate(cs api.CreateSpec) (spec.Workspace, error) {
+	sp := spec.Workspace{
+		Name:    cs.Name,
+		Build:   spec.Build{Dockerfile: cs.Dockerfile},
+		Network: spec.Network{DNS: cs.Network.DNS},
+	}
+	if cs.Data != nil {
+		sp.Data = &spec.Data{Mount: cs.Data.Mount}
+	}
+	sp.ApplyDefaults()
+	// Sizes given in the request replace the defaults, a 0 included, so
+	// that Validate sees exactly what the caller asked for.
+	type size struct{ given, dst *int }
+	sizes := []size{{cs.Resources.VCPUs, &sp.Resources.VCPUs}, {cs.Resources.MemoryMiB, &sp.Resources.MemoryMiB}, {cs.Resources.DiskGiB, &sp.Resources.DiskGiB}}
+	if cs.Data != nil {
+		sizes = append(sizes, size{cs.Data.SizeGiB, &sp.Data.SizeGiB})
+	}
+	for _, s := range sizes {
+		if s.given != nil {
+			*s.dst = *s.given
+		}
+	}
+	if err := sp.Validate(); err != nil {
+		return spec.Workspace{}, fmt.Errorf("%w: %w", ErrInvalid, err)
+	}
+	if !filepath.IsLocal(sp.Build.Dockerfile) {
+		return spec.Workspace{}, fmt.Errorf("%w: dockerfile: must be a relative path inside the context, got %q", ErrInvalid, sp.Build.Dockerfile)
+	}
+	return sp, nil
 }
 
 // insert records w once its owner's quota allows it, holding createMu
@@ -96,15 +122,17 @@ func (m *Manager) Create(ctx context.Context, ownerUID int, cs api.CreateSpec, b
 func (m *Manager) insert(ctx context.Context, w store.Workspace) (store.Workspace, error) {
 	m.createMu.Lock()
 	defer m.createMu.Unlock()
-	if err := m.checkQuota(ctx, w); err != nil {
+	if err := m.checkQuota(ctx, w, ""); err != nil {
 		return store.Workspace{}, err
 	}
 	return m.st.Create(ctx, w)
 }
 
 // checkQuota fails with ErrQuota if adding w to its owner's workspaces would
-// pass a limit of the Manager's Quota.
-func (m *Manager) checkQuota(ctx context.Context, w store.Workspace) error {
+// pass a limit of the Manager's Quota. A workspace's disk usage is its root
+// disk and its data disk together. exclude is the id of a workspace whose
+// current sizes are left out of the usage, "" for a create.
+func (m *Manager) checkQuota(ctx context.Context, w store.Workspace, exclude string) error {
 	q := m.cfg.Quota
 	if q == (Quota{}) {
 		return nil
@@ -115,10 +143,13 @@ func (m *Manager) checkQuota(ctx context.Context, w store.Workspace) error {
 	}
 	var used Quota
 	for _, r := range rows {
+		if r.ID == exclude {
+			continue
+		}
 		used.Workspaces++
 		used.VCPUs += r.VCPUs
 		used.MemoryMiB += r.MemoryMiB
-		used.DiskGiB += r.DiskGiB
+		used.DiskGiB += r.DiskGiB + r.DataGiB
 	}
 	for _, l := range []struct {
 		name                 string
@@ -127,7 +158,7 @@ func (m *Manager) checkQuota(ctx context.Context, w store.Workspace) error {
 		{"workspaces", q.Workspaces, used.Workspaces, 1},
 		{"vcpus", q.VCPUs, used.VCPUs, w.VCPUs},
 		{"memory_mib", q.MemoryMiB, used.MemoryMiB, w.MemoryMiB},
-		{"disk_gib", q.DiskGiB, used.DiskGiB, w.DiskGiB},
+		{"disk_gib", q.DiskGiB, used.DiskGiB, w.DiskGiB + w.DataGiB},
 	} {
 		if l.limit > 0 && l.used+l.request > l.limit {
 			return fmt.Errorf("%w: %s: %d in use, %d requested, limit %d", ErrQuota, l.name, l.used, l.request, l.limit)
@@ -136,36 +167,53 @@ func (m *Manager) checkQuota(ctx context.Context, w store.Workspace) error {
 	return nil
 }
 
-// build turns the build context into w's root disk at <dir>/rootfs.ext4,
-// working in <dir>/build and removing it when done. The image carries w's
-// ssh host key, generated at hostKeyPath(dir), and authorizes its owner's
-// key, generated at keyPath on the owner's first create. defaultUser is the
-// image's default user as image.DockerBuildx.Build reports it. imaged reports
-// whether the image build was started, after which <ImageTag>:user may exist.
-func (m *Manager) build(ctx context.Context, w store.Workspace, dockerfile string, buildCtx io.Reader, log io.Writer) (defaultUser string, imaged bool, err error) {
+// buildResult is what build leaves in <dir>/build.
+type buildResult struct {
+	DefaultUser string
+	Rootfs      string // <dir>/build/rootfs.ext4
+	Data        string // <dir>/build/data.ext4, "" when not seeded
+}
+
+// build builds w's image and root disk into <dir>/build, seeding a data
+// disk there too when seedData is set (w.DataMount and w.DataGiB say where
+// and how big). It leaves <dir>/build in place for commit or the caller to
+// remove, and makes it afresh, replacing any left by an earlier build. The
+// image carries w's ssh host key, generated at hostKeyPath(dir), and
+// authorizes its owner's key, generated at keyPath on the owner's first
+// create. res.DefaultUser is the image's default user as
+// image.DockerBuildx.Build reports it. The data disk is seeded from the
+// image's directory at w.DataMount, which is left empty in the root disk as
+// the mount point; a mount path that is not a directory in the image fails
+// with an error wrapping ErrInvalid and storage.ErrSeed. imaged reports
+// whether the image build was started, after which <ImageTag>:user may
+// exist.
+func (m *Manager) build(ctx context.Context, w store.Workspace, dockerfile string, buildCtx io.Reader, log io.Writer, seedData bool) (res buildResult, imaged bool, err error) {
 	dir := m.dir(w.ID)
 	work := filepath.Join(dir, "build")
 	ctxDir := filepath.Join(work, "context")
+	if err := os.RemoveAll(work); err != nil {
+		return buildResult{}, false, err
+	}
 	if err := os.MkdirAll(ctxDir, 0o700); err != nil {
-		return "", false, err
+		return buildResult{}, false, err
 	}
 	if err := buildctx.Extract(buildCtx, ctxDir, m.cfg.MaxContext); err != nil {
-		return "", false, fmt.Errorf("%w: %w", ErrInvalid, err)
+		return buildResult{}, false, fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
 	if err := checkDockerfile(ctxDir, dockerfile); err != nil {
-		return "", false, err
+		return buildResult{}, false, err
 	}
 	_, ownerPub, err := sshkey.Ensure(m.keyPath(w.OwnerUID), ownerKeyComment(w.OwnerUID))
 	if err != nil {
-		return "", false, err
+		return buildResult{}, false, err
 	}
 	hostKey, hostPub, err := sshkey.Ensure(hostKeyPath(dir), "hvm host "+w.ID)
 	if err != nil {
-		return "", false, err
+		return buildResult{}, false, err
 	}
 	tarPath := filepath.Join(work, "rootfs.tar")
 	builder := image.DockerBuildx{Run: m.cfg.NewRunner(log), WorkDir: work, Agent: m.cfg.Agent}
-	defaultUser, err = builder.Build(ctx, image.BuildRequest{
+	defaultUser, err := builder.Build(ctx, image.BuildRequest{
 		ContextDir:    ctxDir,
 		Dockerfile:    filepath.Join(ctxDir, dockerfile),
 		Tag:           w.ImageTag,
@@ -175,29 +223,76 @@ func (m *Manager) build(ctx context.Context, w store.Workspace, dockerfile strin
 		AuthorizedKey: ownerPub,
 	})
 	if err != nil {
-		return "", true, err
+		return buildResult{}, true, err
 	}
 	plan, err := network.PlanFor(w.Idx)
 	if err != nil {
-		return "", true, err
+		return buildResult{}, true, err
 	}
 	root := filepath.Join(work, "root")
 	if err := os.Mkdir(root, 0o700); err != nil {
-		return "", true, err
+		return buildResult{}, true, err
 	}
 	r := m.cfg.NewRunner(log)
 	if err := storage.ExtractTar(ctx, r, tarPath, root); err != nil {
-		return "", true, err
+		return buildResult{}, true, err
 	}
 	if err := storage.Finalize(root, storage.GuestIdentity{
 		Hostname: w.Name, Addr: plan.GuestAddr, Gateway: plan.Gateway, DNS: w.DNS,
 	}); err != nil {
-		return "", true, err
+		return buildResult{}, true, err
 	}
-	if err := storage.MakeExt4(ctx, r, root, filepath.Join(dir, "rootfs.ext4"), int64(w.DiskGiB)<<30, storage.RootOptions); err != nil {
-		return "", true, err
+	res = buildResult{DefaultUser: defaultUser, Rootfs: filepath.Join(work, "rootfs.ext4")}
+	if seedData {
+		// Seeding takes the mount path's contents out of root, so it comes
+		// before the root disk is made.
+		data, err := m.makeDataDisk(ctx, r, w, root, work, defaultUser)
+		if err != nil {
+			return buildResult{}, true, err
+		}
+		res.Data = data
 	}
-	return defaultUser, true, os.RemoveAll(work)
+	if err := storage.MakeExt4(ctx, r, root, res.Rootfs, int64(w.DiskGiB)<<30, storage.RootOptions); err != nil {
+		return buildResult{}, true, err
+	}
+	return res, true, nil
+}
+
+// makeDataDisk moves the directory at w.DataMount out of the extracted tree
+// root into work/seed and makes the data disk work/data.ext4 from it,
+// returning its path. A mount path absent from the image gives an empty
+// disk owned by defaultUser.
+func (m *Manager) makeDataDisk(ctx context.Context, r run.Runner, w store.Workspace, root, work, defaultUser string) (string, error) {
+	owner, err := storage.LookupUser(root, defaultUser)
+	if err != nil {
+		return "", err
+	}
+	seed, err := storage.PrepareSeed(root, filepath.Join(work, "seed"), w.DataMount, owner)
+	if errors.Is(err, storage.ErrSeed) {
+		return "", fmt.Errorf("%w: %w", ErrInvalid, err)
+	}
+	if err != nil {
+		return "", err
+	}
+	out := filepath.Join(work, "data.ext4")
+	opts := storage.Ext4Options{Label: storage.DataLabel, Owner: seed.Owner}
+	if err := storage.MakeExt4(ctx, r, seed.Dir, out, int64(w.DataGiB)<<30, opts); err != nil {
+		return "", err
+	}
+	return out, nil
+}
+
+// commit renames the built disks into <dir> and removes <dir>/build.
+func (m *Manager) commit(dir string, res buildResult) error {
+	if err := os.Rename(res.Rootfs, filepath.Join(dir, "rootfs.ext4")); err != nil {
+		return err
+	}
+	if res.Data != "" {
+		if err := os.Rename(res.Data, filepath.Join(dir, "data.ext4")); err != nil {
+			return err
+		}
+	}
+	return os.RemoveAll(filepath.Join(dir, "build"))
 }
 
 // checkDockerfile requires dockerfile to be a regular file inside the

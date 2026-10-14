@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -28,12 +29,15 @@ var ctx = context.Background()
 
 // seqRunner is a run.Fake whose "systemctl show" output follows a script:
 // each call takes the next entry, and the last entry repeats. A "systemctl kill"
-// call replaces the script with afterKill. All methods are goroutine-safe.
+// call replaces the script with afterKill. A "tar" call copies tree, when
+// set, into the directory after its -C, standing in for the extracted image.
+// All methods are goroutine-safe.
 type seqRunner struct {
 	mu        sync.Mutex
 	fake      run.Fake
 	show      []string
 	afterKill string
+	tree      string
 }
 
 func (r *seqRunner) Run(ctx context.Context, name string, args ...string) error {
@@ -42,7 +46,15 @@ func (r *seqRunner) Run(ctx context.Context, name string, args ...string) error 
 	if strings.HasPrefix(joinCall(name, args), "systemctl kill") && r.afterKill != "" {
 		r.show = []string{r.afterKill}
 	}
-	return r.fake.Run(ctx, name, args...)
+	if err := r.fake.Run(ctx, name, args...); err != nil {
+		return err
+	}
+	if name == "tar" && r.tree != "" {
+		if i := slices.Index(args, "-C"); i >= 0 && i+1 < len(args) {
+			return os.CopyFS(args[i+1], os.DirFS(r.tree))
+		}
+	}
+	return nil
 }
 
 func (r *seqRunner) Output(ctx context.Context, name string, args ...string) ([]byte, error) {
@@ -165,6 +177,22 @@ func (f *fixture) cfgWith(fn func(*Config)) Config {
 func (f *fixture) create(t *testing.T, owner int, name string) api.Workspace {
 	t.Helper()
 	w, err := f.m.Create(ctx, owner, api.CreateSpec{Name: name}, contextTar(t), io.Discard)
+	require.NoError(t, err)
+	return w
+}
+
+// createWithData is create with a data disk of gib GiB mounted at mount.
+func (f *fixture) createWithData(t *testing.T, owner int, name, mount string, gib int) api.Workspace {
+	t.Helper()
+	w, err := f.m.Create(ctx, owner, api.CreateSpec{Name: name, Data: &api.DataSpec{Mount: mount, SizeGiB: api.Int(gib)}}, contextTar(t), io.Discard)
+	require.NoError(t, err)
+	return w
+}
+
+// storeRow returns the store's row for workspace id.
+func storeRow(t *testing.T, f *fixture, id string) store.Workspace {
+	t.Helper()
+	w, err := f.st.GetByID(ctx, id)
 	require.NoError(t, err)
 	return w
 }
