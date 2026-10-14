@@ -102,8 +102,8 @@ Done; spec at
 `docs/superpowers/specs/2026-10-14-phase4b1-durable-disks-design.md`, plan at
 `docs/superpowers/plans/2026-10-14-phase4b1-durable-disks.md`. 4b-1 shipped
 the opt-in data disk, declared by a `data` key in `hvm.yaml` with a mount
-point, default `/home`, and a size, default 10 GiB, seeded once at create from
-the image and mounted by the agent at every start through a `Setup` request,
+point, default `/home`, and a size, default 10 GiB, seeded from the image once
+when it is made, at create or at the rebuild that adds it, and mounted by the agent at every start through a `Setup` request,
 which bumped the protocol to 3; `hvm rebuild -f hvm.yaml`, which builds a new
 root disk for a stopped workspace, keeps its data disk, index, address, jail
 and host key, and is how an agent upgrade reaches an existing workspace; and

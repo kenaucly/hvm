@@ -112,10 +112,10 @@ The `data` key opts the workspace into a persistent data disk with `mount`,
 default `/home`, and `size_gib`, default 10, so `data: {}` takes both
 defaults; without the key there is none. The mount must be an absolute path
 outside the directories the image owns, such as `/etc`, `/usr` or `/tmp`. The
-disk is seeded once, at create, from what the image has at that directory,
-and never again: `hvm rebuild` makes a new root disk from a fresh build and
-keeps the data disk as it is, and a changed `mount` only moves where the same
-disk appears. `hvm rebuild` and `hvm resize` act on the stopped workspace the
+disk is seeded from what the image has at that directory once, when it is
+made, at create or at the rebuild that adds the key, and never again: a later
+`hvm rebuild` makes a new root disk from a fresh build and keeps the data disk
+as it is, and a changed `mount` only moves where the same disk appears. `hvm rebuild` and `hvm resize` act on the stopped workspace the
 YAML's `name` picks, and neither starts it. Rebuild applies every change in
 the YAML and streams its build as create does; resize applies the vCPUs,
 memory, DNS, mount and disk sizes without a build, in seconds, and refuses a
@@ -324,8 +324,9 @@ repository root:
 19. Killing the CLI during `hvm exec -t demo -- bash` with `sleep 100` running
     at its prompt leaves neither `bash` nor `sleep` in the guest:
     `hvm exec demo -- pgrep -x sleep` exits 1 within 3 s.
-20. From a copy of `examples/ubuntu`, after `hvm rm --force demo`, with
-    `data: {mount: /home, size_gib: 2}` added to its hvm.yaml:
+20. `cp -r examples/ubuntu /tmp/hvm-data && cd /tmp/hvm-data`,
+    `hvm rm --force demo` if it exists, and add
+    `data: {mount: /home, size_gib: 2}` to `hvm.yaml`; then
     `hvm create -f hvm.yaml`, `hvm start demo`,
     `hvm exec demo -- touch /home/kept`, `hvm stop demo`, add
     `RUN apt-get update && apt-get install -y sl` to `Dockerfile.hvm`,

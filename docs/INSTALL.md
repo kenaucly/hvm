@@ -367,9 +367,9 @@ is stopped, with nothing re-created.
 
 A workspace built by an older agent does not start after the upgrade:
 `hvm start` fails with `agent: protocol N not supported; run hvm rebuild`.
-One that was running during the upgrade stays `running`, but every exec
-fails with `guest unreachable: protocol N not supported; run hvm rebuild`
-until it is stopped. Workspaces created before phase 4a-2 also have no ssh
+One that was running during the upgrade stays `running`, but every exec and
+ssh fails with `guest unreachable: protocol N not supported; run hvm rebuild`
+until it is stopped, rebuilt and started. Workspaces created before phase 4a-2 also have no ssh
 host key: `hvm start` fails at once with
 `wrong workspace state: workspace has no host key; re-create it`. In both
 cases run `hvm rebuild -f hvm.yaml` on the stopped workspace, with the YAML it
