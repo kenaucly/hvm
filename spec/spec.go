@@ -21,6 +21,7 @@ type Workspace struct {
 	Resources Resources `yaml:"resources"`
 	Network   Network   `yaml:"network"`
 	Data      *Data     `yaml:"data"` // nil without the key or with a null value
+	Secrets   []Secret  `yaml:"secrets"`
 }
 
 // Build locates the Dockerfile the workspace boots from.
@@ -164,7 +165,9 @@ func Load(path string) (*Workspace, error) {
 	}
 
 	w.ApplyDefaults()
-	w.resolvePaths(filepath.Dir(abs))
+	if err := w.resolvePaths(filepath.Dir(abs)); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
 
 	if err := w.Validate(); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
@@ -205,9 +208,19 @@ func (w *Workspace) ApplyDefaults() {
 	}
 }
 
-func (w *Workspace) resolvePaths(specDir string) {
+// resolvePaths makes the build paths absolute and resolves each secret's
+// file against specDir after expanding a leading ~.
+func (w *Workspace) resolvePaths(specDir string) error {
 	w.Build.Context = resolve(specDir, w.Build.Context)
 	w.Build.Dockerfile = resolve(w.Build.Context, w.Build.Dockerfile)
+	for i := range w.Secrets {
+		f, err := resolveFile(w.Secrets[i].Name, specDir, w.Secrets[i].File)
+		if err != nil {
+			return err
+		}
+		w.Secrets[i].File = f
+	}
+	return nil
 }
 
 func resolve(base, p string) string {
@@ -246,6 +259,7 @@ func (w *Workspace) Validate() error {
 			errs = append(errs, fmt.Errorf("data.size_gib: must be 1-1024, got %d", g))
 		}
 	}
+	errs = append(errs, validateSecrets(w.Secrets)...)
 	return errors.Join(errs...)
 }
 
