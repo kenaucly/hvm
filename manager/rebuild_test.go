@@ -1,0 +1,238 @@
+package manager_test
+
+import (
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/kenaucly/hvm/api"
+	. "github.com/kenaucly/hvm/manager"
+	"github.com/kenaucly/hvm/spec"
+	"github.com/kenaucly/hvm/store"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestPlanUpdate(t *testing.T) {
+	w := store.Workspace{Name: "demo", VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10, DataMount: "/home", DataGiB: 20, DefaultUser: "dev"}
+	sp := specWith(t, "demo", 4, 4096, 12, "/home", 30)
+	u, seed, grow, err := PlanUpdate(w, sp)
+	require.NoError(t, err)
+	assert.Equal(t, store.SpecUpdate{VCPUs: 4, MemoryMiB: 4096, DiskGiB: 12, DNS: []string{"1.1.1.1"}, DataMount: "/home", DataGiB: 30, DefaultUser: "dev"}, u)
+	assert.False(t, seed)
+	assert.True(t, grow)
+
+	_, seed, grow, err = PlanUpdate(store.Workspace{Name: "demo", VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10}, sp)
+	require.NoError(t, err)
+	assert.True(t, seed)
+	assert.False(t, grow)
+
+	u, seed, grow, err = PlanUpdate(w, specWith(t, "demo", 2, 2048, 10, "/work", 20))
+	require.NoError(t, err)
+	assert.Equal(t, "/work", u.DataMount, "a new mount is taken as it is")
+	assert.False(t, seed)
+	assert.False(t, grow, "an equal size is no grow")
+
+	for _, c := range []struct {
+		sp  spec.Workspace
+		msg string
+	}{
+		{specWith(t, "demo", 2, 2048, 10, "/home", 10), "data disk is 20 GiB; 10 GiB would shrink it"},
+		{specWith(t, "demo", 2, 2048, 8, "/home", 20), "root disk is 10 GiB; 8 GiB would shrink it"},
+		{specWith(t, "demo", 2, 2048, 10, "", 0), "hvm.yaml has no data disk but the workspace has one; remove the workspace instead"},
+		{specWith(t, "demo2", 2, 2048, 10, "/home", 20), "spec name demo2 does not match workspace demo"},
+	} {
+		_, _, _, err := PlanUpdate(w, c.sp)
+		assert.ErrorIs(t, err, ErrInvalid)
+		assert.ErrorContains(t, err, c.msg)
+	}
+}
+
+func TestRebuildReplacesRootKeepsDataAndGrowsIt(t *testing.T) {
+	f := newFixture(t)
+	w := f.createWithData(t, 1000, "demo", "/home", 20)
+	dir := filepath.Join(f.data, "vms", w.ID)
+	before, err := os.Stat(filepath.Join(dir, "data.ext4"))
+	require.NoError(t, err)
+	rootBefore, err := os.Stat(filepath.Join(dir, "rootfs.ext4"))
+	require.NoError(t, err)
+	hostKey, err := os.ReadFile(filepath.Join(dir, "ssh_host_ed25519_key.pub"))
+	require.NoError(t, err)
+	n := len(f.r.calls())
+	got, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Resources: res(4, 4096, 12), Data: &api.DataSpec{Mount: "/home", SizeGiB: api.Int(30)}}, contextTar(t), io.Discard)
+	require.NoError(t, err)
+	assert.Equal(t, [4]int{4, 4096, 12, 30}, [4]int{got.VCPUs, got.MemoryMiB, got.DiskGiB, got.DataGiB})
+	assert.Equal(t, "stopped", got.State)
+	after, err := os.Stat(filepath.Join(dir, "data.ext4"))
+	require.NoError(t, err)
+	assert.True(t, os.SameFile(before, after), "the data disk's inode survives")
+	rootAfter, err := os.Stat(filepath.Join(dir, "rootfs.ext4"))
+	require.NoError(t, err)
+	assert.False(t, os.SameFile(rootBefore, rootAfter), "the root disk is a new file")
+	assert.Equal(t, int64(12)<<30, rootAfter.Size())
+	calls := f.r.calls()[n:]
+	data := filepath.Join(dir, "data.ext4")
+	assert.Equal(t, []string{"truncate -s " + strconv.FormatInt(30<<30, 10) + " " + data, "e2fsck -f -p " + data, "resize2fs " + data}, calls[len(calls)-3:])
+	assert.Less(t, indexOf(calls, "docker buildx build"), indexOf(calls, "truncate"), "grow follows a successful build")
+	assert.Less(t, indexOf(calls, "mkfs.ext4"), indexOf(calls, "truncate"), "grow follows the new root disk")
+	assert.NotContains(t, strings.Join(calls, "\n"), "-L hvm-data", "no reseed")
+	keyAfter, err := os.ReadFile(filepath.Join(dir, "ssh_host_ed25519_key.pub"))
+	require.NoError(t, err)
+	assert.Equal(t, hostKey, keyAfter, "the host key is kept")
+	assert.NoDirExists(t, filepath.Join(dir, "build"))
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, [4]int{4, 4096, 12, 30}, [4]int{row.VCPUs, row.MemoryMiB, row.DiskGiB, row.DataGiB})
+	assert.Equal(t, "/home", row.DataMount)
+}
+
+func TestRebuildAppliesDNSAndDefaultUser(t *testing.T) {
+	f := newFixture(t)
+	w := f.create(t, 1000, "demo")
+	f.r.output("docker image inspect", "dev\n")
+	got, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Network: api.Network{DNS: []string{"8.8.8.8"}}}, contextTar(t), io.Discard)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"8.8.8.8"}, got.DNS)
+	assert.Equal(t, "dev", got.DefaultUser)
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, []string{"8.8.8.8"}, row.DNS)
+	assert.Equal(t, "dev", row.DefaultUser)
+}
+
+func TestRebuildAddsDataDisk(t *testing.T) {
+	f := newFixture(t)
+	w := f.create(t, 1000, "demo")
+	dir := filepath.Join(f.data, "vms", w.ID)
+	n := len(f.r.calls())
+	got, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Data: &api.DataSpec{Mount: "/work", SizeGiB: api.Int(10)}}, contextTar(t), io.Discard)
+	require.NoError(t, err)
+	assert.Equal(t, [2]any{"/work", 10}, [2]any{got.DataMount, got.DataGiB})
+	info, err := os.Stat(filepath.Join(dir, "data.ext4"))
+	require.NoError(t, err)
+	assert.Equal(t, int64(10)<<30, info.Size())
+	calls := f.r.calls()[n:]
+	assert.Contains(t, strings.Join(calls, "\n"), "-L hvm-data -E root_owner=0:0 -d "+filepath.Join(dir, "build", "seed"), "seeded as create does")
+	assert.Equal(t, -1, indexOf(calls, "truncate"), "a new disk is not grown")
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, [2]any{"/work", 10}, [2]any{row.DataMount, row.DataGiB})
+	assert.NoDirExists(t, filepath.Join(dir, "build"))
+}
+
+func TestRebuildRefusesRunningAndBusy(t *testing.T) {
+	f := newFixture(t)
+	f.create(t, 1000, "demo")
+	f.r.show = []string{showActive}
+	_, err := f.m.Start(ctx, 1000, "demo")
+	require.NoError(t, err)
+	_, err = f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo"}, contextTar(t), io.Discard)
+	assert.ErrorIs(t, err, ErrState)
+	assert.EqualError(t, err, "wrong workspace state: workspace is running")
+
+	f.create(t, 1000, "other")
+	unlock, err := Lock(f.m, 1000, "other")
+	require.NoError(t, err)
+	defer unlock()
+	n := len(f.r.calls())
+	_, err = f.m.Rebuild(ctx, 1000, "other", api.CreateSpec{Name: "other"}, contextTar(t), io.Discard)
+	assert.ErrorIs(t, err, ErrBusy)
+	assert.Len(t, f.r.calls(), n, "nothing ran")
+}
+
+func TestRebuildRefusesInvalidAndUnknown(t *testing.T) {
+	f := newFixture(t)
+	f.createWithData(t, 1000, "demo", "/home", 20)
+	n := len(f.r.calls())
+	_, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Data: &api.DataSpec{SizeGiB: api.Int(10)}}, contextTar(t), io.Discard)
+	assert.ErrorIs(t, err, ErrInvalid)
+	assert.ErrorContains(t, err, "data disk is 20 GiB; 10 GiB would shrink it")
+	_, err = f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Resources: api.Resources{VCPUs: api.Int(0)}, Data: &api.DataSpec{}}, contextTar(t), io.Discard)
+	assert.ErrorIs(t, err, ErrInvalid, "the spec is validated as create does")
+	assert.Len(t, f.r.calls(), n, "nothing ran")
+	_, err = f.m.Rebuild(ctx, 1000, "demo2", api.CreateSpec{Name: "demo2"}, contextTar(t), io.Discard)
+	assert.ErrorIs(t, err, store.ErrNotFound)
+}
+
+func TestRebuildFailedBuildLeavesEverything(t *testing.T) {
+	f := newFixture(t)
+	w := f.createWithData(t, 1000, "demo", "/home", 20)
+	dir := filepath.Join(f.data, "vms", w.ID)
+	rootBefore, err := os.Stat(filepath.Join(dir, "rootfs.ext4"))
+	require.NoError(t, err)
+	dataBefore, err := os.Stat(filepath.Join(dir, "data.ext4"))
+	require.NoError(t, err)
+	rowBefore := storeRow(t, f, w.ID)
+	f.r.fail("docker buildx build", errors.New("boom"))
+	_, err = f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Resources: res(4, 4096, 12), Data: &api.DataSpec{SizeGiB: api.Int(30)}}, contextTar(t), io.Discard)
+	assert.ErrorContains(t, err, "boom")
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, rowBefore, row, "the row is unchanged")
+	assert.Equal(t, 2, row.VCPUs)
+	rootAfter, err := os.Stat(filepath.Join(dir, "rootfs.ext4"))
+	require.NoError(t, err)
+	assert.True(t, os.SameFile(rootBefore, rootAfter))
+	dataAfter, err := os.Stat(filepath.Join(dir, "data.ext4"))
+	require.NoError(t, err)
+	assert.True(t, os.SameFile(dataBefore, dataAfter))
+	assert.Equal(t, int64(20)<<30, dataAfter.Size())
+	assert.NoDirExists(t, filepath.Join(dir, "build"))
+	assert.NotContains(t, f.r.calls(), "docker rmi hvm/1000/demo:user", "the old image still backs the workspace")
+}
+
+func TestRebuildQuotaExcludesOwnSizes(t *testing.T) {
+	f := newFixture(t)
+	f.m = New(f.cfgWith(func(c *Config) { c.Quota = Quota{DiskGiB: 30} }), f.st)
+	f.createWithData(t, 1000, "demo", "/home", 20)
+	_, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Data: &api.DataSpec{SizeGiB: api.Int(20)}}, contextTar(t), io.Discard)
+	require.NoError(t, err)
+	n := len(f.r.calls())
+	_, err = f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Data: &api.DataSpec{SizeGiB: api.Int(25)}}, contextTar(t), io.Discard)
+	require.ErrorIs(t, err, ErrQuota)
+	assert.EqualError(t, err, "quota exceeded: disk_gib: 0 in use, 35 requested, limit 30")
+	assert.Len(t, f.r.calls(), n, "no build was attempted")
+}
+
+func TestRebuildGeneratesMissingHostKey(t *testing.T) {
+	f := newFixture(t)
+	w := f.create(t, 1000, "demo")
+	key := filepath.Join(f.data, "vms", w.ID, "ssh_host_ed25519_key")
+	require.NoError(t, os.Remove(key))
+	require.NoError(t, os.Remove(key+".pub"))
+	_, err := f.m.Start(ctx, 1000, "demo")
+	require.ErrorContains(t, err, "workspace has no host key")
+	got, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo"}, contextTar(t), io.Discard)
+	require.NoError(t, err)
+	assert.FileExists(t, key)
+	assert.FileExists(t, key+".pub")
+	assert.NotEmpty(t, got.HostKey)
+	f.r.show = []string{showActive}
+	started, err := f.m.Start(ctx, 1000, "demo")
+	require.NoError(t, err)
+	assert.Equal(t, "running", started.State)
+}
+
+// specWith returns a defaulted spec named name with the given sizes and,
+// unless mount is "", a data disk of gib GiB mounted there.
+func specWith(t *testing.T, name string, vcpus, memoryMiB, diskGiB int, mount string, gib int) spec.Workspace {
+	t.Helper()
+	sp := spec.Workspace{Name: name, Resources: spec.Resources{VCPUs: vcpus, MemoryMiB: memoryMiB, DiskGiB: diskGiB}}
+	if mount != "" {
+		sp.Data = &spec.Data{Mount: mount, SizeGiB: gib}
+	}
+	sp.ApplyDefaults()
+	require.NoError(t, sp.Validate())
+	return sp
+}
+
+// indexOf returns the index of the first of calls starting with prefix, -1
+// when none does.
+func indexOf(calls []string, prefix string) int {
+	for i, c := range calls {
+		if strings.HasPrefix(c, prefix) {
+			return i
+		}
+	}
+	return -1
+}

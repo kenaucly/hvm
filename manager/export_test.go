@@ -3,6 +3,9 @@ package manager
 import (
 	"testing"
 	"time"
+
+	"github.com/kenaucly/hvm/spec"
+	"github.com/kenaucly/hvm/store"
 )
 
 // ShortenStopTimings sets Stop's default grace and the wait for a killed unit
@@ -32,4 +35,9 @@ func ShortenAgentTimeout(t testing.TB, d time.Duration) {
 // Lock takes ownerUID's workspace lock as an action does.
 func Lock(m *Manager, ownerUID int, name string) (unlock func(), err error) {
 	return m.lock(ownerUID, name)
+}
+
+// PlanUpdate is planUpdate, the diff rebuild and resize share.
+func PlanUpdate(w store.Workspace, sp spec.Workspace) (u store.SpecUpdate, seed, grow bool, err error) {
+	return planUpdate(w, sp)
 }
