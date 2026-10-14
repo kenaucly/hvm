@@ -1,6 +1,7 @@
 package spec
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -81,4 +82,70 @@ func TestApplyDefaults(t *testing.T) {
 	assert.Equal(t, Resources{VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10}, w.Resources)
 	assert.Equal(t, []string{"1.1.1.1"}, w.Network.DNS)
 	assert.Equal(t, "Dockerfile.hvm", w.Build.Dockerfile)
+}
+
+// loadErr writes body to a temp hvm.yaml and loads it.
+func loadErr(t *testing.T, body string) (*Workspace, error) {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "hvm.yaml")
+	require.NoError(t, os.WriteFile(p, []byte(body), 0o644))
+	return Load(p)
+}
+
+// load is loadErr for a body that must load.
+func load(t *testing.T, body string) *Workspace {
+	t.Helper()
+	w, err := loadErr(t, body)
+	require.NoError(t, err)
+	return w
+}
+
+func TestLoadDataDefaults(t *testing.T) {
+	w := load(t, "name: demo\ndata: {}\n")
+	require.NotNil(t, w.Data)
+	assert.Equal(t, Data{Mount: "/home", SizeGiB: 10}, *w.Data)
+}
+
+func TestLoadWithoutDataHasNone(t *testing.T) {
+	assert.Nil(t, load(t, "name: demo\n").Data)
+	assert.Nil(t, load(t, "name: demo\ndata:\n").Data, "a null value is the same as no key")
+}
+
+func TestLoadDataKeepsGiven(t *testing.T) {
+	w := load(t, "name: demo\ndata:\n  mount: /work\n  size_gib: 40\n")
+	require.NotNil(t, w.Data)
+	assert.Equal(t, Data{Mount: "/work", SizeGiB: 40}, *w.Data)
+}
+
+func TestLoadDataRejectsZeroAndUnknownKey(t *testing.T) {
+	_, err := loadErr(t, "name: demo\ndata:\n  size_gib: 0\n")
+	assert.ErrorContains(t, err, "data.size_gib: must not be 0; leave it out for the default")
+	_, err = loadErr(t, "name: demo\ndata:\n  size: 1\n")
+	assert.ErrorContains(t, err, "field size not found in type spec.Data")
+}
+
+func TestCheckMount(t *testing.T) {
+	for _, p := range []string{"/home", "/work", "/srv/data", "/var/lib/docker", "/opt", "/home/dev"} {
+		assert.NoError(t, CheckMount(p), p)
+	}
+	for p, msg := range map[string]string{
+		"home":       `data.mount: must be an absolute path, got "home"`,
+		"/home/":     `data.mount: must be a clean path, got "/home/"`,
+		"/home/../x": `data.mount: must be a clean path, got "/home/../x"`,
+		"/":          "data.mount: must not be /",
+		"/usr":       "data.mount: /usr is a path the image owns",
+		"/usr/local": "data.mount: /usr/local is under /usr, which the image owns",
+		"/lib64/x":   "data.mount: /lib64/x is under /lib64, which the image owns",
+		"/tmp":       "data.mount: /tmp is a path the image owns",
+	} {
+		assert.EqualError(t, CheckMount(p), msg, p)
+	}
+}
+
+func TestValidateData(t *testing.T) {
+	w := Workspace{Name: "demo", Data: &Data{Mount: "/usr", SizeGiB: 2000}}
+	w.ApplyDefaults()
+	err := w.Validate()
+	assert.ErrorContains(t, err, "data.mount: /usr is a path the image owns")
+	assert.ErrorContains(t, err, "data.size_gib: must be 1-1024, got 2000")
 }

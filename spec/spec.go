@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -19,6 +20,7 @@ type Workspace struct {
 	Build     Build     `yaml:"build"`
 	Resources Resources `yaml:"resources"`
 	Network   Network   `yaml:"network"`
+	Data      *Data     `yaml:"data"` // nil without the key or with a null value
 }
 
 // Build locates the Dockerfile the workspace boots from.
@@ -72,6 +74,43 @@ func (r *Resources) UnmarshalYAML(node *yaml.Node) error {
 	return nil
 }
 
+// Data declares the persistent data disk: Mount is where the guest mounts
+// it, SizeGiB its size.
+type Data struct {
+	Mount   string `yaml:"mount"`
+	SizeGiB int    `yaml:"size_gib"`
+}
+
+// UnmarshalYAML decodes a data mapping, refusing a size_gib given as 0 for
+// the reason Resources.UnmarshalYAML gives.
+func (d *Data) UnmarshalYAML(node *yaml.Node) error {
+	var raw struct {
+		Mount   string `yaml:"mount"`
+		SizeGiB *int   `yaml:"size_gib"`
+	}
+	if err := node.Decode(&raw); err != nil {
+		return err
+	}
+	// node.Decode does not know the decoder's KnownFields setting.
+	if node.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(node.Content); i += 2 {
+			switch k := node.Content[i].Value; k {
+			case "mount", "size_gib":
+			default:
+				return fmt.Errorf("line %d: field %s not found in type spec.Data", node.Content[i].Line, k)
+			}
+		}
+	}
+	d.Mount = raw.Mount
+	if raw.SizeGiB != nil {
+		if *raw.SizeGiB == 0 {
+			return errors.New("data.size_gib: must not be 0; leave it out for the default")
+		}
+		d.SizeGiB = *raw.SizeGiB
+	}
+	return nil
+}
+
 // Network configures guest networking.
 type Network struct {
 	DNS []string `yaml:"dns"`
@@ -83,11 +122,16 @@ const (
 	defaultVCPUs      = 2
 	defaultMemoryMiB  = 2048
 	defaultDiskGiB    = 10
+	defaultDataMount  = "/home"
+	defaultDataGiB    = 10
 )
 
 var (
 	defaultDNS  = []string{"1.1.1.1"}
 	namePattern = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,29}[a-z0-9])?$`) // a DNS label of at most 31 characters
+	// imageOwned are the paths the image provides, which a data disk must
+	// neither replace nor sit under.
+	imageOwned = []string{"/etc", "/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/boot", "/dev", "/proc", "/sys", "/run", "/tmp"}
 )
 
 // Load reads the hvm.yaml at path, rejects unknown keys, applies defaults,
@@ -130,7 +174,8 @@ func Load(path string) (*Workspace, error) {
 
 // ApplyDefaults fills every unset field with its default: build context ".",
 // Dockerfile "Dockerfile.hvm", 2 vCPUs, 2048 MiB of memory, a 10 GiB disk and
-// DNS 1.1.1.1.
+// DNS 1.1.1.1. A data key, when present, gets mount /home and a 10 GiB size;
+// without the key the workspace has no data disk.
 func (w *Workspace) ApplyDefaults() {
 	if w.Build.Context == "" {
 		w.Build.Context = defaultContext
@@ -149,6 +194,14 @@ func (w *Workspace) ApplyDefaults() {
 	}
 	if len(w.Network.DNS) == 0 {
 		w.Network.DNS = append([]string(nil), defaultDNS...)
+	}
+	if w.Data != nil {
+		if w.Data.Mount == "" {
+			w.Data.Mount = defaultDataMount
+		}
+		if w.Data.SizeGiB == 0 {
+			w.Data.SizeGiB = defaultDataGiB
+		}
 	}
 }
 
@@ -185,5 +238,34 @@ func (w *Workspace) Validate() error {
 			errs = append(errs, fmt.Errorf("network.dns[%d]: must be an IP address, got %q", i, s))
 		}
 	}
+	if w.Data != nil {
+		if err := CheckMount(w.Data.Mount); err != nil {
+			errs = append(errs, err)
+		}
+		if g := w.Data.SizeGiB; g < 1 || g > 1024 {
+			errs = append(errs, fmt.Errorf("data.size_gib: must be 1-1024, got %d", g))
+		}
+	}
 	return errors.Join(errs...)
+}
+
+// CheckMount returns the data.mount violation for p, or nil.
+func CheckMount(p string) error {
+	switch {
+	case !filepath.IsAbs(p):
+		return fmt.Errorf("data.mount: must be an absolute path, got %q", p)
+	case filepath.Clean(p) != p:
+		return fmt.Errorf("data.mount: must be a clean path, got %q", p)
+	case p == "/":
+		return errors.New("data.mount: must not be /")
+	}
+	for _, owned := range imageOwned {
+		if p == owned {
+			return fmt.Errorf("data.mount: %s is a path the image owns", p)
+		}
+		if strings.HasPrefix(p, owned+"/") {
+			return fmt.Errorf("data.mount: %s is under %s, which the image owns", p, owned)
+		}
+	}
+	return nil
 }

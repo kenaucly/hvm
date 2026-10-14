@@ -50,6 +50,14 @@ type Network struct {
 	DNS []string `json:"dns"`
 }
 
+// DataSpec declares the persistent data disk. The key opts in: a nil
+// DataSpec means no data disk, while an empty Mount or a nil SizeGiB takes
+// the spec package's default.
+type DataSpec struct {
+	Mount   string `json:"mount"`
+	SizeGiB *int   `json:"size_gib,omitempty"`
+}
+
 // CreateSpec is the workspace a create request asks for; an empty Dockerfile
 // or Network and nil Resources fields take the spec package's defaults.
 type CreateSpec struct {
@@ -57,6 +65,7 @@ type CreateSpec struct {
 	Dockerfile string    `json:"dockerfile"` // relative to the context; default "Dockerfile.hvm"
 	Resources  Resources `json:"resources"`
 	Network    Network   `json:"network"`
+	Data       *DataSpec `json:"data,omitempty"` // nil for no data disk
 }
 
 // Workspace is a workspace as the API reports it.
@@ -71,6 +80,8 @@ type Workspace struct {
 	MemoryMiB          int       `json:"memory_mib"`
 	DiskGiB            int       `json:"disk_gib"`
 	DNS                []string  `json:"dns"`
+	DataMount          string    `json:"data_mount"` // the data disk's mount path, "" when the workspace has none
+	DataGiB            int       `json:"data_gib"`   // the data disk's size, 0 when the workspace has none
 	ImageTag           string    `json:"image_tag"`
 	FirecrackerVersion string    `json:"firecracker_version"`
 	KernelPath         string    `json:"kernel_path"`
