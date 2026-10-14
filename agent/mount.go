@@ -6,15 +6,23 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // errUnsupported is what the real resolve, mountinfo and mount return where
 // the agent cannot mount: everywhere but Linux.
 var errUnsupported = errors.New("mount: unsupported on " + runtime.GOOS)
+
+// mountMu serialises Mount across sessions: hvmd resends Setup when a reply
+// is late, and a second session reading the mount table while a slow mount(2)
+// is still running would stack a second mount on the first.
+var mountMu sync.Mutex
 
 // LabelMounter mounts by filesystem label on Linux; elsewhere every Mount
 // fails "mount: unsupported on <GOOS>". Its zero value is the real one; the
@@ -30,8 +38,12 @@ type LabelMounter struct {
 
 // Mount mounts the ext4 filesystem labelled label at path, creating path,
 // and returns nil when path is already mounted from that very device. A path
-// already mounted from another device is an error.
+// already mounted from another device is an error. An existing path is
+// matched against the mount table by its target, symlinks resolved. One
+// Mount runs at a time.
 func (m LabelMounter) Mount(label, path string) error {
+	mountMu.Lock()
+	defer mountMu.Unlock()
 	resolve, mountinfo, mount := m.resolve, m.mountinfo, m.mount
 	if resolve == nil {
 		resolve = resolveLabel
@@ -50,11 +62,17 @@ func (m LabelMounter) Mount(label, path string) error {
 	if err != nil {
 		return fmt.Errorf("label %s: %w", label, err)
 	}
+	target := path
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		target = resolved
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("mount %s: %w", path, err)
+	}
 	r, err := mountinfo()
 	if err != nil {
 		return fmt.Errorf("mount %s: %w", path, err)
 	}
-	src, ok := mountedFrom(r, path)
+	src, ok := mountedFrom(r, target)
 	_ = r.Close()
 	if ok {
 		if src == dev {
@@ -62,10 +80,10 @@ func (m LabelMounter) Mount(label, path string) error {
 		}
 		return fmt.Errorf("mount %s: already mounted from %s", path, src)
 	}
-	if err := os.MkdirAll(path, 0o755); err != nil {
+	if err := os.MkdirAll(target, 0o755); err != nil {
 		return fmt.Errorf("mount %s: %w", path, err)
 	}
-	if err := mount(dev, path); err != nil {
+	if err := mount(dev, target); err != nil {
 		return fmt.Errorf("mount %s: %w", path, err)
 	}
 	return nil
