@@ -1,6 +1,6 @@
 # HVM installation manual
 
-This manual covers the version at commit `7fff135` (phase 4a complete: build,
+This manual covers the first released version (phase 4a complete: build,
 run, `hvm exec`, `hvm ssh`, remote contexts). It installs `hvmd`, the root
 daemon, on one Linux host, and the `hvm` command on that host and optionally
 on your laptop. The [README](../README.md) describes how to use HVM once it
@@ -31,8 +31,8 @@ Software on the host:
 | iproute2 | `iproute2` | tap devices |
 | GNU tar | `tar` | extracting the image into the root disk |
 | mke2fs | `e2fsprogs` | the ext4 root disk |
-| Go 1.24 or newer | `golang-go` | building hvmd, hvm and hvm-agent |
-| git, curl | `git curl ca-certificates` | the repository and the download scripts |
+| Go 1.24 or newer | `golang-go` | building hvmd, hvm and hvm-agent; source build only |
+| git, curl | `git curl ca-certificates` | the repository for a source build, and the download scripts |
 
 On Debian 13 (trixie), the host this version was developed on:
 
@@ -42,9 +42,12 @@ sudo apt-get install -y docker.io docker-buildx nftables iptables iproute2 \
 sudo systemctl enable --now docker
 ```
 
-On Ubuntu 24.04, `golang-go` is 1.22; install Go 1.24 from
-[go.dev/dl](https://go.dev/dl/) instead and put it on root's PATH, since the
-install script runs `go build` as root.
+A release install needs neither Go nor git, so `golang-go` and `git` can be
+left out of that line.
+
+For a source build on Ubuntu 24.04, note that `golang-go` is 1.22. Install
+Go 1.24 from [go.dev/dl](https://go.dev/dl/) instead and put it on root's
+PATH, since the install script runs `go build` as root.
 
 Confirm the buildx default builder works before going on:
 
@@ -68,17 +71,23 @@ Networking facts to know before installing on a shared host:
 - uids and gids 10000 to 26383 are reserved for the jailed VMs. Do not give
   them to users.
 
-## 2. Get the source
+## 2. Get the source (source build only)
+
+A release install skips this step, since the host archive carries
+everything its installer needs.
 
 ```sh
 git clone https://github.com/kenaucly/hvm.git
 cd hvm
-git checkout 7fff135      # or the tag or commit you intend to install
+git checkout vX.Y.Z       # or the tag or commit you intend to install
 ```
 
 Everything below runs from the repository root.
 
-## 3. Install Firecracker and the guest kernel
+## 3. Install Firecracker and the guest kernel (source build only)
+
+The release installer runs these two scripts itself when Firecracker or the
+kernel is missing, so a release install skips this step.
 
 ```sh
 sudo scripts/fetch-firecracker.sh
@@ -96,7 +105,84 @@ kernel.
 
 Both are safe to re-run; they replace what is there.
 
-## 4. Build and install hvmd
+## 4. Install hvmd
+
+There are two ways in. 4a installs a release without a Go toolchain or a
+clone. 4b builds from the clone of step 2, after step 3. Both end in the
+same place, checked under Verify below.
+
+### 4a. Install from a release
+
+The repository's Releases page on GitHub carries one host archive per
+version, `hvm-vX.Y.Z-linux-amd64.tar.gz`, beside `SHA256SUMS` and the
+laptop clients `hvm-cli-vX.Y.Z-<os>-<arch>.tar.gz` of step 7. The repository
+is private, so download the two files in a browser signed in to GitHub, or
+with a token:
+
+```sh
+gh release download vX.Y.Z --repo kenaucly/hvm \
+    --pattern 'hvm-v*-linux-amd64.tar.gz' --pattern SHA256SUMS
+```
+
+The server itself never needs access to the repository. Check the archive
+and copy it to the server:
+
+```sh
+sha256sum -c --ignore-missing SHA256SUMS      # hvm-vX.Y.Z-linux-amd64.tar.gz: OK
+scp hvm-vX.Y.Z-linux-amd64.tar.gz SHA256SUMS me@box:
+```
+
+A Mac without `sha256sum` can skip the first line and run it on the server
+after the copy. Then, on the server:
+
+```sh
+tar xzf hvm-vX.Y.Z-linux-amd64.tar.gz
+cd hvm-vX.Y.Z
+sudo ./install.sh --check     # reports every missing prerequisite at once, changes nothing
+sudo ./install.sh
+```
+
+The archive unpacks to `hvm-vX.Y.Z/`, holding `bin/` with `hvmd`, `hvm` and
+`hvm-agent`, the unit `hvmd.service`, the two fetch scripts of step 3,
+`install.sh` and this manual as `INSTALL.md`.
+
+`install.sh` first checks the host and changes nothing until every check
+passes. It prints one line per problem, all of them in one run, and exits 1:
+
+- `install: run as root`
+- `install: this archive is for x86_64, host is ARCH`
+- `install: /dev/kvm not found; enable KVM`
+- `install: systemd is required`
+- `install: docker with buildx is required`
+- `install: missing: nft mke2fs`, listing whichever of `nft`, `ip`,
+  `mke2fs`, `tar` and `curl` are not on PATH
+
+`--check` stops after these checks. It prints nothing and exits 0 on a
+ready host.
+
+Then the installer copies `hvmd`, `hvm-agent` and `hvm` into `/opt/hvm/bin`
+and links `/usr/local/bin/hvm`. It installs `hvmd.service` as
+`/etc/systemd/system/hvmd.service`. It runs the archive's
+`fetch-firecracker.sh` when `/opt/hvm/bin/firecracker` or
+`/opt/hvm/bin/jailer` is missing, and its `fetch-kernel.sh` when
+`/opt/hvm/vmlinux` is missing. Those downloads come from Firecracker's
+public GitHub release and from Amazon S3, so a first install needs outbound
+HTTPS. Last, it reloads systemd, enables the unit and restarts it.
+
+A Firecracker or kernel that is already there is kept, never replaced. The
+installer says so instead of fetching:
+
+```
+install: keeping /opt/hvm/bin/firecracker; run ./fetch-firecracker.sh to refresh
+install: keeping /opt/hvm/vmlinux; run ./fetch-kernel.sh to refresh
+```
+
+It ends with `hvmd vX.Y.Z installed`, the version read back from the
+installed `hvmd`. The unit starts after `network-online.target` and
+`docker.service`, restarts on failure, and owns `/run/hvm`, where the socket
+lives.
+
+### 4b. Build and install from source
 
 ```sh
 sudo scripts/install.sh
@@ -110,11 +196,11 @@ The script:
 3. installs `contrib/hvmd.service` as `/etc/systemd/system/hvmd.service`;
 4. runs `systemctl daemon-reload`, enables the unit, and restarts it.
 
-It ends with `hvmd <version> installed`. The unit starts after
-`network-online.target` and `docker.service`, restarts on failure, and owns
-`/run/hvm`, where the socket lives.
+It ends with `hvmd <version> installed`. The unit is the same as in 4a.
 
-Verify:
+### Verify
+
+After either way in:
 
 ```sh
 systemctl status hvmd          # active (running)
@@ -128,12 +214,16 @@ needed.
 
 If the unit fails, read `journalctl -u hvmd`. The two refusals seen at start
 are a missing agent (`agent binary: ...`, the install was incomplete) and a
-Firecracker that does not run (`firecracker version: ...`, step 3 did not
-finish). A missing `/dev/kvm` shows up later, as a failed `hvm start`.
+Firecracker that does not run (`firecracker version: ...`, the Firecracker
+download did not finish). A missing `/dev/kvm` shows up later, as a failed
+`hvm start`.
 
 ## 5. First workspace
 
-As any user, from the repository root:
+As any user, from the repository root. A release install has no
+repository on the host: take `examples/ubuntu` from the release's source
+code archive on the same Releases page, copy it to the host, and run the
+commands from the directory holding `examples/`.
 
 ```sh
 hvm create -f examples/ubuntu/hvm.yaml   # builds ubuntu:24.04 with a hello service; the build streams
@@ -168,7 +258,7 @@ and point the editor's remote-SSH feature at `demo.default.hvm`.
 | `--socket` | `/run/hvm/hvmd.sock` | the API socket |
 | `--data-dir` | `/var/lib/hvm` | database, keys, root disks, logs |
 | `--kernel` | `/opt/hvm/vmlinux` | guest kernel |
-| `--firecracker`, `--jailer` | under `/opt/hvm/bin` | the binaries from step 3 |
+| `--firecracker`, `--jailer` | under `/opt/hvm/bin` | the binaries fetched in step 3 or by the release installer |
 | `--agent` | `/opt/hvm/bin/hvm-agent` | the guest agent baked into every image |
 | `--poll-interval` | `2s` | how often running VMs are checked |
 | `--max-context` | 1 GiB | build context size limit |
@@ -198,15 +288,28 @@ each workspace's `hvm.yaml` under `resources`, not on the daemon.
 ## 7. The `hvm` command on a laptop
 
 The daemon is driven over ssh from any machine with the `hvm` binary and an
-ssh client. Build the client for the laptop from the repository root, at the
-same commit as the host:
+ssh client. The first option is the client archive from the same release as
+the host, `hvm-cli-vX.Y.Z-<os>-<arch>.tar.gz`, with `<os>-<arch>` one of
+`darwin-arm64`, `darwin-amd64`, `linux-amd64` and `linux-arm64`. It holds a
+single file, `hvm`:
+
+```sh
+tar xzf hvm-cli-vX.Y.Z-darwin-arm64.tar.gz -C ~/bin    # or any directory on PATH
+hvm --version                                         # hvm vX.Y.Z, no daemon needed
+```
+
+The release binaries are not signed. If macOS refuses to open `hvm`, clear
+the download flag with `xattr -d com.apple.quarantine ~/bin/hvm`.
+
+The second option is to build the client from the repository root, at the
+same tag or commit as the host:
 
 ```sh
 GOOS=darwin GOARCH=arm64 go build -o hvm ./cmd/hvm    # Apple silicon
 GOOS=linux  GOARCH=amd64 go build -o hvm ./cmd/hvm    # a Linux laptop
 ```
 
-Copy it onto the laptop's PATH, then, with an ssh login on the host that
+Copy it onto the laptop's PATH. Then, with an ssh login on the host that
 works without prompting:
 
 ```sh
@@ -230,19 +333,35 @@ Host box
 
 `hvm` must be on sshd's PATH on the host, which the `/usr/local/bin` link
 from step 4 ensures. A laptop binary older than the host's hvmd is refused;
-rebuild it after every host upgrade.
+download or rebuild it after every host upgrade.
 
 ## 8. Upgrading
 
+From a release, copy the new host archive to the server as in 4a, unpack it
+and run its installer:
+
 ```sh
-cd hvm && git pull          # or checkout the new commit
+tar xzf hvm-vX.Y.Z-linux-amd64.tar.gz
+cd hvm-vX.Y.Z
+sudo ./install.sh
+```
+
+It replaces the binaries and the unit and restarts hvmd. It keeps the
+installed kernel and Firecracker and prints the two `keeping` lines. To
+refresh them, run the two fetch scripts from the archive when wanted, as
+shown below.
+
+From source:
+
+```sh
+cd hvm && git pull          # or checkout the new tag or commit
 sudo scripts/install.sh
 ```
 
-Then rebuild any laptop clients (step 7). Running workspaces keep running
-across the restart, with the agent they were built with; an agent upgrade
-reaches a workspace only when it is re-created (rebuild in place is a 4b
-feature).
+Then download or rebuild any laptop clients (step 7). Running workspaces
+keep running across the restart, with the agent they were built with; an
+agent upgrade reaches a workspace only when it is re-created (rebuild in
+place is a phase 4b feature).
 
 Workspaces created by a version before this one (phase 4a-2) have no ssh
 host key and will not start after the upgrade: `hvm start` fails at once
@@ -251,9 +370,16 @@ Remove them with `hvm rm --force NAME` and create them again. A pre-4a
 workspace that was running during the upgrade stays `running`, but every exec
 fails with `guest unreachable: protocol 1 not supported` until it is stopped.
 
-Firecracker and the kernel are upgraded by re-running the two fetch scripts;
-restart hvmd afterwards, and restart workspaces to boot them on the new
-kernel.
+Firecracker and the kernel are upgraded by re-running the two fetch scripts,
+from the release directory or from the repository:
+
+```sh
+sudo ./fetch-firecracker.sh       # scripts/fetch-firecracker.sh in a clone
+sudo ./fetch-kernel.sh            # scripts/fetch-kernel.sh in a clone
+sudo systemctl restart hvmd
+```
+
+Restart workspaces afterwards to boot them on the new kernel.
 
 ## 9. Uninstalling
 
@@ -279,9 +405,13 @@ are theirs to delete.
 
 ## 10. Troubleshooting
 
+- **`install.sh` stops with `install: docker with buildx is required`.**
+  The installer runs as root, so the root user's Docker must work, not only
+  yours. `sudo docker buildx version` must succeed; install `docker-buildx`
+  and start Docker as in step 1.
 - **`hvm create` fails with a Docker error.** Run `sudo docker buildx ls`;
-  the build uses the `default` builder with the docker driver. hvmd runs as
-  root, so the root user's Docker must work, not only yours.
+  the build uses the `default` builder with the docker driver, through
+  root's Docker, since hvmd runs as root.
 - **`hvm start` fails with `agent: sshd did not answer within 30s`.** The
   image's sshd never came up. `hvm logs demo` shows the boot; a custom image
   that masks or removes `ssh.service` cannot be used with `hvm ssh`.

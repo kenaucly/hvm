@@ -10,9 +10,9 @@ workspaces.
 ## Requirements
 
 A Linux x86_64 host with `/dev/kvm`, systemd, cgroup v2, root access, Docker
-with buildx, nftables, iproute2, GNU `tar`, `mke2fs` and Go 1.24, plus
-`iptables` where Docker is installed (guest traffic is let through its
-DOCKER-USER chain). Workspaces boot Debian and Ubuntu images only.
+with buildx, nftables, iproute2, GNU `tar`, `mke2fs`, `curl` and, for a
+source build, Go 1.24, plus `iptables` where Docker is installed (guest
+traffic is let through its DOCKER-USER chain). Workspaces boot Debian and Ubuntu images only.
 
 [docs/INSTALL.md](docs/INSTALL.md) is the full installation manual, with
 host requirements, daemon configuration, upgrading and uninstalling.
@@ -27,6 +27,11 @@ sudo scripts/fetch-kernel.sh        # newest Firecracker CI kernel (>= 6.18) -> 
 Both scripts are safe to re-run.
 
 ## Install hvmd
+
+Releases on the repository's Releases page carry a host archive whose
+`install.sh` does everything this section and the one above describe
+without a Go toolchain, and client archives for laptops;
+[docs/INSTALL.md](docs/INSTALL.md) has the steps.
 
 ```sh
 sudo scripts/install.sh
@@ -51,7 +56,8 @@ workspace the user has, running or stopped; a create that would pass one fails
 with `quota exceeded`. `--max-sessions` (32 by default, 0 for unlimited) caps
 the exec and connect sessions one user may have open at once across their
 workspaces; a session past the cap fails with
-`quota exceeded: sessions: 32 open`.
+`quota exceeded: sessions: 32 open`. `--version` prints `hvmd <version>` and
+exits.
 
 ## Use the CLI
 
@@ -72,6 +78,7 @@ hvm stop demo                            # --grace 10s before it is killed
 hvm rm demo                              # --force stops it first
 hvm inspect demo                         # one workspace as JSON
 hvm version                              # hvm, hvmd, firecracker, kernel
+hvm --version                            # the client's own version, no daemon needed
 hvm context add box ssh://me@box [--user NAME]  # a remote host; see "Use from a laptop"
 hvm context use box                      # make it current; use default goes back to the local socket
 hvm context rm box                       # forget it; the current context falls back to default
@@ -134,14 +141,15 @@ without a host key, and exits 1 after printing the others.
 
 ## Use from a laptop
 
-Build `hvm` for the laptop from the repository root,
+Take `hvm` for the laptop from a release's client archive, as
+[docs/INSTALL.md](docs/INSTALL.md) describes, or build it from the
+repository root,
 
 ```sh
 GOOS=darwin GOARCH=arm64 go build -o hvm ./cmd/hvm   # or the laptop's Linux arch
 ```
 
-then point it at a host where `scripts/install.sh` has run and sshd lets you
-in:
+then point it at a host where hvmd is installed and sshd lets you in:
 
 ```sh
 hvm context add box ssh://me@box
@@ -161,8 +169,8 @@ stanza through `box` log in as `dev`; a user with whitespace or a control
 character fails with `hvm: invalid user "a b"` and exit 2. A `default:` entry
 under `contexts:` in `contexts.yaml` with only `user:` set does the same for
 the local host.
-Rebuild the laptop's `hvm` whenever the host is upgraded: hvmd refuses an
-older one at the exec upgrade.
+Download or rebuild the laptop's `hvm` whenever the host is upgraded: hvmd
+refuses an older one at the exec upgrade.
 Contexts live in `~/.config/hvm/contexts.yaml` (`$XDG_CONFIG_HOME/hvm/` when
 set). The URL may carry a port (`ssh://me@box:2222`); identities, jump hosts
 and anything else belong in `~/.ssh/config` under a host alias.
