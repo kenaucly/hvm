@@ -45,13 +45,15 @@ RUN systemctl enable hvm-agent
 // The requirements are systemd, networkd, serial autologin, sshd with the
 // hvm.conf drop-in and the guest's host key, and the hvm-agent guest agent
 // and its unit. defaultUser may be a name or a uid; getent resolves it at
-// build time, and one with no passwd entry fails the build.
+// build time, and one with no passwd entry fails the build. One that
+// resolves to root, such as "0", gets no extra file: root's is already in
+// place, and install refuses to copy a file onto itself.
 func ProvisionDockerfile(baseRef, defaultUser string) string {
 	userLine := ""
 	if defaultUser != "" && defaultUser != "root" {
 		userLine = "RUN u=$(getent passwd " + shellquote.Quote(defaultUser) + ") || { echo " +
 			shellquote.Quote(`hvm: default user "`+defaultUser+`" does not exist in the image`) +
-			` >&2; exit 1; }; install -m 0644 /etc/ssh/authorized_keys.d/root "/etc/ssh/authorized_keys.d/${u%%:*}"` + "\n"
+			` >&2; exit 1; }; n=${u%%:*}; [ "$n" = root ] || install -m 0644 /etc/ssh/authorized_keys.d/root "/etc/ssh/authorized_keys.d/$n"` + "\n"
 	}
 	return strings.NewReplacer("{{baseRef}}", baseRef, "{{userLine}}", userLine).Replace(provisionTemplate)
 }

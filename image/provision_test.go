@@ -27,8 +27,16 @@ func TestProvisionDockerfileInstallsSSHD(t *testing.T) {
 
 func TestProvisionDockerfileAuthorizesDefaultUser(t *testing.T) {
 	df := image.ProvisionDockerfile("hvm-build/demo:user", "vscode")
-	assert.Contains(t, df, "/etc/ssh/authorized_keys.d/root\nRUN u=$(getent passwd 'vscode') || { echo 'hvm: default user \"vscode\" does not exist in the image' >&2; exit 1; }; install -m 0644 /etc/ssh/authorized_keys.d/root \"/etc/ssh/authorized_keys.d/${u%%:*}\"\nCOPY hvm-agent")
+	assert.Contains(t, df, "/etc/ssh/authorized_keys.d/root\nRUN u=$(getent passwd 'vscode') || { echo 'hvm: default user \"vscode\" does not exist in the image' >&2; exit 1; }; n=${u%%:*}; [ \"$n\" = root ] || install -m 0644 /etc/ssh/authorized_keys.d/root \"/etc/ssh/authorized_keys.d/$n\"\nCOPY hvm-agent")
 	df = image.ProvisionDockerfile("hvm-build/demo:user", "1001")
 	assert.Contains(t, df, "getent passwd '1001'")
 	assert.Contains(t, df, `default user "1001" does not exist in the image`)
+}
+
+// TestProvisionDockerfileSkipsRootAlias pins the guard that keeps a uid-0
+// default user such as "0" from copying root's file onto itself, which
+// GNU install refuses.
+func TestProvisionDockerfileSkipsRootAlias(t *testing.T) {
+	df := image.ProvisionDockerfile("hvm-build/demo:user", "0")
+	assert.Contains(t, df, "RUN u=$(getent passwd '0') || { echo 'hvm: default user \"0\" does not exist in the image' >&2; exit 1; }; n=${u%%:*}; [ \"$n\" = root ] || install -m 0644 /etc/ssh/authorized_keys.d/root \"/etc/ssh/authorized_keys.d/$n\"\n")
 }
