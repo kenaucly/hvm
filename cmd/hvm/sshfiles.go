@@ -1,12 +1,14 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode"
 
 	"github.com/kenaucly/hvm/api"
 	"github.com/kenaucly/hvm/contexts"
@@ -106,6 +108,24 @@ func writeKnownHost(dir, alias, hostKey string) (string, error) {
 		return "", fmt.Errorf("%s: %w", path, err)
 	}
 	return path, nil
+}
+
+// loginUser returns the user to log into ws as, override when set, else
+// ws.DefaultUser. It refuses the values that would add lines to an ssh config
+// stanza or to known_hosts: a user with whitespace or a control character,
+// and a host key with a carriage return or a line feed.
+func loginUser(ws api.Workspace, override string) (string, error) {
+	user := cmp.Or(override, ws.DefaultUser)
+	if strings.ContainsFunc(user, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
+		if override == "" {
+			return "", fmt.Errorf("workspace %s has an invalid default user %q", ws.Name, user)
+		}
+		return "", fmt.Errorf("invalid user %q", user)
+	}
+	if strings.ContainsAny(ws.HostKey, "\r\n") {
+		return "", fmt.Errorf("workspace %s has an invalid host key", ws.Name)
+	}
+	return user, nil
 }
 
 // proxyCommand returns the ProxyCommand for name: hvm's absolute path, then

@@ -22,10 +22,21 @@ var execve = syscall.Exec
 // ProxyCommand runs; a var so tests can replace it.
 var executable = os.Executable
 
+// sshLabel names ep in hvm's ssh files: the context's name, with "-UID"
+// appended under --owner, so another owner's key and host names never mix
+// with the caller's own. It is the directory of the identity and the middle
+// of the alias.
+func sshLabel(ep *endpoint) string {
+	if ep.owner != "" {
+		return ep.name + "-" + ep.owner
+	}
+	return ep.name
+}
+
 // sshAlias is the ssh host name of workspace name on ep:
-// NAME.<endpoint>.hvm, the key of its known_hosts line.
+// NAME.<label>.hvm, the key of its known_hosts line.
 func sshAlias(ep *endpoint, name string) string {
-	return name + "." + ep.name + ".hvm"
+	return name + "." + sshLabel(ep) + ".hvm"
 }
 
 // errNoHostKey reports a workspace created before hvm gave workspaces an
@@ -61,6 +72,10 @@ func sshCmd(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.
 	if ws.HostKey == "" {
 		return errNoHostKey(name)
 	}
+	login, err := loginUser(ws, cmp.Or(*user, ep.user))
+	if err != nil {
+		return err
+	}
 	ssh, err := osexec.LookPath("ssh")
 	if err != nil {
 		return errors.New("ssh not found in PATH")
@@ -73,7 +88,7 @@ func sshCmd(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.
 	if err != nil {
 		return err
 	}
-	identity, err := ensureIdentity(dir, ep.name, func() (api.SSHKey, error) { return ep.client.SSHKey(ctx) })
+	identity, err := ensureIdentity(dir, sshLabel(ep), func() (api.SSHKey, error) { return ep.client.SSHKey(ctx) })
 	if err != nil {
 		return err
 	}
@@ -82,7 +97,7 @@ func sshCmd(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.
 	if err != nil {
 		return err
 	}
-	argv := append([]string{"ssh"}, sshArgs(proxyCommand(hvm, ep, name), alias, known, identity, cmp.Or(*user, ep.user, ws.DefaultUser))...)
+	argv := append([]string{"ssh"}, sshArgs(proxyCommand(hvm, ep, name), alias, known, identity, login)...)
 	argv = append(append(argv, alias), extra...)
 	// A context's tunnel must not outlive hvm as ssh's orphan.
 	ep.client.Close()
@@ -95,11 +110,17 @@ func sshCmd(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.
 // sshConfig prints a ~/.ssh/config stanza for each named workspace, or for
 // every workspace when none is named, separated by blank lines, writing the
 // owner's key and the host keys the stanzas name. A workspace without a host
-// key is reported on stderr and skipped, and makes the command exit 1 once
-// the others are printed.
+// key, or with a default user or host key loginUser refuses, is reported on
+// stderr and skipped, and makes the command exit 1 once the others are
+// printed; an invalid context user fails the command at once.
 func sshConfig(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.Writer) error {
 	names, err := parseArgs(newFlagSet("ssh-config", stderr), args, -1, stderr)
 	if err != nil {
+		return err
+	}
+	// An invalid context user fails the command before anything is listed;
+	// an empty workspace leaves only the user to check.
+	if _, err := loginUser(api.Workspace{}, ep.user); err != nil {
 		return err
 	}
 	var list []api.Workspace
@@ -131,8 +152,14 @@ func sshConfig(ctx context.Context, ep *endpoint, args []string, stdout, stderr 
 			skipped = true
 			continue
 		}
+		user, err := loginUser(ws, ep.user)
+		if err != nil {
+			fmt.Fprintf(stderr, "hvm: %v\n", err)
+			skipped = true
+			continue
+		}
 		if identity == "" {
-			if identity, err = ensureIdentity(dir, ep.name, func() (api.SSHKey, error) { return ep.client.SSHKey(ctx) }); err != nil {
+			if identity, err = ensureIdentity(dir, sshLabel(ep), func() (api.SSHKey, error) { return ep.client.SSHKey(ctx) }); err != nil {
 				return err
 			}
 		}
@@ -144,7 +171,7 @@ func sshConfig(ctx context.Context, ep *endpoint, args []string, stdout, stderr 
 		if printed > 0 {
 			fmt.Fprintln(stdout)
 		}
-		fmt.Fprint(stdout, stanza(proxyCommand(hvm, ep, ws.Name), alias, known, identity, cmp.Or(ep.user, ws.DefaultUser)))
+		fmt.Fprint(stdout, stanza(proxyCommand(hvm, ep, ws.Name), alias, known, identity, user))
 		printed++
 	}
 	if skipped {

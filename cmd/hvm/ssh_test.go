@@ -156,7 +156,8 @@ func TestSSHDefaultContextIsPinned(t *testing.T) {
 }
 
 func TestSSHOwnerIsPassedToTheProxy(t *testing.T) {
-	getenv, _ := remoteEnv(t, nil)
+	getenv, path := remoteEnv(t, nil)
+	cfgDir := filepath.Dir(filepath.Dir(path))
 	mux := sshMux(demoWS, testKey, new(int32))
 	var owner string
 	sock := stubServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -170,8 +171,23 @@ func TestSSHOwnerIsPassedToTheProxy(t *testing.T) {
 	hvm, _ := os.Executable()
 	code, _, errb := runHVM(getenv, "--socket", sock, "--owner", "1000", "ssh", "demo")
 	require.Equal(t, 0, code, errb)
-	assert.Equal(t, "ProxyCommand="+hvm+" --socket "+sock+" --owner 1000 dial-guest demo", rec.argv[2])
 	assert.Equal(t, "1000", owner)
+	// Another owner's key and host names are kept apart from the caller's own.
+	identity := filepath.Join(cfgDir, "hvm", "ssh", "default-1000", "id_ed25519")
+	known := filepath.Join(cfgDir, "hvm", "ssh", "known_hosts")
+	assert.Equal(t, "ProxyCommand="+hvm+" --socket "+sock+" --owner 1000 dial-guest demo", rec.argv[2])
+	assert.Equal(t, "HostKeyAlias=demo.default-1000.hvm", rec.argv[4])
+	assert.Equal(t, identity, rec.argv[slices.Index(rec.argv, "-i")+1])
+	assert.Equal(t, "demo.default-1000.hvm", rec.argv[len(rec.argv)-1])
+	assert.FileExists(t, identity)
+	b, _ := os.ReadFile(known)
+	assert.Equal(t, "demo.default-1000.hvm ssh-ed25519 AAAAHOST hvm host 1a2b\n", string(b))
+
+	code, out, errb := runHVM(getenv, "--socket", sock, "--owner", "1000", "ssh-config", "demo")
+	require.Equal(t, 0, code, errb)
+	assert.True(t, strings.HasPrefix(out, "Host demo.default-1000.hvm\n"), out)
+	assert.Contains(t, out, "    HostKeyAlias demo.default-1000.hvm\n")
+	assert.Contains(t, out, "    IdentityFile "+identity+"\n")
 }
 
 func TestSSHErrors(t *testing.T) {
@@ -184,6 +200,11 @@ func TestSSHErrors(t *testing.T) {
 		"stopped":     {api.Workspace{Name: "demo", State: "stopped", HostKey: "k"}, []string{"ssh", "demo"}, true, "hvm: workspace is stopped\n"},
 		"no host key": {api.Workspace{Name: "demo", State: "running"}, []string{"ssh", "demo"}, true, "hvm: workspace demo has no host key; re-create it\n"},
 		"no ssh":      {demoWS, []string{"ssh", "demo"}, false, "hvm: ssh not found in PATH\n"},
+		"bad default user": {api.Workspace{Name: "demo", State: "running", DefaultUser: "x\n    ProxyCommand true", HostKey: "ssh-ed25519 AAAAHOST"}, []string{"ssh", "demo"}, true,
+			"hvm: workspace demo has an invalid default user \"x\\n    ProxyCommand true\"\n"},
+		"bad host key": {api.Workspace{Name: "demo", State: "running", DefaultUser: "root", HostKey: "ssh-ed25519 AAAAHOST\n* ssh-ed25519 AAAAEVIL"}, []string{"ssh", "demo"}, true,
+			"hvm: workspace demo has an invalid host key\n"},
+		"bad --user": {demoWS, []string{"ssh", "--user", "a b", "demo"}, true, "hvm: invalid user \"a b\"\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			getenv, cfgDir, sock := sshEnv(t, tc.ws, testKey, new(int32), nil)
@@ -199,6 +220,7 @@ func TestSSHErrors(t *testing.T) {
 			assert.Empty(t, out)
 			assert.Nil(t, rec.argv, "ssh was not run")
 			assert.NoFileExists(t, filepath.Join(cfgDir, "hvm", "ssh", "known_hosts"))
+			assert.NoFileExists(t, filepath.Join(cfgDir, "hvm", "ssh", "default", "id_ed25519"))
 		})
 	}
 	getenv, _, sock := sshEnv(t, demoWS, testKey, new(int32), nil)
@@ -236,15 +258,44 @@ func TestSSHConfigPrintsStanzas(t *testing.T) {
 }
 
 func TestSSHConfigSkipsWorkspacesWithoutHostKey(t *testing.T) {
-	getenv, cfgDir, sock := sshEnv(t, api.Workspace{Name: "old", State: "running", DefaultUser: "root"}, testKey, new(int32), nil)
-	code, out, errb := runHVM(getenv, "--socket", sock, "ssh-config")
+	for name, tc := range map[string]struct {
+		ws  api.Workspace
+		msg string
+	}{
+		"no host key":      {api.Workspace{Name: "old", State: "running", DefaultUser: "root"}, "hvm: workspace old has no host key; re-create it\n"},
+		"bad default user": {api.Workspace{Name: "old", State: "running", DefaultUser: "x\n    ProxyCommand true", HostKey: "ssh-ed25519 AAAAOLD"}, "hvm: workspace old has an invalid default user \"x\\n    ProxyCommand true\"\n"},
+		"bad host key":     {api.Workspace{Name: "old", State: "running", DefaultUser: "root", HostKey: "ssh-ed25519 AAAAOLD\r\n* ssh-ed25519 AAAAEVIL"}, "hvm: workspace old has an invalid host key\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			getenv, cfgDir, sock := sshEnv(t, tc.ws, testKey, new(int32), nil)
+			code, out, errb := runHVM(getenv, "--socket", sock, "ssh-config")
+			assert.Equal(t, 1, code)
+			assert.Equal(t, tc.msg, errb)
+			assert.True(t, strings.HasPrefix(out, "Host other.default.hvm\n"), out)
+			assert.Equal(t, 1, strings.Count(out, "Host "))
+			assert.NotContains(t, out, "Host old")
+			assert.NotContains(t, out, "ProxyCommand true")
+			b, _ := os.ReadFile(filepath.Join(cfgDir, "hvm", "ssh", "known_hosts"))
+			assert.Equal(t, "other.default.hvm ssh-ed25519 AAAAOTHER\n", string(b))
+		})
+	}
+}
+
+// An invalid context user fails ssh-config before anything is printed or
+// written.
+func TestSSHConfigInvalidUserFails(t *testing.T) {
+	getenv, cfgDir, sock := sshEnv(t, demoWS, testKey, new(int32), nil)
+	orig := defaultSocket
+	defaultSocket = sock
+	t.Cleanup(func() { defaultSocket = orig })
+	path := filepath.Join(cfgDir, "hvm", "contexts.yaml")
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	require.NoError(t, os.WriteFile(path, []byte("contexts:\n  default:\n    user: \"a b\"\n"), 0o600))
+	code, out, errb := runHVM(getenv, "ssh-config")
 	assert.Equal(t, 1, code)
-	assert.Equal(t, "hvm: workspace old has no host key; re-create it\n", errb)
-	assert.True(t, strings.HasPrefix(out, "Host other.default.hvm\n"), out)
-	assert.Equal(t, 1, strings.Count(out, "Host "))
-	assert.NotContains(t, out, "Host old")
-	b, _ := os.ReadFile(filepath.Join(cfgDir, "hvm", "ssh", "known_hosts"))
-	assert.Equal(t, "other.default.hvm ssh-ed25519 AAAAOTHER\n", string(b))
+	assert.Equal(t, "hvm: invalid user \"a b\"\n", errb)
+	assert.Empty(t, out)
+	assert.NoFileExists(t, filepath.Join(cfgDir, "hvm", "ssh", "known_hosts"))
 }
 
 func TestSSHConfigNoWorkspaces(t *testing.T) {
