@@ -16,12 +16,24 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// fakeLookup maps "", "root" and "dev" to the test process's own uid and
-// gid, so Chown succeeds unprivileged, and fails any other name. It records
-// every name it was asked for.
+// The ids the fake lookup gives dev.
+const devUID, devGID = 2001, 3001
+
+// fakeLookup maps "" and "root" to 0 and "dev" to devUID and devGID, and
+// fails any other name. It records every name it was asked for and, as the
+// chown of the writer, every owner set, without changing any, so the tests
+// run unprivileged.
 type fakeLookup struct {
-	mu    sync.Mutex
-	names []string
+	mu     sync.Mutex
+	names  []string
+	chowns []chownCall
+}
+
+// chownCall is an owner set on dir itself, or on a file in dir when file.
+type chownCall struct {
+	dir      string
+	file     bool
+	uid, gid int
 }
 
 func (l *fakeLookup) lookup(name string) (int, int, error) {
@@ -29,10 +41,27 @@ func (l *fakeLookup) lookup(name string) (int, int, error) {
 	l.names = append(l.names, name)
 	l.mu.Unlock()
 	switch name {
-	case "", "root", "dev":
-		return os.Getuid(), os.Getgid(), nil
+	case "", "root":
+		return 0, 0, nil
+	case "dev":
+		return devUID, devGID, nil
 	}
 	return 0, 0, fmt.Errorf("user %s: unknown user", name)
+}
+
+func (l *fakeLookup) chown(f *os.File, uid, gid int) error {
+	fi, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	c := chownCall{dir: f.Name(), uid: uid, gid: gid}
+	if !fi.IsDir() {
+		c.dir, c.file = filepath.Dir(f.Name()), true
+	}
+	l.mu.Lock()
+	l.chowns = append(l.chowns, c)
+	l.mu.Unlock()
+	return nil
 }
 
 func yes(string) (bool, error) { return true, nil }
@@ -43,7 +72,7 @@ func secretsUnder(t *testing.T) (agent.RunSecrets, string, *fakeLookup) {
 	t.Helper()
 	root := filepath.Join(t.TempDir(), "hvm")
 	l := &fakeLookup{}
-	return agent.NewRunSecrets(root, yes, l.lookup), root, l
+	return agent.NewRunSecrets(root, yes, l.lookup, l.chown), root, l
 }
 
 // names returns the sorted names in dir.
@@ -90,10 +119,17 @@ func TestWriteSecretsCreatesFiles(t *testing.T) {
 	b, err = os.ReadFile(filepath.Join(root, "env"))
 	require.NoError(t, err)
 	assert.Equal(t, "export TOKEN='a'\\''b\nc'\n", string(b))
-	assertMode(t, filepath.Join(root, "env"), 0o400)
+	assertMode(t, filepath.Join(root, "env"), 0o440)
 	assert.Equal(t, []string{"env", "secrets"}, names(t, root), "no temporary file is left")
 
 	assert.Equal(t, []string{"dev"}, l.names)
+	secrets := filepath.Join(root, "secrets")
+	assert.Equal(t, []chownCall{
+		{dir: secrets, uid: devUID, gid: devGID},
+		{dir: secrets, file: true, uid: devUID, gid: devGID},
+		{dir: secrets, file: true, uid: devUID, gid: devGID},
+		{dir: root, file: true, uid: 0, gid: devGID},
+	}, l.chowns, "the directory and the secret files are dev's; the env file is root's, group dev")
 }
 
 func TestWriteSecretsReplacesAndRemoves(t *testing.T) {
@@ -138,14 +174,14 @@ func TestWriteSecretsNotTmpfs(t *testing.T) {
 	l := &fakeLookup{}
 	var asked string
 	no := func(dir string) (bool, error) { asked = dir; return false, nil }
-	err := agent.NewRunSecrets(root, no, l.lookup).WriteSecrets("dev", []wire.Secret{{Name: "TOKEN", Value: []byte("t")}})
+	err := agent.NewRunSecrets(root, no, l.lookup, l.chown).WriteSecrets("dev", []wire.Secret{{Name: "TOKEN", Value: []byte("t")}})
 	assert.EqualError(t, err, "/run is not a tmpfs")
 	assert.Equal(t, filepath.Dir(root), asked, "the check is on Root's parent")
 	_, err = os.Stat(root)
 	assert.ErrorIs(t, err, os.ErrNotExist, "nothing is created")
 
 	failing := func(string) (bool, error) { return false, errors.New("statfs /run: permission denied") }
-	err = agent.NewRunSecrets(root, failing, l.lookup).WriteSecrets("dev", nil)
+	err = agent.NewRunSecrets(root, failing, l.lookup, l.chown).WriteSecrets("dev", nil)
 	assert.EqualError(t, err, "statfs /run: permission denied")
 	_, err = os.Stat(root)
 	assert.ErrorIs(t, err, os.ErrNotExist)
@@ -154,7 +190,7 @@ func TestWriteSecretsNotTmpfs(t *testing.T) {
 func TestWriteSecretsUnknownUser(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "hvm")
 	// The real lookup, through the test host's passwd file.
-	err := agent.NewRunSecrets(root, yes, nil).WriteSecrets("nobody2", []wire.Secret{{Name: "TOKEN", Value: []byte("t")}})
+	err := agent.NewRunSecrets(root, yes, nil, nil).WriteSecrets("nobody2", []wire.Secret{{Name: "TOKEN", Value: []byte("t")}})
 	assert.EqualError(t, err, "user nobody2: unknown user")
 	_, err = os.Stat(root)
 	assert.ErrorIs(t, err, os.ErrNotExist, "nothing is created")

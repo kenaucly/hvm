@@ -44,6 +44,9 @@ type RunSecrets struct {
 	// lookup resolves a user to its uid and gid; nil means the guest's
 	// passwd file through lookupUser.
 	lookup func(user string) (uid, gid int, err error)
+	// chown sets the owner of an open file or directory; nil means
+	// f.Chown.
+	chown func(f *os.File, uid, gid int) error
 }
 
 // WriteSecrets checks that Root's parent is a tmpfs before anything else,
@@ -52,9 +55,11 @@ type RunSecrets struct {
 // one 0400 file per secret in it, owned by user, each replaced by rename so
 // a rotated value is never missing or half-written. Regular files in
 // Root/secrets the set does not name are removed; directories and symlinks
-// are left alone. The exported secrets go to Root/env, 0400 and owned by
-// user, one EnvLine each; with none, Root/env is removed. It holds setupMu
-// for its whole run.
+// are left alone. The exported secrets go to Root/env, one EnvLine each,
+// owned by root with user's group and mode 0440: user reads and sources it
+// but cannot change it, since root login shells source it and every exec,
+// root's included, takes its variables. With none, Root/env is removed. It
+// holds setupMu for its whole run.
 func (s RunSecrets) WriteSecrets(user string, secrets []wire.Secret) error {
 	setupMu.Lock()
 	defer setupMu.Unlock()
@@ -67,6 +72,10 @@ func (s RunSecrets) WriteSecrets(user string, secrets []wire.Secret) error {
 	}
 	if lookup == nil {
 		lookup = lookupIDs
+	}
+	chown := s.chown
+	if chown == nil {
+		chown = (*os.File).Chown
 	}
 
 	tmpfs, err := isTmpfs(filepath.Dir(root))
@@ -93,14 +102,14 @@ func (s RunSecrets) WriteSecrets(user string, secrets []wire.Secret) error {
 	if err := makeDir(dir, 0o700); err != nil {
 		return fmt.Errorf("secrets: %w", err)
 	}
-	if err := os.Chown(dir, uid, gid); err != nil {
+	if err := chownPath(dir, func(f *os.File) error { return chown(f, uid, gid) }); err != nil {
 		return fmt.Errorf("secrets: %w", err)
 	}
 
 	keep := make(map[string]bool, len(secrets))
 	var env strings.Builder
 	for _, sec := range secrets {
-		if err := replaceFile(dir, sec.Name, sec.Value, uid, gid); err != nil {
+		if err := replaceFile(dir, sec.Name, sec.Value, 0o400, func(f *os.File) error { return chown(f, uid, gid) }); err != nil {
 			return fmt.Errorf("secret %s: write: %w", sec.Name, err)
 		}
 		keep[sec.Name] = true
@@ -110,7 +119,7 @@ func (s RunSecrets) WriteSecrets(user string, secrets []wire.Secret) error {
 	}
 
 	if env.Len() > 0 {
-		if err := replaceFile(root, "env", []byte(env.String()), uid, gid); err != nil {
+		if err := replaceFile(root, "env", []byte(env.String()), 0o440, func(f *os.File) error { return chown(f, 0, gid) }); err != nil {
 			return fmt.Errorf("secrets env: write: %w", err)
 		}
 	} else if err := os.Remove(filepath.Join(root, "env")); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -141,11 +150,21 @@ func makeDir(dir string, perm os.FileMode) error {
 	return os.Chmod(dir, perm)
 }
 
-// replaceFile writes data to dir/name, mode 0400 and owned by uid and gid,
-// through a temporary file in dir renamed over it. An error leaves no
+// chownPath opens path, a directory, and sets its owner through chown.
+func chownPath(path string, chown func(f *os.File) error) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return chown(f)
+}
+
+// replaceFile writes data to dir/name with mode perm and the owner chown
+// sets on the open file, through a temporary file in dir renamed over it. An error leaves no
 // temporary file behind and names the failed step without the temporary
 // path, as in "no space left on device" or "chown: operation not permitted".
-func replaceFile(dir, name string, data []byte, uid, gid int) (err error) {
+func replaceFile(dir, name string, data []byte, perm os.FileMode, chown func(f *os.File) error) (err error) {
 	f, err := os.CreateTemp(dir, ".tmp-*")
 	if err != nil {
 		return stepError(err)
@@ -160,10 +179,10 @@ func replaceFile(dir, name string, data []byte, uid, gid int) (err error) {
 	if _, err := f.Write(data); err != nil {
 		return stepError(err)
 	}
-	if err := f.Chmod(0o400); err != nil {
+	if err := f.Chmod(perm); err != nil {
 		return stepError(err)
 	}
-	if err := f.Chown(uid, gid); err != nil {
+	if err := chown(f); err != nil {
 		return stepError(err)
 	}
 	if err := f.Close(); err != nil {

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"io"
+	"os"
 	"testing"
 	"time"
 )
@@ -19,10 +20,10 @@ func NewLabelMounter(resolve func(label string) (string, error), mountinfo func(
 	return LabelMounter{resolve: resolve, mountinfo: mountinfo, mount: mount}
 }
 
-// NewRunSecrets returns a RunSecrets under root using isTmpfs and lookup in
-// place of the real ones.
-func NewRunSecrets(root string, isTmpfs func(dir string) (bool, error), lookup func(user string) (uid, gid int, err error)) RunSecrets {
-	return RunSecrets{Root: root, isTmpfs: isTmpfs, lookup: lookup}
+// NewRunSecrets returns a RunSecrets under root using isTmpfs, lookup and
+// chown in place of the real ones; nil keeps the real one.
+func NewRunSecrets(root string, isTmpfs func(dir string) (bool, error), lookup func(user string) (uid, gid int, err error), chown func(f *os.File, uid, gid int) error) RunSecrets {
+	return RunSecrets{Root: root, isTmpfs: isTmpfs, lookup: lookup, chown: chown}
 }
 
 // StatfsTmpfs is the real isTmpfs of RunSecrets.
