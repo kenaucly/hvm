@@ -223,6 +223,14 @@ func TestExecErrorsBeforeUpgrade(t *testing.T) {
 		{name: "bad json", body: "{", status: 400, msg: "exec request: "},
 		{name: "body over limit", body: `{"argv":["` + strings.Repeat("a", maxExecRequest) + `"]}`, status: 400, msg: "exec request: "},
 		{
+			// A body between 1 MiB and the frame limit passes the daemon, so
+			// the manager's own check against wire.MaxPayload is reachable.
+			name:   "body under the frame limit",
+			body:   `{"argv":["` + strings.Repeat("a", 3<<19) + `"]}`,
+			exec:   failWith(fmt.Errorf("%w: exec: request over %d bytes", manager.ErrInvalid, wire.MaxPayload)),
+			status: 400, msg: "exec: request over",
+		},
+		{
 			name:   "not running",
 			exec:   failWith(fmt.Errorf("%w: workspace is stopped", manager.ErrState)),
 			status: 409, msg: "wrong workspace state: workspace is stopped",
@@ -447,4 +455,10 @@ func TestExecResetBeforeExitIsAWarning(t *testing.T) {
 
 	assert.Eventually(t, func() bool { return strings.Contains(logs.String(), `level=WARN msg="exec: guest stream ended"`) },
 		2*time.Second, 10*time.Millisecond)
+}
+
+// TestMaxExecRequestIsTheFrameLimit pins the daemon's cap on an exec body to
+// the frame limit the manager checks the request against.
+func TestMaxExecRequestIsTheFrameLimit(t *testing.T) {
+	assert.Equal(t, wire.MaxPayload, maxExecRequest)
 }

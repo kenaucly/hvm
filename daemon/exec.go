@@ -15,8 +15,9 @@ import (
 	"github.com/kenaucly/hvm/api"
 )
 
-// maxExecRequest caps the body of an exec, connect or resize request in bytes.
-const maxExecRequest = 1 << 20
+// maxExecRequest caps the body of an exec, connect or resize request in
+// bytes: the frame limit, the most the manager sends the guest as one frame.
+const maxExecRequest = wire.MaxPayload
 
 // errDst marks a copyFrames failure to write to its destination, as opposed
 // to one reading from its source.
