@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/kenaucly/hvm/agent/wire"
@@ -72,7 +73,7 @@ func TestSetSecretsDeliveryFailureKeepsRows(t *testing.T) {
 	f.withAgent(t, guesttest.FailingSetup(t, wire.Hello{Protocol: wire.Protocol}, "secret TOKEN: write: boom"))
 	_, err = f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "TOKEN", Export: true, Value: []byte("t2")}})
 	require.ErrorIs(t, err, ErrGuest)
-	assert.EqualError(t, err, "guest unreachable: secrets stored; delivery failed: secret TOKEN: write: boom; they apply at the next start")
+	assert.EqualError(t, err, "secrets stored; delivery failed: secret TOKEN: write: boom; they apply at the next start")
 	assert.Len(t, f.agent.Setups(), 1, "the new set was sent")
 	assert.Equal(t, []store.Secret{{Name: "TOKEN", Export: true, Value: []byte("t2")}}, secretRows(t, f, w.ID))
 	assert.Equal(t, "running", storeRow(t, f, w.ID).State)
@@ -88,7 +89,7 @@ func TestSetSecretsUnreachableGuestKeepsRows(t *testing.T) {
 	f.withAgent(t, guesttest.Refusing(t))
 	_, err = f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "TOKEN", Value: []byte("t")}})
 	require.ErrorIs(t, err, ErrGuest)
-	assert.Contains(t, err.Error(), "guest unreachable: secrets stored; delivery failed: ")
+	assert.True(t, strings.HasPrefix(err.Error(), "secrets stored; delivery failed: "), err.Error())
 	assert.Contains(t, err.Error(), "; they apply at the next start")
 	assert.Equal(t, []store.Secret{{Name: "TOKEN", Value: []byte("t")}}, secretRows(t, f, w.ID))
 }

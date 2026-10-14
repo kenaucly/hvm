@@ -49,7 +49,7 @@ func (m *Manager) SetSecrets(ctx context.Context, ownerUID int, name string, lis
 			if errors.As(err, &se) {
 				msg = se.Message
 			}
-			return api.Workspace{}, fmt.Errorf("%w: secrets stored; delivery failed: %s; they apply at the next start", ErrGuest, msg)
+			return api.Workspace{}, &deliveryError{msg: msg}
 		}
 	}
 	w, err = m.st.GetByID(bg, w.ID)
@@ -58,6 +58,17 @@ func (m *Manager) SetSecrets(ctx context.Context, ownerUID int, name string, lis
 	}
 	return m.toAPI(bg, w), nil
 }
+
+// deliveryError is SetSecrets' error when the rows were replaced but the
+// running guest did not take them; it reads as the spec words it and wraps
+// ErrGuest, so hvmd answers 502.
+type deliveryError struct{ msg string }
+
+func (e *deliveryError) Error() string {
+	return "secrets stored; delivery failed: " + e.msg + "; they apply at the next start"
+}
+
+func (e *deliveryError) Unwrap() error { return ErrGuest }
 
 // deliver sends running workspace w the Setup a start would send, once.
 func (m *Manager) deliver(ctx context.Context, w store.Workspace) error {
