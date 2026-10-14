@@ -42,6 +42,7 @@ commands:
   exec [-t] [--user NAME] [--workdir DIR] [--stdin] NAME -- CMD [ARGS]  run a command in a workspace; -t gives it a terminal
   ssh [--user NAME] NAME [-- SSH-ARGS]  log into a workspace with the system ssh
   ssh-config [NAME...]    print ~/.ssh/config stanzas for workspaces (all of them when none is named)
+  forward [-R] [--user NAME] NAME SPEC... [-- SSH-ARGS]  forward laptop ports to the guest (SPEC is PORT or LOCAL:REMOTE); -R forwards guest ports to the laptop
   context add NAME URL [--socket PATH] [--user NAME]  store a remote host, URL is ssh://[user@]host[:port]
   context use NAME        make NAME the current context
   context rm NAME         forget NAME
@@ -88,6 +89,7 @@ var commands = map[string]command{
 	"dial-guest": dialGuest,
 	"ssh":        sshCmd,
 	"ssh-config": sshConfig,
+	"forward":    forward,
 }
 
 func main() {

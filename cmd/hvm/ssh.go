@@ -62,50 +62,62 @@ func sshCmd(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.
 	if err != nil {
 		return err
 	}
-	name := pos[0]
-	ws, err := ep.client.Get(ctx, name)
+	ssh, opts, alias, err := sshLogin(ctx, ep, pos[0], *user)
 	if err != nil {
 		return err
 	}
-	if ws.State != "running" {
-		return fmt.Errorf("workspace is %s", ws.State)
-	}
-	if ws.HostKey == "" {
-		return errNoHostKey(name)
-	}
-	login, err := loginUser(ws, cmp.Or(*user, ep.user))
-	if err != nil {
-		return err
-	}
-	ssh, err := osexec.LookPath("ssh")
-	if err != nil {
-		return errors.New("ssh not found in PATH")
-	}
-	hvm, err := executable()
-	if err != nil {
-		return err
-	}
-	dir, err := sshDir(ep.getenv)
-	if err != nil {
-		return err
-	}
-	identity, err := ensureIdentity(dir, sshLabel(ep), func() (api.SSHKey, error) { return ep.client.SSHKey(ctx) })
-	if err != nil {
-		return err
-	}
-	alias := sshAlias(ep, name)
-	known, err := writeKnownHost(dir, alias, ws.HostKey)
-	if err != nil {
-		return err
-	}
-	argv := append([]string{"ssh"}, sshArgs(proxyCommand(hvm, ep, name), alias, known, identity, login)...)
-	argv = append(append(argv, alias), extra...)
+	argv := append(append([]string{"ssh"}, opts...), alias)
+	argv = append(argv, extra...)
 	// A context's tunnel must not outlive hvm as ssh's orphan.
 	ep.client.Close()
 	if err := execve(ssh, argv, os.Environ()); err != nil {
 		return fmt.Errorf("exec ssh: %w", err)
 	}
 	return nil
+}
+
+// sshLogin does what sshCmd does up to the argv: checks the workspace,
+// resolves the login user, finds ssh and hvm, writes the key files, and
+// returns the ssh path, the option list from sshArgs, and the alias. The
+// login user is user, else the context's user, else the workspace's default
+// user.
+func sshLogin(ctx context.Context, ep *endpoint, name, user string) (ssh string, opts []string, alias string, err error) {
+	ws, err := ep.client.Get(ctx, name)
+	if err != nil {
+		return "", nil, "", err
+	}
+	if ws.State != "running" {
+		return "", nil, "", fmt.Errorf("workspace is %s", ws.State)
+	}
+	if ws.HostKey == "" {
+		return "", nil, "", errNoHostKey(name)
+	}
+	login, err := loginUser(ws, cmp.Or(user, ep.user))
+	if err != nil {
+		return "", nil, "", err
+	}
+	ssh, err = osexec.LookPath("ssh")
+	if err != nil {
+		return "", nil, "", errors.New("ssh not found in PATH")
+	}
+	hvm, err := executable()
+	if err != nil {
+		return "", nil, "", err
+	}
+	dir, err := sshDir(ep.getenv)
+	if err != nil {
+		return "", nil, "", err
+	}
+	identity, err := ensureIdentity(dir, sshLabel(ep), func() (api.SSHKey, error) { return ep.client.SSHKey(ctx) })
+	if err != nil {
+		return "", nil, "", err
+	}
+	alias = sshAlias(ep, name)
+	known, err := writeKnownHost(dir, alias, ws.HostKey)
+	if err != nil {
+		return "", nil, "", err
+	}
+	return ssh, sshArgs(proxyCommand(hvm, ep, name), alias, known, identity, login), alias, nil
 }
 
 // sshConfig prints a ~/.ssh/config stanza for each named workspace, or for

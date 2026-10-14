@@ -76,6 +76,7 @@ hvm exec -t demo -- bash                 # an interactive shell; -t gives the co
 hvm ssh demo                             # log in as the image's USER through the guest's sshd; -- passes ssh arguments
 hvm ssh --user dev demo -- id            # as another guest user, running one command
 hvm ssh-config demo >> ~/.ssh/config     # then ssh demo.default.hvm, or an editor's remote-SSH to demo.default.hvm
+hvm forward demo 8080:3000               # laptop 127.0.0.1:8080 to the guest's port 3000, until Ctrl-C; -R goes the other way
 curl http://172.16.0.2:8080/             # the example's hello.service
 hvm stop demo                            # --grace 10s before it is killed
 hvm rm demo                              # --force stops it first
@@ -161,6 +162,25 @@ from an editor whatever its environment. Both refuse a login user containing
 whitespace or a control character and a host key containing a line break
 before touching any file; `ssh-config` skips such a workspace, as it does one
 without a host key, and exits 1 after printing the others.
+
+Port forwarding rides the same path: `hvm forward demo 8080:3000` runs
+`ssh -N` through the same `ProxyCommand`, keys and login user as `hvm ssh`,
+so the laptop's `127.0.0.1:8080` reaches the guest's `127.0.0.1:3000` until
+Ctrl-C. Each SPEC is one port, `PORT` for the same number on both ends or
+`LOCAL:REMOTE`, and a command takes several; both ends listen and connect on
+loopback only. `-R` turns every SPEC of the command around:
+`hvm forward -R demo 5432` lets the guest's `127.0.0.1:5432` reach a
+database on the laptop's `127.0.0.1:5432`, and `5432:15432` makes guest port
+5432 reach laptop port 15432; run two commands to forward both ways.
+Arguments after `--` go to ssh after the host, as with `hvm ssh`, so ssh's
+own `-L` and `-R` forms, with a bind address or a Unix socket, stay
+available. A forward holds one connect session under `--max-sessions`, as
+an `hvm ssh` does, and one ssh session to the host through a context. hvm
+prints one `forwarding 127.0.0.1:8080 to demo:3000` line per SPEC on stderr
+and hands over to ssh, whose exit status is the command's: a port already in
+use makes ssh fail at once. A bad SPEC, such as `1:2:3` or port 0, or a
+stopped workspace exits 1 before ssh runs. The `ssh-config` stanzas give an
+editor's remote-SSH the same forwarding through its own settings.
 
 ## Use from a laptop
 
@@ -338,6 +358,12 @@ repository root:
 21. Change `size_gib` to 3, `hvm stop demo`, `hvm resize -f hvm.yaml` returns
     in seconds, `hvm start demo`, and `hvm exec demo -- df -h /home` shows
     about 3G.
+22. `hvm forward demo 12222:22 & sleep 2`, then
+    `bash -c 'exec 3<>/dev/tcp/127.0.0.1/12222; head -c 7 <&3'` prints
+    `SSH-2.0`, then `kill %1`; and, with an sshd on the laptop,
+    `hvm forward -R demo 12223:22 & sleep 2`, then
+    `hvm exec demo -- bash -c 'exec 3<>/dev/tcp/127.0.0.1/12223; head -c 7 <&3'`
+    prints `SSH-2.0`, then `kill %1`.
 
 ## Measured boot time
 
@@ -371,10 +397,10 @@ Measured in phase 1 on the development KVM host (Firecracker v1.17.0, kernel
   the lookup fails, the digits are kept and `hvm ssh` passes `-l 1001`, which
   sshd rejects because it looks users up by name; pass `--user NAME` or set a
   context `user`. The create still checks that the uid exists in the image.
-- No port forwarding: guests are reachable from the host at their address
-  only.
+- Guests reach the host only through `hvm forward -R`, which lets a guest
+  port reach a laptop port; nothing else on the host is reachable from a
+  guest.
 - Quotas are host-wide per user; there is no per-user override.
-- Guests cannot reach services on the host, even the owner's own.
 - uids and gids 10000–26383 are reserved for VMs (10000 + network index);
   do not give them to users.
 - A guest `reboot` stops the workspace; it is not booted again.
