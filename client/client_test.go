@@ -227,6 +227,39 @@ func TestResizeError(t *testing.T) {
 	assert.EqualError(t, err, "invalid request: data disk is 20 GiB; 10 GiB would shrink it")
 }
 
+func TestSetSecretsPutsJSON(t *testing.T) {
+	mux := http.NewServeMux()
+	var gotOwner string
+	mux.HandleFunc("PUT /v1/workspaces/demo/secrets", func(w http.ResponseWriter, r *http.Request) {
+		gotOwner = r.URL.Query().Get("owner")
+		assert.Equal(t, "application/json", r.Header.Get("Content-Type"))
+		body, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		assert.JSONEq(t, `{"secrets":[{"name":"TOKEN","export":true,"value":"dA=="}]}`, string(body))
+		json.NewEncoder(w).Encode(api.Workspace{Name: "demo", State: "running", Secrets: []api.SecretInfo{{Name: "TOKEN", Export: true}}})
+	})
+	c := stub(t, mux)
+	c.Owner = "1000"
+	w, err := c.SetSecrets(ctx, "demo", []api.Secret{{Name: "TOKEN", Export: true, Value: []byte("t")}})
+	require.NoError(t, err)
+	assert.Equal(t, api.Workspace{Name: "demo", State: "running", Secrets: []api.SecretInfo{{Name: "TOKEN", Export: true}}}, w)
+	assert.Equal(t, "1000", gotOwner)
+}
+
+func TestSetSecretsError(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("PUT /v1/workspaces/demo/secrets", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(400)
+		json.NewEncoder(w).Encode(api.ErrorResponse{Error: "invalid request: secrets[0].name: PATH is reserved"})
+	})
+	_, err := stub(t, mux).SetSecrets(ctx, "demo", []api.Secret{{Name: "PATH", Value: []byte("x")}})
+	var e *Error
+	require.ErrorAs(t, err, &e)
+	assert.Equal(t, 400, e.Status)
+	assert.EqualError(t, err, "invalid request: secrets[0].name: PATH is reserved")
+}
+
 func TestCreateErrorLine(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/workspaces", func(w http.ResponseWriter, r *http.Request) {

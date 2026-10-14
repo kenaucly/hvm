@@ -1,6 +1,7 @@
 // Command hvm is the command-line client of hvmd: it creates, rebuilds,
-// resizes, lists, starts, stops and removes workspaces through the daemon's
-// API socket, locally or on a remote host over ssh.
+// resizes, lists, starts, stops and removes workspaces and stores their
+// secrets through the daemon's API socket, locally or on a remote host over
+// ssh.
 package main
 
 import (
@@ -29,9 +30,10 @@ const usage = `usage: hvm [--socket PATH | --context NAME] [--owner UID] <comman
        hvm --version
 
 commands:
-  create -f hvm.yaml      build and register a workspace
-  rebuild -f hvm.yaml     rebuild a stopped workspace from a fresh build; its data disk is kept
+  create -f hvm.yaml [--secrets FILE]   build and register a workspace; secrets come from hvm.secrets.yaml next to it
+  rebuild -f hvm.yaml [--secrets FILE]  rebuild a stopped workspace from a fresh build; its data disk is kept
   resize -f hvm.yaml      apply the YAML's resources and disk sizes to a stopped workspace; disks only grow
+  secrets -f hvm.yaml [--secrets FILE]  resolve the YAML's secrets on this machine and store them; a running workspace gets them at once
   ls                      list workspaces
   inspect NAME            show one workspace as JSON
   start NAME              boot a workspace
@@ -78,6 +80,7 @@ var commands = map[string]command{
 	"create":     create,
 	"rebuild":    rebuild,
 	"resize":     resize,
+	"secrets":    secretsCmd,
 	"ls":         ls,
 	"inspect":    inspect,
 	"start":      start,

@@ -1,0 +1,231 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/kenaucly/hvm/api"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// writeSecretsSpec writes an hvm.yaml for demo declaring TOKEN, exported,
+// and npmrc, its Dockerfile.hvm, an hvm.secrets.yaml reading npmrc from the
+// file npmrc and that file to a new directory, and returns the directory.
+func writeSecretsSpec(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	for name, body := range map[string]string{
+		"hvm.yaml":         "name: demo\nsecrets:\n  - name: TOKEN\n    export: true\n  - name: npmrc\n",
+		"Dockerfile.hvm":   "FROM ubuntu:24.04\n",
+		"hvm.secrets.yaml": "npmrc:\n  file: ./npmrc\n",
+		"npmrc":            "reg\n",
+	} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644))
+	}
+	return dir
+}
+
+// resolvedSecrets is what writeSecretsSpec's files resolve to with TOKEN=t.
+var resolvedSecrets = []api.Secret{
+	{Name: "TOKEN", Export: true, Value: []byte("t")},
+	{Name: "npmrc", Value: []byte("reg\n")},
+}
+
+// envWith returns a getenv naming sock as HVM_SOCKET and answering vars.
+func envWith(sock string, vars map[string]string) func(string) string {
+	return func(k string) string {
+		if k == "HVM_SOCKET" {
+			return sock
+		}
+		return vars[k]
+	}
+}
+
+// secretsStub serves PUT /v1/workspaces/demo/secrets, recording each list it
+// receives in *got and answering with demo in the state *state.
+func secretsStub(t *testing.T, got *[][]api.Secret, state *string) string {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("PUT /v1/workspaces/demo/secrets", func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "application/json", r.Header.Get("Content-Type"))
+		var req api.SecretsRequest
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+		*got = append(*got, req.Secrets)
+		json.NewEncoder(w).Encode(api.Workspace{Name: "demo", State: *state})
+	})
+	return stubServer(t, mux)
+}
+
+func TestSecretsCommandUpdates(t *testing.T) {
+	dir := writeSecretsSpec(t)
+	var got [][]api.Secret
+	state := "stopped"
+	env := envWith(secretsStub(t, &got, &state), map[string]string{"TOKEN": "t"})
+	for _, tc := range []struct{ state, want string }{
+		{"stopped", "secrets of demo updated\n"},
+		{"running", "secrets of demo updated\ndelivered\n"},
+	} {
+		state = tc.state
+		var out, errb bytes.Buffer
+		require.Equal(t, 0, run(ctx, []string{"secrets", "-f", filepath.Join(dir, "hvm.yaml")}, &out, &errb, env), errb.String())
+		assert.Equal(t, tc.want, out.String(), tc.state)
+		assert.Empty(t, errb.String(), tc.state)
+	}
+	assert.Equal(t, [][]api.Secret{resolvedSecrets, resolvedSecrets}, got)
+}
+
+func TestSecretsCommandFlag(t *testing.T) {
+	var got [][]api.Secret
+	state := "stopped"
+	sock := secretsStub(t, &got, &state)
+
+	// --secrets names another file, whose relative paths resolve against its
+	// own directory.
+	dir := writeSecretsSpec(t)
+	other := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(other, "mine.yaml"), []byte("npmrc:\n  file: npmrc\nTOKEN:\n  value: v\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(other, "npmrc"), []byte("other\n"), 0o644))
+	var out, errb bytes.Buffer
+	code := run(ctx, []string{"secrets", "-f", filepath.Join(dir, "hvm.yaml"), "--secrets", filepath.Join(other, "mine.yaml")}, &out, &errb, envWith(sock, nil))
+	require.Equal(t, 0, code, errb.String())
+	assert.Equal(t, [][]api.Secret{{
+		{Name: "TOKEN", Export: true, Value: []byte("v")},
+		{Name: "npmrc", Value: []byte("other\n")},
+	}}, got)
+
+	// Without the default file every secret falls back to its own variable.
+	require.NoError(t, os.Remove(filepath.Join(dir, "hvm.secrets.yaml")))
+	got = nil
+	out.Reset()
+	errb.Reset()
+	code = run(ctx, []string{"secrets", "-f", filepath.Join(dir, "hvm.yaml")}, &out, &errb, envWith(sock, map[string]string{"TOKEN": "t", "npmrc": "n"}))
+	require.Equal(t, 0, code, errb.String())
+	assert.Equal(t, [][]api.Secret{{
+		{Name: "TOKEN", Export: true, Value: []byte("t")},
+		{Name: "npmrc", Value: []byte("n")},
+	}}, got)
+
+	// An explicit --secrets file must exist.
+	got = nil
+	out.Reset()
+	errb.Reset()
+	missing := filepath.Join(other, "nope.yaml")
+	code = run(ctx, []string{"secrets", "-f", filepath.Join(dir, "hvm.yaml"), "--secrets", missing}, &out, &errb, envWith(sock, map[string]string{"TOKEN": "t", "npmrc": "n"}))
+	assert.Equal(t, 1, code)
+	assert.Equal(t, "hvm: open "+missing+": no such file or directory\n", errb.String())
+	assert.Empty(t, out.String())
+	assert.Empty(t, got)
+
+	// An unset variable fails before any request.
+	dir = writeSecretsSpec(t)
+	out.Reset()
+	errb.Reset()
+	code = run(ctx, []string{"secrets", "-f", filepath.Join(dir, "hvm.yaml")}, &out, &errb, envWith(sock, nil))
+	assert.Equal(t, 1, code)
+	assert.Equal(t, "hvm: secret TOKEN: variable TOKEN is not set\n", errb.String())
+	assert.Empty(t, out.String())
+	assert.Empty(t, got)
+}
+
+func TestSecretsUsage(t *testing.T) {
+	for _, args := range [][]string{
+		{"secrets"},
+		{"secrets", "--secrets", "hvm.secrets.yaml"},
+		{"secrets", "-f", "hvm.yaml", "x"},
+	} {
+		var out, errb bytes.Buffer
+		assert.Equal(t, 2, run(ctx, args, &out, &errb, noEnv), "%q", args)
+		assert.Contains(t, errb.String(), usage, "%q", args)
+		assert.Empty(t, out.String(), "%q", args)
+	}
+}
+
+// buildStub serves pattern, a create or rebuild route, recording the
+// CreateSpec of each request in *got after draining the build context.
+func buildStub(t *testing.T, pattern string, got *[]api.CreateSpec) string {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+		mr, err := r.MultipartReader()
+		if !assert.NoError(t, err) {
+			return
+		}
+		p, err := mr.NextPart()
+		if !assert.NoError(t, err) {
+			return
+		}
+		var cs api.CreateSpec
+		assert.NoError(t, json.NewDecoder(p).Decode(&cs))
+		*got = append(*got, cs)
+		p, err = mr.NextPart()
+		if assert.NoError(t, err) {
+			io.Copy(io.Discard, p)
+		}
+		io.WriteString(w, "{\"workspace\":{\"name\":\"demo\",\"id\":\"1a2b3c4d5e6f\"}}\n")
+	})
+	return stubServer(t, mux)
+}
+
+// testBuildSendsSecrets runs the build command cmd against pattern twice:
+// with TOKEN set the resolved list rides in the spec part and the command
+// prints want; with TOKEN unset it fails before any request.
+func testBuildSendsSecrets(t *testing.T, cmd, pattern, want string) {
+	dir := writeSecretsSpec(t)
+	var got []api.CreateSpec
+	sock := buildStub(t, pattern, &got)
+	var out, errb bytes.Buffer
+	code := run(ctx, []string{cmd, "-f", filepath.Join(dir, "hvm.yaml")}, &out, &errb, envWith(sock, map[string]string{"TOKEN": "t"}))
+	require.Equal(t, 0, code, errb.String())
+	assert.Equal(t, want, out.String())
+	require.Len(t, got, 1)
+	assert.Equal(t, resolvedSecrets, got[0].Secrets)
+
+	got = nil
+	out.Reset()
+	errb.Reset()
+	code = run(ctx, []string{cmd, "-f", filepath.Join(dir, "hvm.yaml")}, &out, &errb, envWith(sock, nil))
+	assert.Equal(t, 1, code)
+	assert.Equal(t, "hvm: secret TOKEN: variable TOKEN is not set\n", errb.String())
+	assert.Empty(t, out.String())
+	assert.Empty(t, got)
+}
+
+func TestCreateSendsSecrets(t *testing.T) {
+	testBuildSendsSecrets(t, "create", "POST /v1/workspaces", "created demo (1a2b3c4d5e6f)\n")
+}
+
+func TestRebuildSendsSecrets(t *testing.T) {
+	testBuildSendsSecrets(t, "rebuild", "POST /v1/workspaces/demo/rebuild", "rebuilt demo (1a2b3c4d5e6f)\n")
+}
+
+func TestResizeIgnoresSecrets(t *testing.T) {
+	dir := writeSecretsSpec(t)
+	mux := http.NewServeMux()
+	var body map[string]any
+	mux.HandleFunc("POST /v1/workspaces/demo/resize", func(w http.ResponseWriter, r *http.Request) {
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		json.NewEncoder(w).Encode(api.Workspace{Name: "demo", ID: "1a2b3c4d5e6f"})
+	})
+	var out, errb bytes.Buffer
+	code := run(ctx, []string{"resize", "-f", filepath.Join(dir, "hvm.yaml")}, &out, &errb, envWith(stubServer(t, mux), nil))
+	require.Equal(t, 0, code, errb.String())
+	assert.Equal(t, "resized demo (1a2b3c4d5e6f)\n", out.String())
+	require.NotNil(t, body)
+	assert.NotContains(t, body, "secrets")
+}
+
+func TestInspectShowsSecretInfo(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/workspaces/{name}", func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(api.Workspace{Name: "demo", Secrets: []api.SecretInfo{{Name: "TOKEN", Export: true}}})
+	})
+	var out, errb bytes.Buffer
+	require.Equal(t, 0, run(ctx, []string{"--socket", stubServer(t, mux), "inspect", "demo"}, &out, &errb, noEnv), errb.String())
+	assert.Contains(t, out.String(), "\n  \"secrets\": [\n    {\n      \"name\": \"TOKEN\",\n      \"export\": true\n    }\n  ]")
+}

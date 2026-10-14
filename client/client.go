@@ -231,6 +231,25 @@ func (c *Client) Resize(ctx context.Context, name string, cs api.CreateSpec) (ap
 	return w, nil
 }
 
+// SetSecrets replaces the workspace name's secrets and returns it.
+func (c *Client) SetSecrets(ctx context.Context, name string, list []api.Secret) (api.Workspace, error) {
+	body, err := json.Marshal(api.SecretsRequest{Secrets: list})
+	if err != nil {
+		return api.Workspace{}, err
+	}
+	path := workspacePath(name, "secrets")
+	resp, err := c.do(ctx, http.MethodPut, path, nil, bytes.NewReader(body), "application/json")
+	if err != nil {
+		return api.Workspace{}, err
+	}
+	defer resp.Body.Close()
+	var w api.Workspace
+	if err := json.NewDecoder(resp.Body).Decode(&w); err != nil {
+		return api.Workspace{}, fmt.Errorf("%s %s: decode response: %w", http.MethodPut, path, err)
+	}
+	return w, nil
+}
+
 // Remove deletes the workspace name; force removes it even when running.
 func (c *Client) Remove(ctx context.Context, name string, force bool) error {
 	q := url.Values{}

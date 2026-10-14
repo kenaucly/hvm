@@ -48,9 +48,10 @@ func parseArgs(fs *flag.FlagSet, args []string, want int, stderr io.Writer) ([]s
 }
 
 // create builds and registers the workspace of the hvm.yaml named by -f,
-// streaming the build output to stdout.
+// with its secrets resolved on this machine, streaming the build output to
+// stdout.
 func create(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.Writer) error {
-	w, err := buildFromSpec(ctx, "create", args, stdout, stderr, ep.client.Create)
+	w, err := buildFromSpec(ctx, ep, "create", args, stdout, stderr, ep.client.Create)
 	if err != nil {
 		return err
 	}
@@ -59,10 +60,10 @@ func create(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.
 }
 
 // rebuild rebuilds the stopped workspace of the hvm.yaml named by -f from a
-// fresh build, keeping its data disk, and streams the build output to
-// stdout.
+// fresh build, keeping its data disk and replacing its secrets with those
+// resolved on this machine, and streams the build output to stdout.
 func rebuild(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.Writer) error {
-	w, err := buildFromSpec(ctx, "rebuild", args, stdout, stderr, func(ctx context.Context, cs api.CreateSpec, buildCtx io.Reader, log io.Writer) (api.Workspace, error) {
+	w, err := buildFromSpec(ctx, ep, "rebuild", args, stdout, stderr, func(ctx context.Context, cs api.CreateSpec, buildCtx io.Reader, log io.Writer) (api.Workspace, error) {
 		return ep.client.Rebuild(ctx, cs.Name, cs, buildCtx, log)
 	})
 	if err != nil {
@@ -72,18 +73,27 @@ func rebuild(ctx context.Context, ep *endpoint, args []string, stdout, stderr io
 	return nil
 }
 
-// buildFromSpec parses the -f flag of the command name from args, loads the
-// hvm.yaml it names and passes its spec and its packed build context to
-// call, with stdout for the build output.
-func buildFromSpec(ctx context.Context, name string, args []string, stdout, stderr io.Writer,
+// buildFromSpec parses the -f and --secrets flags of the command name from
+// args, loads the hvm.yaml -f names, resolves its secrets with ep's
+// environment and passes its spec, secrets included, and its packed build
+// context to call, with stdout for the build output. A secret that does not
+// resolve fails before anything is sent.
+func buildFromSpec(ctx context.Context, ep *endpoint, name string, args []string, stdout, stderr io.Writer,
 	call func(ctx context.Context, cs api.CreateSpec, buildCtx io.Reader, log io.Writer) (api.Workspace, error),
 ) (api.Workspace, error) {
-	path, err := specFlag(name, args, stderr)
+	path, secretsPath, err := specFlags(name, args, stderr)
 	if err != nil {
 		return api.Workspace{}, err
 	}
-	cs, ctxDir, err := loadBuildSpec(path)
+	ws, err := spec.Load(path)
 	if err != nil {
+		return api.Workspace{}, err
+	}
+	cs, ctxDir, err := buildSpec(ws)
+	if err != nil {
+		return api.Workspace{}, err
+	}
+	if cs.Secrets, err = resolveSecrets(ws, filepath.Dir(path), secretsPath, ep.getenv, stderr); err != nil {
 		return api.Workspace{}, err
 	}
 	pr, pw := io.Pipe()
@@ -94,9 +104,9 @@ func buildFromSpec(ctx context.Context, name string, args []string, stdout, stde
 }
 
 // resize applies the resources and disk sizes of the hvm.yaml named by -f to
-// its stopped workspace.
+// its stopped workspace; it never resolves secrets.
 func resize(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.Writer) error {
-	path, err := specFlag("resize", args, stderr)
+	path, _, err := specFlags("resize", args, stderr)
 	if err != nil {
 		return err
 	}
@@ -112,28 +122,43 @@ func resize(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.
 	return nil
 }
 
-// specFlag parses the arguments of the command name, which take a required
-// -f naming an hvm.yaml and no positional ones, and returns the path.
-func specFlag(name string, args []string, stderr io.Writer) (string, error) {
+// specFlags parses -f (required) and --secrets (default: hvm.secrets.yaml
+// next to the -f file when it exists, else none).
+func specFlags(name string, args []string, stderr io.Writer) (path, secretsPath string, err error) {
 	fs := newFlagSet(name, stderr)
-	path := fs.String("f", "", "path to hvm.yaml")
+	f := fs.String("f", "", "path to hvm.yaml")
+	secretsFile := fs.String("secrets", "", "path to the secrets file (default hvm.secrets.yaml next to hvm.yaml, when it exists)")
 	if _, err := parseArgs(fs, args, 0, stderr); err != nil {
-		return "", err
+		return "", "", err
 	}
-	if *path == "" {
+	if *f == "" {
 		fmt.Fprint(stderr, usage)
-		return "", errUsage
+		return "", "", errUsage
 	}
-	return *path, nil
+	if *secretsFile != "" {
+		return *f, *secretsFile, nil
+	}
+	def := filepath.Join(filepath.Dir(*f), "hvm.secrets.yaml")
+	if _, err := os.Stat(def); errors.Is(err, os.ErrNotExist) {
+		return *f, "", nil
+	}
+	// Any other Stat error is LoadSecrets' to report.
+	return *f, def, nil
 }
 
-// loadBuildSpec loads path, resolves the context and Dockerfile as create
-// does, and returns the CreateSpec and the context directory to pack.
+// loadBuildSpec loads path and returns buildSpec's CreateSpec and context
+// directory, without secrets.
 func loadBuildSpec(path string) (api.CreateSpec, string, error) {
 	ws, err := spec.Load(path)
 	if err != nil {
 		return api.CreateSpec{}, "", err
 	}
+	return buildSpec(ws)
+}
+
+// buildSpec resolves ws's context and Dockerfile as create does, and returns
+// the CreateSpec, without secrets, and the context directory to pack.
+func buildSpec(ws *spec.Workspace) (api.CreateSpec, string, error) {
 	// Pack walks nothing below a context that is itself a symlink, so both
 	// paths are resolved first and the Dockerfile is placed relative to the
 	// resolved context.
