@@ -64,6 +64,8 @@ exits.
 
 ```sh
 hvm create -f examples/ubuntu/hvm.yaml   # build; output streams as it runs
+hvm rebuild -f hvm.yaml                  # stopped workspace: a fresh build and root disk; the data disk is kept
+hvm resize -f hvm.yaml                   # stopped workspace: resources and disk sizes without a build; disks only grow
 hvm ls                                   # NAME STATE ADDRESS VCPUS MEMORY DISK
 hvm start demo
 hvm logs -f demo                         # the serial console; Ctrl-C to leave
@@ -90,11 +92,12 @@ hvm dial-guest NAME                      # relays stdio to the workspace's sshd,
 
 `hvm.yaml` names the workspace and may set `build.context`,
 `build.dockerfile` (default `Dockerfile.hvm`), `resources` (2 vCPUs, 2048 MiB,
-10 GiB disk by default) and `network.dns`. The first workspace gets
-`172.16.0.2/30` with the host at `172.16.0.1`, the next `172.16.0.6/30`, and
-so on; guests reach the internet through NAT. A guest is reachable from the
-host by root and by the workspace's owner only, cannot reach other guests,
-and cannot open connections to the host itself beyond pinging its gateway.
+10 GiB disk by default), `network.dns` and `data`, below. The first
+workspace gets `172.16.0.2/30` with the host at `172.16.0.1`, the next
+`172.16.0.6/30`, and so on; guests reach the internet through NAT. A guest is
+reachable from the host by root and by the workspace's owner only, cannot
+reach other guests, and cannot open connections to the host itself beyond
+pinging its gateway.
 `--socket` or `$HVM_SOCKET`
 picks another local daemon socket; `--context NAME` or `$HVM_CONTEXT` picks a
 context, local or remote, over the current one. A flag beats the other's
@@ -105,17 +108,33 @@ workspaces; `hvm ls` as root lists everyone's, with an OWNER column, which
 is always shown through a context, where the local uid says nothing about the
 user the context logs in as.
 
+The `data` key opts the workspace into a persistent data disk with `mount`,
+default `/home`, and `size_gib`, default 10, so `data: {}` takes both
+defaults; without the key there is none. The mount must be an absolute path
+outside the directories the image owns, such as `/etc`, `/usr` or `/tmp`. The
+disk is seeded once, at create, from what the image has at that directory,
+and never again: `hvm rebuild` makes a new root disk from a fresh build and
+keeps the data disk as it is, and a changed `mount` only moves where the same
+disk appears. `hvm rebuild` and `hvm resize` act on the stopped workspace the
+YAML's `name` picks, and neither starts it. Rebuild applies every change in
+the YAML and streams its build as create does; resize applies the vCPUs,
+memory, DNS, mount and disk sizes without a build, in seconds, and refuses a
+YAML that adds a data disk with `hvm.yaml adds a data disk; run hvm rebuild`.
+`hvm ls` shows DISK as `10+20 GiB` for a workspace with a data disk.
+
 `hvm start` returns once the guest agent has answered and the guest's sshd
 accepts a connection through it, within 30 s, so a `running` workspace takes
 `hvm ssh` at once; a command run right after it may find the network still
 coming up. An image whose sshd never answers fails the start with
-`agent: sshd did not answer within 30s`. `exec` runs the command without a
-terminal unless `-t` is given, which needs a terminal on `hvm`'s stdin and stdout. The
-command's flags are never parsed by `hvm` because `--` is required; `hvm`
-exits with the command's code, 125 when the agent refuses the command, the
-connection to the guest is lost or the stream breaks the protocol, 1 for any
-error before the stream starts, 2 for a usage error, 130 silently when
-interrupted.
+`agent: sshd did not answer within 30s`. A data disk is mounted by the agent
+before that, so nobody logs in before it is there; a mount that fails ends
+the start with `agent: setup failed: <message>`. `exec` runs the command
+without a terminal unless `-t` is given, which needs a terminal on `hvm`'s
+stdin and stdout. The command's flags are never parsed by `hvm` because `--`
+is required; `hvm` exits with the command's code, 125 when the agent refuses
+the command, the connection to the guest is lost or the stream breaks the
+protocol, 1 for any error before the stream starts, 2 for a usage error, 130
+silently when interrupted.
 
 `hvm ssh` logs into a running workspace with the system `ssh`, which must be
 on PATH, through `hvm dial-guest` as its `ProxyCommand`: the guest's sshd
@@ -198,11 +217,12 @@ sshd's PATH gives `hvm: hvm is not installed on box`.
 - `/var/lib/hvm/keys/<uid>/id_ed25519` and `.pub` (0700 directory, 0600 key,
   0644 `.pub`, all root's): the owner's ssh key, generated on first use,
   handed to the owner through the API and never removed.
-- `/var/lib/hvm/vms/<id>/` (0700): `rootfs.ext4` and `console.log` (both 0600,
+- `/var/lib/hvm/vms/<id>/` (0700): `rootfs.ext4`, `data.ext4` when the
+  workspace has a data disk, and `console.log` (all 0600,
   the log holding the latest boot with the previous one in `console.log.1`),
   `ssh_host_ed25519_key` and `.pub` (the guest's host key),
   `firecracker.log` (copied out of the jail when the VM stops) and `build/`
-  while a create runs.
+  while a create or a rebuild runs.
 - `/run/hvm/hvmd.sock` (0666; every request is authorised by the caller's uid).
 - One transient unit per running VM, `hvm-vm-<id>.service`, outside hvmd's
   cgroup, with its jail under `/srv/jailer/firecracker/<id>/` and its vsock
@@ -304,6 +324,16 @@ repository root:
 19. Killing the CLI during `hvm exec -t demo -- bash` with `sleep 100` running
     at its prompt leaves neither `bash` nor `sleep` in the guest:
     `hvm exec demo -- pgrep -x sleep` exits 1 within 3 s.
+20. From a copy of `examples/ubuntu`, after `hvm rm --force demo`, with
+    `data: {mount: /home, size_gib: 2}` added to its hvm.yaml:
+    `hvm create -f hvm.yaml`, `hvm start demo`,
+    `hvm exec demo -- touch /home/kept`, `hvm stop demo`, add
+    `RUN apt-get update && apt-get install -y sl` to `Dockerfile.hvm`,
+    `hvm rebuild -f hvm.yaml` streams the build, `hvm start demo`, and
+    `hvm exec demo -- ls /home/kept /usr/games/sl` prints both.
+21. Change `size_gib` to 3, `hvm stop demo`, `hvm resize -f hvm.yaml` returns
+    in seconds, `hvm start demo`, and `hvm exec demo -- df -h /home` shows
+    about 3G.
 
 ## Measured boot time
 
@@ -320,17 +350,18 @@ Measured in phase 1 on the development KVM host (Firecracker v1.17.0, kernel
 
 ## Known limitations
 
-- A workspace keeps the agent it was built with; rebuilding (phase 4b) is how
-  an agent upgrade reaches it.
-- Workspaces created before phase 4a-2 cannot start: they have no ssh host
-  key, so `hvm start` fails at once with
-  `hvm: wrong workspace state: workspace has no host key; re-create it` and
-  boots nothing; remove and re-create them (rebuild arrives in 4b). A pre-4a
-  one that was running when hvmd was upgraded stays `running` and every exec
-  fails with `guest unreachable: protocol 1 not supported` until `hvm stop`;
-  a 4a-1 one keeps working for `hvm exec`, and `hvm ssh` fails with
-  `hvm: workspace NAME has no host key; re-create it`. Then remove and
-  re-create it.
+- A workspace keeps the agent it was built with until `hvm rebuild`, which
+  bakes the current one; `hvm start` refuses an older agent with
+  `agent: protocol 2 not supported; run hvm rebuild`. One that was running
+  when hvmd was upgraded stays `running`, and every exec and ssh fails with
+  `guest unreachable: protocol N not supported; run hvm rebuild` until
+  `hvm stop`.
+- Workspaces created before phase 4a-2 have no ssh host key; `hvm rebuild`
+  gives them one, after which they start.
+- Disks only grow: `hvm rebuild` and `hvm resize` refuse a smaller `disk_gib`
+  or `size_gib`, and a YAML that drops `data`.
+- A successful `hvm rebuild` leaves the previous image on the host, untagged,
+  until `docker image prune` removes it; HVM does not.
 - A numeric `USER`, such as `USER 1001`, is resolved to its name with
   `getent passwd` in the image at create. When the image has no `getent` or
   the lookup fails, the digits are kept and `hvm ssh` passes `-l 1001`, which

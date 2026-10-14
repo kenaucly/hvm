@@ -35,7 +35,7 @@ data:
 
 - `mount` is an absolute, clean path (`filepath.Clean` leaves it unchanged, no trailing slash), not `/` and not `/etc`, `/usr`, `/bin`, `/sbin`, `/lib`, `/lib32`, `/lib64`, `/libx32`, `/boot`, `/dev`, `/proc`, `/sys`, `/run` or `/tmp`, nor anything under them. The message names the path: `data.mount: /usr/local is under /usr, which the image owns`.
 - `size_gib` follows the `resources` rule: given as 0 it is refused with `data.size_gib: must not be 0; leave it out for the default`.
-- `data: {}` and `data:` with a null value both mean the defaults. `Workspace.Data` is a pointer, nil without the key.
+- `data: {}` means the defaults; `data:` with a null value is the same as no key. Amended in 4b-1: a null value cannot be told from an absent key by the YAML decoder. `Workspace.Data` is a pointer, nil without the key.
 
 `api.CreateSpec` gains `Data *DataSpec` with `Mount string` and `SizeGiB *int`, nil without the key; the manager applies the defaults as it does for resources. `api.Workspace` gains `DataMount string` and `DataGiB int`, empty and 0 without a data disk.
 
@@ -93,7 +93,7 @@ On `Setup` the agent, for each mount in order: finds the block device whose ext4
 
 Changing `mount` on rebuild is allowed and only changes what `Setup` sends at the next start; the disk's contents stay as they are.
 
-**Resize.** `Manager.Resize(ctx, uid, name, cs)`, same lock, same state rule, same validation and diff, same errors. A spec that changes nothing returns the workspace. Otherwise it `Grow`s each disk that grew, the root disk included since its filesystem is an ordinary ext4, and writes `UpdateSpec`. It never builds and never touches the default user or the keys.
+**Resize.** `Manager.Resize(ctx, uid, name, cs)`, same lock, same state rule, same validation and diff, same errors. A spec that changes nothing returns the workspace. Otherwise it `Grow`s each disk that grew, the root disk included since its filesystem is an ordinary ext4, and writes `UpdateSpec`. It never builds and never touches the default user or the keys. Amended in 4b-1: `Resize` refuses a YAML that adds a data disk with `ErrInvalid`, `hvm.yaml adds a data disk; run hvm rebuild`, since seeding needs a build.
 
 Neither command starts the workspace afterwards. No new state: during a rebuild `hvm ls` shows `stopped` and other actions get `busy`, as during a create today.
 
@@ -107,7 +107,7 @@ hvm rebuild -f hvm.yaml   # stopped workspace: fresh build, new root disk, data 
 hvm resize  -f hvm.yaml   # stopped workspace: applies vcpus, memory, dns and both disk sizes without a build; grow only
 ```
 
-`rebuild` packs the context and streams the build log exactly as `create` does, then prints the workspace line; `resize` prints the line. Both take `-f` with the same default as create, and `--owner` as root. A 4xx prints `hvm: <message>` and exits 1. The YAML's `name` picks the workspace, so a rebuild from a YAML naming a workspace that does not exist is `hvm: workspace demo2 not found` and creates nothing. `hvm ls` shows DISK as `10G+20G` for a workspace with a data disk; `hvm inspect` shows `data_mount` and `data_gib`.
+`rebuild` packs the context and streams the build log exactly as `create` does, then prints the workspace line; `resize` prints the line. Both take `-f` with the same default as create, and `--owner` as root. A 4xx prints `hvm: <message>` and exits 1. The YAML's `name` picks the workspace, so a rebuild from a YAML naming a workspace that does not exist is `hvm: workspace demo2 not found` and creates nothing. `hvm ls` shows DISK as `10+20 GiB` for a workspace with a data disk; `hvm inspect` shows `data_mount` and `data_gib`. Amended in 4b-1: the DISK column reads `10+20 GiB` rather than `10G+20G`, matching the `10 GiB` it shows without a data disk.
 
 ## Error handling
 

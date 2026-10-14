@@ -15,7 +15,8 @@ earlier phases parked. Update it when a phase starts or ends.
 | 2c | Consolidation of the follow-ups parked by the 2b review | Done 2026-10-13 |
 | 3 | Remote contexts | Done 2026-10-13 |
 | 4a | Interactive shell: PTY exec, `hvm ssh`, guest user convention | Done 2026-10-13 |
-| 4b | Durable workspaces: data disk, rebuild, resize, secrets, port forwarding | Not started |
+| 4b-1 | Durable disks: data disk, rebuild, resize | Done 2026-10-14 |
+| 4b-2 | Runtime: port forwarding, secrets | Not started |
 | 5 | Later: snapshots, egress policies, `devcontainer.json`, prebuilt bases, multi-host | Not started |
 
 Each phase gets its own design spec under `docs/superpowers/specs/` and plan
@@ -95,11 +96,27 @@ disk the default user will own arrives in 4b.
 without `Exit` before the commands end, so `hvm stop` during an exec always
 gives `connection to guest lost` (README smoke checks 9 and 18).
 
-### 4b: durable workspaces
+### 4b-1: durable disks
 
-The separate data disk, rebuild without losing work (which is also how an
-agent upgrade reaches an existing workspace), offline disk resize, secrets
-delivery, port forwarding. Done when working in a workspace daily is pleasant.
+Done; spec at
+`docs/superpowers/specs/2026-10-14-phase4b1-durable-disks-design.md`, plan at
+`docs/superpowers/plans/2026-10-14-phase4b1-durable-disks.md`. 4b-1 shipped
+the opt-in data disk, declared by a `data` key in `hvm.yaml` with a mount
+point, default `/home`, and a size, default 10 GiB, seeded once at create from
+the image and mounted by the agent at every start through a `Setup` request,
+which bumped the protocol to 3; `hvm rebuild -f hvm.yaml`, which builds a new
+root disk for a stopped workspace, keeps its data disk, index, address, jail
+and host key, and is how an agent upgrade reaches an existing workspace; and
+`hvm resize -f hvm.yaml`, which grows either disk offline with `e2fsck` and
+`resize2fs` and applies the other resources without a build. Disks only grow,
+and a data disk is never dropped (README smoke checks 20 and 21).
+
+### 4b-2: runtime
+
+Port forwarding and secrets delivery, designed separately now that rebuild has
+shipped, so that its protocol bump reaches existing workspaces through
+`hvm rebuild` instead of forcing re-creates. Done when working in a workspace
+daily is pleasant.
 
 yamux inside `dial-stdio` when port forwarding needs parallel streams: phase 3
 runs one request per ssh session, and a forwarded port needs several at once.

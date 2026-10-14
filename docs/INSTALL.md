@@ -6,9 +6,10 @@ daemon, on one Linux host, and the `hvm` command on that host and optionally
 on your laptop. The README in the repository describes how to use HVM once
 it is installed; this manual stops at a working first workspace.
 
-Workspaces made with this version are disposable: re-creating one discards
-everything inside it. Keep your work in git until the durable data disk
-arrives (roadmap phase 4b).
+Re-creating a workspace discards everything inside it. A workspace whose
+`hvm.yaml` declares a `data` disk keeps that disk across `hvm rebuild`, which
+is how it takes a changed Dockerfile or a new agent; keep work outside the
+data disk in git.
 
 ## 1. Host requirements
 
@@ -30,7 +31,7 @@ Software on the host:
 | iptables | `iptables` | the two `DOCKER-USER` rules when Docker is present |
 | iproute2 | `iproute2` | tap devices |
 | GNU tar | `tar` | extracting the image into the root disk |
-| mke2fs | `e2fsprogs` | the ext4 root disk |
+| mke2fs, e2fsck, resize2fs | `e2fsprogs` | the ext4 disks and their offline resize |
 | Go 1.24 or newer | `golang-go` | building hvmd, hvm and hvm-agent; source build only |
 | git, curl | `git curl ca-certificates` | the repository for a source build, and the download scripts |
 
@@ -361,16 +362,19 @@ sudo scripts/install.sh
 
 Then download or rebuild any laptop clients (step 7). Running workspaces
 keep running across the restart, with the agent they were built with; an
-agent upgrade reaches a workspace only when it is re-created (rebuild in
-place is a phase 4b feature).
+agent upgrade reaches a workspace through `hvm rebuild -f hvm.yaml` while it
+is stopped, with nothing re-created.
 
-Workspaces created by a version before this one (phase 4a-2) have no ssh
-host key and will not start after the upgrade: `hvm start` fails at once
-with `wrong workspace state: workspace has no host key; re-create it`.
-Remove them with `hvm rm --force NAME` and create them again. A
-pre-phase-4a workspace that was running during the upgrade stays `running`,
-but every exec fails with `guest unreachable: protocol 1 not supported` until
-it is stopped.
+A workspace built by an older agent does not start after the upgrade:
+`hvm start` fails with `agent: protocol N not supported; run hvm rebuild`.
+One that was running during the upgrade stays `running`, but every exec
+fails with `guest unreachable: protocol N not supported; run hvm rebuild`
+until it is stopped. Workspaces created before phase 4a-2 also have no ssh
+host key: `hvm start` fails at once with
+`wrong workspace state: workspace has no host key; re-create it`. In both
+cases run `hvm rebuild -f hvm.yaml` on the stopped workspace, with the YAML it
+was created from; the rebuild bakes the current agent and gives it a host key
+when it has none.
 
 Firecracker and the kernel are upgraded by re-running the two fetch scripts,
 from the release directory or from the repository:
@@ -418,7 +422,11 @@ are theirs to delete.
   image's sshd never came up. `hvm logs demo` shows the boot; a custom image
   that masks or removes `ssh.service` cannot be used with `hvm ssh`.
 - **`hvm start` fails with `workspace has no host key; re-create it`.** The
-  workspace predates this version. See Upgrading.
+  workspace predates phase 4a-2; `hvm rebuild -f hvm.yaml` gives it one. See
+  Upgrading.
+- **`hvm start` fails with `protocol N not supported; run hvm rebuild`.** The
+  workspace was built by an older agent; `hvm rebuild -f hvm.yaml` bakes the
+  current one. See Upgrading.
 - **The guest has no internet.** Check `nft list table ip hvm` exists,
   `sysctl net.ipv4.ip_forward` is 1, and that the host's own firewall does
   not drop forwarded traffic from `hvm*` interfaces before the `ip hvm`
