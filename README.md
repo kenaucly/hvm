@@ -86,9 +86,10 @@ host by root and by the workspace's owner only, cannot reach other guests,
 and cannot open connections to the host itself beyond pinging its gateway.
 `--socket` or `$HVM_SOCKET`
 picks another local daemon socket; `--context NAME` or `$HVM_CONTEXT` picks a
-context, local or remote, over the current one. A socket and a context are
-exclusive, whether from flags or the environment: given together they are a
-usage error. Root may pass `--owner UID` to act on another user's
+context, local or remote, over the current one. A flag beats the other's
+variable, so `--context default` ignores an exported `$HVM_SOCKET` and
+`--socket` ignores `$HVM_CONTEXT`; both flags, or both variables without a
+flag, are a usage error. Root may pass `--owner UID` to act on another user's
 workspaces; `hvm ls` as root lists everyone's, with an OWNER column, which
 is always shown through a context, where the local uid says nothing about the
 user the context logs in as.
@@ -96,8 +97,9 @@ user the context logs in as.
 `hvm start` returns once the guest agent has answered and the guest's sshd
 accepts a connection through it, within 30 s, so a `running` workspace takes
 `hvm ssh` at once; a command run right after it may find the network still
-coming up. `exec` runs the command without a terminal unless
-`-t` is given, which needs a terminal on `hvm`'s stdin and stdout. The
+coming up. An image whose sshd never answers fails the start with
+`agent: sshd did not answer within 30s`. `exec` runs the command without a
+terminal unless `-t` is given, which needs a terminal on `hvm`'s stdin and stdout. The
 command's flags are never parsed by `hvm` because `--` is required; `hvm`
 exits with the command's code, 125 when the agent refuses the command, the
 connection to the guest is lost or the stream breaks the protocol, 1 for any
@@ -113,7 +115,7 @@ local daemon; delete the file to fetch it again. Every run rewrites the
 workspace's line in `~/.config/hvm/ssh/known_hosts` with its host key, so a
 re-created workspace just works and ssh never asks whether to trust a host.
 Under `--owner UID` the directory and the alias carry the uid:
-`~/.config/hvm/ssh/default-1000/id_ed25519` and `demo.default-1000.hvm`. The
+`~/.config/hvm/ssh/default_1000/id_ed25519` and `demo.default_1000.hvm`. The
 login user is `--user`, else the context's `user`, else the image's `USER`,
 else root; `hvm exec` without `--user` runs as the image's `USER` too.
 Terminal handling and the exit code are ssh's, 255 on a connection failure;
@@ -152,8 +154,10 @@ too: the terminal, its size and Ctrl-C reach the command as they do locally.
 `hvm ssh demo` and `hvm ssh-config` work through a context as well: their
 `ProxyCommand` reaches the guest through the context like any other command.
 `hvm context add box ssh://me@box --user dev` makes every `hvm ssh` and
-stanza through `box` log in as `dev`; a `default:` entry under `contexts:` in
-`contexts.yaml` with only `user:` set does the same for the local host.
+stanza through `box` log in as `dev`; a user with whitespace or a control
+character fails with `hvm: invalid user "a b"` and exit 2. A `default:` entry
+under `contexts:` in `contexts.yaml` with only `user:` set does the same for
+the local host.
 Rebuild the laptop's `hvm` whenever the host is upgraded: hvmd refuses an
 older one at the exec upgrade.
 Contexts live in `~/.config/hvm/contexts.yaml` (`$XDG_CONFIG_HOME/hvm/` when
@@ -276,8 +280,9 @@ repository root:
     `exit 3` exits `hvm` with 3.
 15. `hvm ssh demo` logs in as root for the example without prompts; `exit`
     ends it with 0; `hvm ssh demo -- id` prints the id. A workspace whose
-    Dockerfile has `RUN useradd -m dev` and `USER dev` logs in as `dev`; one
-    with `USER 1001` and no such user fails the create with
+    Dockerfile has `RUN useradd -m dev` and `USER dev` logs in as `dev`, and
+    so does one with `RUN useradd -m -u 1001 dev` and `USER 1001`; one with
+    `USER 1001` and no such user fails the create with
     `default user "1001" does not exist in the image`.
 16. `hvm ssh-config demo >> ~/.ssh/config`, then `ssh demo.default.hvm id`
     works and an editor's remote-SSH to `demo.default.hvm` opens.
@@ -305,19 +310,20 @@ Measured in phase 1 on the development KVM host (Firecracker v1.17.0, kernel
 
 - A workspace keeps the agent it was built with; rebuilding (phase 4b) is how
   an agent upgrade reaches it.
-- Workspaces created before phase 4a-2 cannot start: an agent speaking
-  protocol 1 fails `hvm start` with `agent: protocol 1 not supported`, an
-  image without sshd with `agent: sshd did not answer within 30s`; remove and
-  re-create them (rebuild arrives in 4b). A pre-4a one that was running when
-  hvmd was upgraded stays `running` and every exec fails with
-  `guest unreachable: protocol 1 not supported` until `hvm stop`; a 4a-1 one
-  keeps working for `hvm exec`, and `hvm ssh` fails with
+- Workspaces created before phase 4a-2 cannot start: they have no ssh host
+  key, so `hvm start` fails at once with
+  `hvm: wrong workspace state: workspace has no host key; re-create it` and
+  boots nothing; remove and re-create them (rebuild arrives in 4b). A pre-4a
+  one that was running when hvmd was upgraded stays `running` and every exec
+  fails with `guest unreachable: protocol 1 not supported` until `hvm stop`;
+  a 4a-1 one keeps working for `hvm exec`, and `hvm ssh` fails with
   `hvm: workspace NAME has no host key; re-create it`. Then remove and
   re-create it.
-- An image whose `USER` is numeric, such as `USER 1001`, makes `hvm ssh`
-  pass `-l 1001`, which sshd rejects because it looks users up by name; pass
-  `--user NAME` or set a context `user`. The create still checks that the
-  uid exists in the image.
+- A numeric `USER`, such as `USER 1001`, is resolved to its name with
+  `getent passwd` in the image at create. When the image has no `getent` or
+  the lookup fails, the digits are kept and `hvm ssh` passes `-l 1001`, which
+  sshd rejects because it looks users up by name; pass `--user NAME` or set a
+  context `user`. The create still checks that the uid exists in the image.
 - No port forwarding: guests are reachable from the host at their address
   only.
 - Quotas are host-wide per user; there is no per-user override.
@@ -326,4 +332,7 @@ Measured in phase 1 on the development KVM host (Firecracker v1.17.0, kernel
   do not give them to users.
 - A guest `reboot` stops the workspace; it is not booted again.
 - Debian and Ubuntu images only: other distributions fail the build with
-  `hvm: phase 1 supports Debian/Ubuntu images only (found <id>)`.
+  `hvm: phase 1 supports Debian/Ubuntu images only (found <id>)`, and one
+  whose `sshd_config` does not include `/etc/ssh/sshd_config.d`, where hvm's
+  loopback-only settings go, fails with
+  `hvm: sshd_config lacks Include /etc/ssh/sshd_config.d`.

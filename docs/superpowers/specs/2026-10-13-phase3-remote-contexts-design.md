@@ -54,7 +54,7 @@ API: `Load(path) (*Store, error)`, `(*Store).Save() error`, `(*Store).Add(name s
 
 ### Selection
 
-For every command that talks to hvmd, `run` picks the endpoint in this order: `--socket`, then `$HVM_SOCKET`, each meaning the local socket at that path and never reading the contexts file; otherwise `--context`, then `$HVM_CONTEXT`, then the file's `current`, then `default`. A socket and a context given together, by flag or environment in any combination, is a usage error (exit 2), so a script that exports `HVM_SOCKET` never goes remote by accident. `default` resolves to the local socket `/run/hvm/hvmd.sock`. `--owner` is unchanged; over ssh it works when the login user is root.
+For every command that talks to hvmd, `run` picks the endpoint in this order: `--socket`, then `$HVM_SOCKET`, each meaning the local socket at that path and never reading the contexts file; otherwise `--context`, then `$HVM_CONTEXT`, then the file's `current`, then `default`. A socket and a context given together, by flag or environment in any combination, is a usage error (exit 2), so a script that exports `HVM_SOCKET` never goes remote by accident. Amended in 4a-2: a flag beats the other's variable, so `--context NAME` ignores `$HVM_SOCKET` and `--socket` ignores `$HVM_CONTEXT`, and only both flags, or both variables without a flag, are the usage error; a script that exports `HVM_SOCKET` still never goes remote without an explicit `--context`. `default` resolves to the local socket `/run/hvm/hvmd.sock`. `--owner` is unchanged; over ssh it works when the login user is root.
 
 ## The tunnel
 
@@ -112,7 +112,7 @@ Nothing in hvmd changes. sshd runs the helper as the login user, the helper conn
 | --- | --- |
 | `context add`: existing name, bad name, non-ssh URL, relative socket | one-line reason, exit 2 |
 | `context use`/`rm`, `--context`, `$HVM_CONTEXT` or the file's `current` naming an unknown context | `hvm: unknown context "x"`, exit 1 |
-| `--socket`/`$HVM_SOCKET` together with `--context`/`$HVM_CONTEXT` | usage error, exit 2 |
+| `--socket`/`$HVM_SOCKET` together with `--context`/`$HVM_CONTEXT` | usage error, exit 2; amended in 4a-2: only for two flags or two variables, a flag otherwise beating the other's variable |
 | contexts file unreadable or malformed | `hvm: contexts file PATH: ...`, exit 1 (not for a `--socket` run or `dial-stdio`) |
 | ssh cannot connect or authenticate | ssh's stderr, then `hvm: connect to HOST: ssh exited with status 255`, exit 1 |
 | `hvm` not installed on the host | `hvm: hvm is not installed on HOST`, exit 1 |
