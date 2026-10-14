@@ -55,8 +55,7 @@ func (m *Manager) Resize(ctx context.Context, ownerUID int, name string, cs api.
 	}
 	dir := m.dir(w.ID)
 	// Detach from the request: a client that goes away must not kill e2fsck
-	// or resize2fs halfway through a disk, nor leave a grown disk with the
-	// old row.
+	// or resize2fs halfway through a disk.
 	bg := context.WithoutCancel(ctx)
 	r := m.cfg.NewRunner(nil)
 	if u.DiskGiB > w.DiskGiB {

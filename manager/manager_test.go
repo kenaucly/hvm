@@ -9,6 +9,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -31,6 +32,7 @@ var ctx = context.Background()
 // each call takes the next entry, and the last entry repeats. A "systemctl kill"
 // call replaces the script with afterKill. A "tar" call copies tree, when
 // set, into the directory after its -C, standing in for the extracted image.
+// A "truncate -s" call that succeeds resizes its file, as the real one does.
 // A Run call is passed to onRun, when set, before it is recorded. All methods
 // are goroutine-safe.
 type seqRunner struct {
@@ -53,6 +55,13 @@ func (r *seqRunner) Run(ctx context.Context, name string, args ...string) error 
 	}
 	if err := r.fake.Run(ctx, name, args...); err != nil {
 		return err
+	}
+	if name == "truncate" && len(args) == 3 && args[0] == "-s" {
+		n, err := strconv.ParseInt(args[1], 10, 64)
+		if err != nil {
+			return err
+		}
+		return os.Truncate(args[2], n)
 	}
 	if name == "tar" && r.tree != "" {
 		if i := slices.Index(args, "-C"); i >= 0 && i+1 < len(args) {

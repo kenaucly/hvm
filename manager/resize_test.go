@@ -3,6 +3,7 @@ package manager_test
 import (
 	"context"
 	"errors"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
@@ -103,6 +104,37 @@ func TestResizeFsckFailureKeepsRow(t *testing.T) {
 	assert.ErrorContains(t, err, "e2fsck")
 	assert.Equal(t, 10, storeRow(t, f, w.ID).DiskGiB)
 	assert.Equal(t, -1, indexOf(f.r.calls()[n:], "resize2fs"))
+}
+
+func TestResizeRootGrownThenDataFails(t *testing.T) {
+	f := newFixture(t)
+	w := f.createWithData(t, 1000, "demo", "/home", 20)
+	dir := filepath.Join(f.data, "vms", w.ID)
+	root, data := filepath.Join(dir, "rootfs.ext4"), filepath.Join(dir, "data.ext4")
+	before := storeRow(t, f, w.ID)
+	cs := api.CreateSpec{Name: "demo", Resources: res(2, 2048, 12), Data: &api.DataSpec{SizeGiB: api.Int(30)}}
+	f.r.fail("e2fsck -f -p "+data, exitErr(t, 4))
+	_, err := f.m.Resize(ctx, 1000, "demo", cs)
+	assert.ErrorContains(t, err, "e2fsck "+data+": ")
+	assert.Equal(t, before, storeRow(t, f, w.ID), "the row is unchanged")
+	info, err := os.Stat(root)
+	require.NoError(t, err)
+	assert.Equal(t, int64(12)<<30, info.Size(), "the root disk did grow")
+	info, err = os.Stat(data)
+	require.NoError(t, err)
+	assert.Equal(t, int64(30)<<30, info.Size(), "the data disk was truncated before its check failed")
+
+	f.r.fail("e2fsck -f -p "+data, nil) // the data disk's check passes now
+	n := len(f.r.calls())
+	got, err := f.m.Resize(ctx, 1000, "demo", cs)
+	require.NoError(t, err)
+	assert.Equal(t, [2]int{12, 30}, [2]int{got.DiskGiB, got.DataGiB})
+	assert.Equal(t, []string{
+		"e2fsck -f -p " + root, "resize2fs " + root,
+		"e2fsck -f -p " + data, "resize2fs " + data,
+	}, f.r.calls()[n:], "both files are already at size; the half-done grows complete")
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, [2]int{12, 30}, [2]int{row.DiskGiB, row.DataGiB})
 }
 
 func TestResizeAddsDataDiskIsRefused(t *testing.T) {
