@@ -1,0 +1,45 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## What this is
+
+HVM boots a plain Dockerfile as a long-lived, jailed Firecracker microVM workspace on a shared multi-user Linux host. Three Go binaries from one module (`github.com/kenaucly/hvm`, Go 1.24, pure Go, no cgo): `hvmd` (root daemon under systemd), `hvm` (CLI, also cross-built for laptops) and `hvm-agent` (static, baked into every workspace image). The README is the user manual and the smoke-check list; `docs/INSTALL.md` is the install manual; `docs/ROADMAP.md` tracks phases. Never state the next phase from memory, read the roadmap.
+
+## Commands
+
+```sh
+go build ./... && go vet ./... && test -z "$(gofmt -l .)"   # what CI runs first
+go test -race ./...                       # full suite; runs without root, KVM or Docker (such tests skip)
+go test -race -short ./...                # skips TestRelease, which cross-builds seven binaries
+go test ./manager -run TestStart -v       # one test
+go test -count=1 ./scripts                # the shell-script tests; -count=1 after editing a script
+sh scripts/release.sh vtest               # pack a release into dist/ (DIST=... to redirect)
+sudo scripts/install.sh                   # build from source and (re)start hvmd on this host
+sudo scripts/fetch-firecracker.sh && sudo scripts/fetch-kernel.sh   # Firecracker v1.17.0 and the guest kernel
+```
+
+Tests that need root, `mkfs.ext4`, a pty, `setsid`, vsock or `bash` skip themselves with a message; `go test ./scripts` runs the shell tests through a Go harness and the Go test cache does not see script edits, hence `-count=1`. `scripts/install-release.sh` (shipped in the release archive as `install.sh`) modifies `/opt`, `/etc` and systemd: only ever run it with `--check` in development.
+
+End-to-end checks are the numbered smoke checks in the README, run on a KVM host with Docker after `sudo scripts/install.sh`; `hvm create -f examples/ubuntu/hvm.yaml` is the standard workspace. A release is cut by pushing a `v*` tag: `.github/workflows/release.yml` runs the checks, `scripts/release.sh` and `gh release create`.
+
+## Architecture
+
+**Request path.** `cmd/hvm` parses the command line and talks to hvmd over HTTP on a Unix socket through `client`; `api` holds the JSON types and paths both sides share. `daemon` is the HTTP server: it reads the caller's uid from `SO_PEERCRED`, so every request is authorised by uid and users see only their own workspaces (root may pass `?owner=`). `manager` is the orchestration core behind the routes; it owns a per-workspace try-lock, the per-user quotas and the session cap, and holds the workspace rows in `store` (SQLite, with numbered migrations).
+
+**Create.** `buildctx` packs the Docker build context on the CLI and unpacks it in hvmd; `image` adds a provisioning layer to the user's Dockerfile (the agent, openssh-server listening on loopback only, the owner's key and the workspace's host key, the image's `USER` resolved to a name) and builds with `docker buildx`; `storage` turns the flattened image into an ext4 root disk. Keys come from `internal/sshkey`.
+
+**Start.** `vmm` lays out a jailer chroot per workspace and drives Firecracker through `vmm/fcapi`; `vmunit` runs each VM as a transient systemd unit outside hvmd's cgroup, which is why restarting hvmd leaves VMs running and `manager.Reconcile` re-adopts them at startup; `network` assigns `172.16.0.0/16` /30s, creates tap devices and the `ip hvm` nftables table that isolates guests from each other and from the host. `hvm start` returns once the guest agent answers over vsock and the guest's sshd accepts a connection, within one 30 s budget.
+
+**Guest sessions.** `agent/wire` is the frame protocol (protocol 2) between hvmd and `hvm-agent`; `guest` is hvmd's side of the vsock link; `agent` runs the sessions inside the guest: exec with or without a pty, stdin credits, and `Connect` sessions that pipe bytes to a loopback port. `hvm exec` upgrades an HTTP connection to an exec session; `hvm ssh` runs the system `ssh` with `hvm dial-guest` as its `ProxyCommand`, which upgrades to a connect session to the guest's sshd on port 22. Pre-existing workspaces built by an older agent cannot be upgraded in place; they are re-created (until the roadmap's rebuild lands).
+
+**Remote contexts.** `contexts` stores named hosts in `~/.config/hvm/contexts.yaml`; `tunnel` reaches a remote hvmd by running `hvm dial-stdio` on the host over the system `ssh`, one ssh session per command. The CLI's `endpoint` resolution picks `--socket`, `--context`, their environment variables or the current context; an explicit flag beats the other's variable.
+
+**Host commands.** `internal/run` is the single seam through which HVM executes host commands (`docker`, `nft`, `ip`, `systemctl`, `mkfs`, `tar`). Tests inject `run.Fake` with scripted outputs; `vmm/fcapi/fcapitest` fakes the Firecracker API and `guest/guesttest` fakes the agent's vsock socket, so `manager` tests exercise the whole start path without a VM.
+
+## Conventions
+
+- Error messages and log lines are lower-case, carry no parentheses and no em-dashes; the CLI prints them as `hvm: <message>` and exits 1 (2 for usage, 125 when the guest refuses or the connection is lost, 130 silently on interrupt). Prose in docs and comments has no em-dashes either.
+- Shell scripts are POSIX sh with `set -eu`; GNU tar and coreutils are assumed on the host.
+- Work is phased: a spec in `docs/superpowers/specs/`, a plan in `docs/superpowers/plans/`, then implementation on a branch off `main` and a fast-forward merge back. A behaviour that changes after a spec shipped is recorded in that spec as an `Amended in <phase>:` sentence rather than by rewriting it. The README's smoke checks and known limitations are updated in the same change as the behaviour.
+- Guest images are Debian or Ubuntu only; uids and gids 10000 to 26383 are reserved for VMs.
