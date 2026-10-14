@@ -4,9 +4,10 @@
 // stdin, stdout and stderr as frames until the command exits, then sends
 // Exit. A Connect dials a TCP port on the guest's loopback, answers
 // Connected and relays raw bytes both ways until either side closes. A Setup
-// mounts data disks through a Mounter and answers Done. cmd/hvm-agent
-// supplies the vsock listener, the real Runner and the real Mounter; tests
-// drive Serve with fakes over net.Pipe.
+// mounts data disks through a Mounter, writes the secret set through a
+// SecretWriter and answers Done. cmd/hvm-agent supplies the vsock listener
+// and the real Runner, Mounter and SecretWriter; tests drive Serve with
+// fakes over net.Pipe.
 package agent
 
 import (
@@ -82,14 +83,15 @@ type Mounter interface {
 // Serve runs one session on conn: Hello carrying version, then one request
 // within requestTimeout. An Exec runs the command through r and pumps it
 // until Exit; a Connect runs serveConnect; a Setup mounts each of its mounts
-// through mnt in order, answers Done and ends the session, or answers Error
-// with the first failure. r may be nil for a session that is not an Exec. It
+// through mnt in order, then writes its secrets for its user through sw,
+// answers Done and ends the session, or answers Error with the first
+// failure. r may be nil for a session that is not an Exec. It
 // always closes conn, and ctx ending closes it early. It returns nil after a
 // normal Exit, after a connect relay that ended, after Done, after a probe
 // (the peer closed without a request) and after a request it answered with
 // an Error frame; otherwise it returns why the session ended early, wrapping
 // ctx.Err() when ctx ending was the reason.
-func Serve(ctx context.Context, conn io.ReadWriteCloser, r Runner, mnt Mounter, version string) error {
+func Serve(ctx context.Context, conn io.ReadWriteCloser, r Runner, mnt Mounter, sw SecretWriter, version string) error {
 	var closeOnce sync.Once
 	closeConn := func() { closeOnce.Do(func() { conn.Close() }) }
 	defer closeConn()
@@ -144,6 +146,9 @@ func Serve(ctx context.Context, conn io.ReadWriteCloser, r Runner, mnt Mounter, 
 			if err := mnt.Mount(m.Label, m.Path); err != nil {
 				return sendError(enc, err.Error())
 			}
+		}
+		if err := sw.WriteSecrets(req.User, req.Secrets); err != nil {
+			return sendError(enc, err.Error())
 		}
 		if err := enc.Write(wire.Frame{Type: wire.TypeDone}); err != nil {
 			return fmt.Errorf("write done: %w", err)

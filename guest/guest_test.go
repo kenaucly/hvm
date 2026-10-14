@@ -252,12 +252,21 @@ func TestProbeConnect(t *testing.T) {
 func TestSetupDoneAndError(t *testing.T) {
 	hello := wire.Hello{Protocol: wire.Protocol}
 	mounts := []wire.Mount{{Label: "hvm-data", Path: "/home"}}
+	req := wire.Setup{
+		Mounts:  mounts,
+		Secrets: []wire.Secret{{Name: "TOKEN", Export: true, Value: []byte("t")}},
+		User:    "dev",
+	}
 	srv := guesttest.Mounting(t, hello)
-	require.NoError(t, guest.Setup(ctx, srv.Socket, os.Getuid(), mounts))
+	require.NoError(t, guest.Setup(ctx, srv.Socket, os.Getuid(), req))
+	assert.Equal(t, []wire.Setup{req}, srv.Setups(), "the agent sees the whole request")
 	assert.Equal(t, mounts, srv.Mounts())
+	require.NoError(t, guest.Setup(ctx, srv.Socket, os.Getuid(), wire.Setup{}))
+	assert.Equal(t, []wire.Setup{req, {}}, srv.Setups(), "every request, in order")
+	assert.Equal(t, mounts, srv.Mounts(), "the mounts of every request, flattened")
 
 	failing := guesttest.FailingSetup(t, hello, "mount /home: no such device")
-	err := guest.Setup(ctx, failing.Socket, os.Getuid(), mounts)
+	err := guest.Setup(ctx, failing.Socket, os.Getuid(), req)
 	var se *guest.SetupError
 	require.ErrorAs(t, err, &se)
 	assert.Equal(t, "mount /home: no such device", se.Message)
@@ -265,10 +274,10 @@ func TestSetupDoneAndError(t *testing.T) {
 	assert.Equal(t, mounts, failing.Mounts())
 
 	old := guesttest.Mounting(t, wire.Hello{Protocol: 2})
-	err = guest.Setup(ctx, old.Socket, os.Getuid(), mounts)
+	err = guest.Setup(ctx, old.Socket, os.Getuid(), req)
 	assert.ErrorIs(t, err, guest.ErrProtocol)
 	assert.ErrorContains(t, err, "protocol 2 not supported; run hvm rebuild")
-	assert.Empty(t, old.Mounts(), "no Setup goes to an agent of another protocol")
+	assert.Empty(t, old.Setups(), "no Setup goes to an agent of another protocol")
 }
 
 func TestSetupUnexpectedAnswer(t *testing.T) {
@@ -279,7 +288,7 @@ func TestSetupUnexpectedAnswer(t *testing.T) {
 		_ = wire.NewEncoder(c).Write(wire.Frame{Type: wire.TypeConnected})
 		<-peerClosed(c)
 	}))
-	err := guest.Setup(ctx, srv.Socket, os.Getuid(), nil)
+	err := guest.Setup(ctx, srv.Socket, os.Getuid(), wire.Setup{})
 	assert.EqualError(t, err, "setup: expected done, got connected")
 }
 
@@ -288,14 +297,14 @@ func TestSetupBoundedByContext(t *testing.T) {
 	cctx, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	err := guest.Setup(cctx, silent.Socket, os.Getuid(), nil)
+	err := guest.Setup(cctx, silent.Socket, os.Getuid(), wire.Setup{})
 	assert.ErrorContains(t, err, "setup: ", "a peer that never answers is bounded by ctx")
 	assert.Less(t, time.Since(start), 2*time.Second)
 }
 
 func TestHoldOpenAnswersSetup(t *testing.T) {
 	srv := guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: wire.Protocol}, guesttest.HoldOpen))
-	assert.NoError(t, guest.Setup(ctx, srv.Socket, os.Getuid(), []wire.Mount{{Label: "hvm-data", Path: "/home"}}))
+	assert.NoError(t, guest.Setup(ctx, srv.Socket, os.Getuid(), wire.Setup{Mounts: []wire.Mount{{Label: "hvm-data", Path: "/home"}}}))
 }
 
 // peerClosed returns a channel closed once a Read on c fails (the peer closed it); it discards what it reads.

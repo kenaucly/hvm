@@ -1,0 +1,290 @@
+package agent
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"github.com/kenaucly/hvm/agent/wire"
+	"golang.org/x/sys/unix"
+)
+
+// secretsRoot is where RunSecrets writes by default, and defaultEnvFile the
+// env file under it that ExecRunner reads back. /run is a tmpfs under
+// systemd, so a secret never reaches the root disk.
+const (
+	secretsRoot    = "/run/hvm"
+	defaultEnvFile = secretsRoot + "/env"
+)
+
+// errNotTmpfs is WriteSecrets' answer when Root's parent is not a tmpfs.
+var errNotTmpfs = errors.New("/run is not a tmpfs")
+
+// SecretWriter writes a Setup's secret set for a user.
+type SecretWriter interface {
+	// WriteSecrets makes the secret files match secrets exactly and the
+	// env file hold the exported ones; user "" is root. Errors read
+	// "/run is not a tmpfs", "user dev: unknown user" or
+	// "secret npmrc: write: <os error>".
+	WriteSecrets(user string, secrets []wire.Secret) error
+}
+
+// RunSecrets is the real SecretWriter under Root, default /run/hvm. Its zero
+// value is the real one; the unexported fields replace parts of it in tests.
+type RunSecrets struct {
+	// Root is the directory holding secrets/ and env; "" means /run/hvm.
+	Root string
+	// isTmpfs reports whether dir is on a tmpfs; nil means statfs.
+	isTmpfs func(dir string) (bool, error)
+	// lookup resolves a user to its uid and gid; nil means the guest's
+	// passwd file through lookupUser.
+	lookup func(user string) (uid, gid int, err error)
+}
+
+// WriteSecrets checks that Root's parent is a tmpfs before anything else,
+// then that every name is valid and that user exists, so a refused set
+// writes nothing. It makes Root 0755, Root/secrets 0700 owned by user and
+// one 0400 file per secret in it, owned by user, each replaced by rename so
+// a rotated value is never missing or half-written. Regular files in
+// Root/secrets the set does not name are removed; directories and symlinks
+// are left alone. The exported secrets go to Root/env, 0400 and owned by
+// user, one EnvLine each; with none, Root/env is removed. It holds setupMu
+// for its whole run.
+func (s RunSecrets) WriteSecrets(user string, secrets []wire.Secret) error {
+	setupMu.Lock()
+	defer setupMu.Unlock()
+	root, isTmpfs, lookup := s.Root, s.isTmpfs, s.lookup
+	if root == "" {
+		root = secretsRoot
+	}
+	if isTmpfs == nil {
+		isTmpfs = statfsTmpfs
+	}
+	if lookup == nil {
+		lookup = lookupIDs
+	}
+
+	tmpfs, err := isTmpfs(filepath.Dir(root))
+	if err != nil {
+		return err
+	}
+	if !tmpfs {
+		return errNotTmpfs
+	}
+	for _, sec := range secrets {
+		if !validSecretName(sec.Name) {
+			return fmt.Errorf("secret %q: not a valid name", sec.Name)
+		}
+	}
+	uid, gid, err := lookup(user)
+	if err != nil {
+		return err
+	}
+
+	dir := filepath.Join(root, "secrets")
+	if err := makeDir(root, 0o755); err != nil {
+		return fmt.Errorf("secrets: %w", err)
+	}
+	if err := makeDir(dir, 0o700); err != nil {
+		return fmt.Errorf("secrets: %w", err)
+	}
+	if err := os.Chown(dir, uid, gid); err != nil {
+		return fmt.Errorf("secrets: %w", err)
+	}
+
+	keep := make(map[string]bool, len(secrets))
+	var env strings.Builder
+	for _, sec := range secrets {
+		if err := replaceFile(dir, sec.Name, sec.Value, uid, gid); err != nil {
+			return fmt.Errorf("secret %s: write: %w", sec.Name, err)
+		}
+		keep[sec.Name] = true
+		if sec.Export {
+			env.WriteString(EnvLine(sec.Name, sec.Value))
+		}
+	}
+
+	if env.Len() > 0 {
+		if err := replaceFile(root, "env", []byte(env.String()), uid, gid); err != nil {
+			return fmt.Errorf("secrets env: write: %w", err)
+		}
+	} else if err := os.Remove(filepath.Join(root, "env")); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("secrets env: %w", err)
+	}
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return fmt.Errorf("secrets: %w", err)
+	}
+	for _, e := range entries {
+		if keep[e.Name()] || !e.Type().IsRegular() {
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, e.Name())); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("secrets: %w", err)
+		}
+	}
+	return nil
+}
+
+// makeDir creates dir with its parents and sets its mode to perm, which
+// MkdirAll alone leaves to the umask and does not apply to an existing dir.
+func makeDir(dir string, perm os.FileMode) error {
+	if err := os.MkdirAll(dir, perm); err != nil {
+		return err
+	}
+	return os.Chmod(dir, perm)
+}
+
+// replaceFile writes data to dir/name, mode 0400 and owned by uid and gid,
+// through a temporary file in dir renamed over it. An error leaves no
+// temporary file behind and names the failed step without the temporary
+// path, as in "no space left on device" or "chown: operation not permitted".
+func replaceFile(dir, name string, data []byte, uid, gid int) (err error) {
+	f, err := os.CreateTemp(dir, ".tmp-*")
+	if err != nil {
+		return stepError(err)
+	}
+	tmp := f.Name()
+	defer func() {
+		if err != nil {
+			_ = f.Close()
+			_ = os.Remove(tmp)
+		}
+	}()
+	if _, err := f.Write(data); err != nil {
+		return stepError(err)
+	}
+	if err := f.Chmod(0o400); err != nil {
+		return stepError(err)
+	}
+	if err := f.Chown(uid, gid); err != nil {
+		return stepError(err)
+	}
+	if err := f.Close(); err != nil {
+		return stepError(err)
+	}
+	if err := os.Rename(tmp, filepath.Join(dir, name)); err != nil {
+		return stepError(err)
+	}
+	return nil
+}
+
+// stepError drops the path from an os error: the bare errno for a failed
+// write, "<op>: <errno>" for any other step.
+func stepError(err error) error {
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		if pe.Op == "write" {
+			return pe.Err
+		}
+		return fmt.Errorf("%s: %w", pe.Op, pe.Err)
+	}
+	var le *os.LinkError
+	if errors.As(err, &le) {
+		return fmt.Errorf("%s: %w", le.Op, le.Err)
+	}
+	return err
+}
+
+// statfsTmpfs reports whether dir is on a tmpfs.
+func statfsTmpfs(dir string) (bool, error) {
+	var st unix.Statfs_t
+	if err := unix.Statfs(dir, &st); err != nil {
+		return false, fmt.Errorf("statfs %s: %w", dir, err)
+	}
+	return st.Type == unix.TMPFS_MAGIC, nil
+}
+
+// lookupIDs resolves name through lookupUser to its numeric uid and gid; a
+// name that does not resolve is "user dev: unknown user".
+func lookupIDs(name string) (uid, gid int, err error) {
+	u, err := lookupUser(name)
+	if err != nil {
+		if name == "" {
+			return 0, 0, err
+		}
+		return 0, 0, fmt.Errorf("user %s: unknown user", name)
+	}
+	if uid, err = strconv.Atoi(u.Uid); err != nil {
+		return 0, 0, fmt.Errorf("user %s: uid %q: %w", u.Username, u.Uid, err)
+	}
+	if gid, err = strconv.Atoi(u.Gid); err != nil {
+		return 0, 0, fmt.Errorf("user %s: gid %q: %w", u.Username, u.Gid, err)
+	}
+	return uid, gid, nil
+}
+
+// validSecretName reports whether name is letters, digits and _, not
+// starting with a digit: a valid file name and shell variable name.
+func validSecretName(name string) bool {
+	if name == "" {
+		return false
+	}
+	for i, c := range name {
+		switch {
+		case c == '_', c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z':
+		case c >= '0' && c <= '9' && i > 0:
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// EnvLine returns the env file line exporting name with value, each single
+// quote in value closing the quoted string, escaped and reopening it:
+//
+//	export NAME='it'\''s'
+func EnvLine(name string, value []byte) string {
+	return "export " + name + "='" + strings.ReplaceAll(string(value), "'", `'\''`) + "'\n"
+}
+
+// ParseEnvFile reads EnvLine output back as NAME=VALUE strings, in order.
+// It accepts that format only: an entry that does not start with
+// "export NAME='", whose value has no closing quote, or whose closing quote
+// is followed by anything but a newline is an error naming its line, as in
+// "line 2: not an export line". The last newline may be missing.
+func ParseEnvFile(r io.Reader) ([]string, error) {
+	b, err := io.ReadAll(r)
+	if err != nil {
+		return nil, err
+	}
+	rest := string(b)
+	var vars []string
+	for line := 1; rest != ""; {
+		after, ok := strings.CutPrefix(rest, "export ")
+		eq := strings.Index(after, "='")
+		if !ok || eq < 0 || !validSecretName(after[:eq]) {
+			return nil, fmt.Errorf("line %d: not an export line", line)
+		}
+		name := after[:eq]
+		rest = after[eq+2:]
+		var value strings.Builder
+		for {
+			i := strings.IndexByte(rest, '\'')
+			if i < 0 {
+				return nil, fmt.Errorf("line %d: unterminated value", line)
+			}
+			value.WriteString(rest[:i])
+			rest = rest[i+1:]
+			if !strings.HasPrefix(rest, `\''`) {
+				break
+			}
+			value.WriteByte('\'')
+			rest = rest[3:]
+		}
+		if rest != "" && rest[0] != '\n' {
+			return nil, fmt.Errorf("line %d: text after the value", line+strings.Count(value.String(), "\n"))
+		}
+		rest = strings.TrimPrefix(rest, "\n")
+		vars = append(vars, name+"="+value.String())
+		line += 1 + strings.Count(value.String(), "\n")
+	}
+	return vars, nil
+}

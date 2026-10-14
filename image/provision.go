@@ -17,6 +17,9 @@ var agentUnit []byte
 //go:embed assets/hvm.conf
 var sshdConf []byte
 
+//go:embed assets/hvm-secrets.sh
+var secretsProfile []byte
+
 const provisionTemplate = `FROM {{baseRef}}
 USER root
 RUN . /etc/os-release && case " $ID $ID_LIKE " in *" debian "*|*" ubuntu "*) ;; *) echo "hvm: phase 1 supports Debian/Ubuntu images only (found $ID)" >&2; exit 1;; esac \
@@ -31,6 +34,7 @@ RUN . /etc/os-release && case " $ID $ID_LIKE " in *" debian "*|*" ubuntu "*) ;; 
  && mkdir -p /etc/systemd/system/serial-getty@ttyS0.service.d
 COPY autologin.conf /etc/systemd/system/serial-getty@ttyS0.service.d/autologin.conf
 COPY hvm.conf /etc/ssh/sshd_config.d/hvm.conf
+COPY hvm-secrets.sh /etc/profile.d/hvm-secrets.sh
 COPY ssh_host_ed25519_key /etc/ssh/ssh_host_ed25519_key
 COPY ssh_host_ed25519_key.pub /etc/ssh/ssh_host_ed25519_key.pub
 COPY authorized_key /etc/ssh/authorized_keys.d/root
@@ -46,8 +50,9 @@ RUN systemctl enable hvm-agent
 //
 // The provisioning steps run as root whatever USER the base image sets.
 // The requirements are systemd, networkd, serial autologin, sshd with the
-// hvm.conf drop-in and the guest's host key, and the hvm-agent guest agent
-// and its unit. An sshd_config that does not include
+// hvm.conf drop-in and the guest's host key, the profile.d snippet that
+// exports the secrets in /run/hvm/env to login shells, and the hvm-agent
+// guest agent and its unit. An sshd_config that does not include
 // /etc/ssh/sshd_config.d, where the drop-in goes, fails the build. defaultUser may be a name or a uid; getent resolves it at
 // build time, and one with no passwd entry fails the build. One that
 // resolves to root, such as "0", gets no extra file: root's is already in

@@ -282,12 +282,13 @@ type SetupError struct{ Message string }
 // Error returns the agent's message, as in "mount /home: no such device".
 func (e *SetupError) Error() string { return e.Message }
 
-// Setup is Dial, Hello, Setup, Close: it asks the agent to mount mounts in
-// order and waits under replyTimeout, or ctx's deadline if earlier, for the
+// Setup is Dial, Hello, Setup, Close: it sends req, asking the agent to
+// mount its mounts in order and write its secrets for its user, and waits
+// under replyTimeout, or ctx's deadline if earlier, for the
 // answer: nil on Done, a *SetupError on Error, "setup: expected done, got
 // <type>" on anything else. ctx's cancellation ends the wait with ctx's
 // error.
-func Setup(ctx context.Context, socketPath string, uid int, mounts []wire.Mount) error {
+func Setup(ctx context.Context, socketPath string, uid int, req wire.Setup) error {
 	conn, err := Dial(ctx, socketPath, uid, wire.Port)
 	if err != nil {
 		return err
@@ -301,7 +302,7 @@ func Setup(ctx context.Context, socketPath string, uid int, mounts []wire.Mount)
 	}
 	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })
 	defer stop()
-	f, err := setupExchange(conn, mounts)
+	f, err := setupExchange(conn, req)
 	if errors.Is(err, os.ErrDeadlineExceeded) && ctx.Err() != nil {
 		return fmt.Errorf("setup: %w", ctx.Err())
 	}
@@ -322,10 +323,10 @@ func Setup(ctx context.Context, socketPath string, uid int, mounts []wire.Mount)
 	}
 }
 
-// setupExchange writes the Setup frame for mounts on conn and reads the
+// setupExchange writes the Setup frame carrying req on conn and reads the
 // answer.
-func setupExchange(conn net.Conn, mounts []wire.Mount) (wire.Frame, error) {
-	if err := wire.NewEncoder(conn).WriteJSON(wire.TypeSetup, wire.Setup{Mounts: mounts}); err != nil {
+func setupExchange(conn net.Conn, req wire.Setup) (wire.Frame, error) {
+	if err := wire.NewEncoder(conn).WriteJSON(wire.TypeSetup, req); err != nil {
 		return wire.Frame{}, err
 	}
 	return wire.NewDecoder(conn).Read()

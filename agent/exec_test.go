@@ -62,9 +62,12 @@ func collect(t *testing.T, p agent.Process) result {
 	return result{stdout: string(out), stderr: string(ebs), code: code, err: err}
 }
 
+// start runs req with an ExecRunner whose env file does not exist, so the
+// host's own /run/hvm/env never leaks into a test.
 func start(t *testing.T, req wire.ExecRequest) agent.Process {
 	t.Helper()
-	p, err := agent.ExecRunner{Hostname: "ws"}.Start(context.Background(), req)
+	r := agent.ExecRunner{Hostname: "ws", EnvFile: filepath.Join(t.TempDir(), "env")}
+	p, err := r.Start(context.Background(), req)
 	require.NoError(t, err)
 	return p
 }
@@ -107,6 +110,58 @@ func TestExecRunnerStdinAndEnv(t *testing.T) {
 	}
 	sort.Strings(keys)
 	assert.Equal(t, []string{"HOME", "HVM_WORKSPACE", "LANG", "PATH", "USER"}, keys)
+}
+
+func TestExecRunnerExportsEnvFile(t *testing.T) {
+	envFile := filepath.Join(t.TempDir(), "env")
+	require.NoError(t, os.WriteFile(envFile, []byte(agent.EnvLine("TOKEN", []byte("t"))), 0o400))
+	home := current(t).HomeDir
+	req := wire.ExecRequest{Argv: []string{"sh", "-c", "echo $TOKEN $HOME"}, User: self(t)}
+
+	p, err := agent.ExecRunner{EnvFile: envFile}.Start(context.Background(), req)
+	require.NoError(t, err)
+	r := collect(t, p)
+	require.NoError(t, r.err)
+	assert.Equal(t, "t "+home+"\n", r.stdout)
+
+	p, err = agent.ExecRunner{EnvFile: filepath.Join(t.TempDir(), "missing")}.Start(context.Background(), req)
+	require.NoError(t, err)
+	r = collect(t, p)
+	require.NoError(t, r.err)
+	assert.Equal(t, home+"\n", r.stdout, "a missing env file adds nothing")
+}
+
+// TestExecRunnerEnvFileOrder pins where the exported secrets go: after the
+// five fixed entries and before TERM.
+func TestExecRunnerEnvFileOrder(t *testing.T) {
+	needPty(t)
+	envFile := filepath.Join(t.TempDir(), "env")
+	require.NoError(t, os.WriteFile(envFile, []byte(agent.EnvLine("A", []byte("1"))+agent.EnvLine("B", []byte("2"))), 0o400))
+	p, err := agent.ExecRunner{Hostname: "ws", EnvFile: envFile}.Start(context.Background(), wire.ExecRequest{
+		Argv: []string{"env"},
+		User: self(t),
+		Pty:  true,
+		Term: "vt100",
+	})
+	require.NoError(t, err)
+	out, _ := io.ReadAll(p.Stdout())
+	_, _ = p.Wait()
+	var keys []string
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\r\n") {
+		key, _, _ := strings.Cut(line, "=")
+		keys = append(keys, key)
+	}
+	assert.Equal(t, []string{"PATH", "HOME", "USER", "LANG", "HVM_WORKSPACE", "A", "B", "TERM"}, keys)
+}
+
+func TestExecRunnerBadEnvFile(t *testing.T) {
+	envFile := filepath.Join(t.TempDir(), "env")
+	require.NoError(t, os.WriteFile(envFile, []byte("FOO=bar\n"), 0o400))
+	_, err := agent.ExecRunner{EnvFile: envFile}.Start(context.Background(), wire.ExecRequest{Argv: []string{"true"}, User: self(t)})
+	assert.EqualError(t, err, "secrets env: line 1: not an export line")
+
+	_, err = agent.ExecRunner{EnvFile: t.TempDir()}.Start(context.Background(), wire.ExecRequest{Argv: []string{"true"}, User: self(t)})
+	assert.ErrorContains(t, err, "secrets env: ")
 }
 
 func TestExecRunnerSignalIs128Plus(t *testing.T) {

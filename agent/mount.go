@@ -19,10 +19,12 @@ import (
 // the agent cannot mount: everywhere but Linux.
 var errUnsupported = errors.New("mount: unsupported on " + runtime.GOOS)
 
-// mountMu serialises Mount across sessions: hvmd resends Setup when a reply
-// is late, and a second session reading the mount table while a slow mount(2)
-// is still running would stack a second mount on the first.
-var mountMu sync.Mutex
+// setupMu serialises Mount and WriteSecrets across sessions: hvmd resends
+// Setup when a reply is late, and a second session reading the mount table
+// while a slow mount(2) is still running would stack a second mount on the
+// first, as two writers of the secret set would interleave their files and
+// sweeps.
+var setupMu sync.Mutex
 
 // LabelMounter mounts by filesystem label on Linux; elsewhere every Mount
 // fails "mount: unsupported on <GOOS>". Its zero value is the real one; the
@@ -42,8 +44,8 @@ type LabelMounter struct {
 // matched against the mount table by its target, symlinks resolved. One
 // Mount runs at a time.
 func (m LabelMounter) Mount(label, path string) error {
-	mountMu.Lock()
-	defer mountMu.Unlock()
+	setupMu.Lock()
+	defer setupMu.Unlock()
 	resolve, mountinfo, mount := m.resolve, m.mountinfo, m.mount
 	if resolve == nil {
 		resolve = resolveLabel

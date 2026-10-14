@@ -170,7 +170,7 @@ func (m *Manager) boot(ctx context.Context, r run.Runner, w store.Workspace) (la
 		mounts = []wire.Mount{{Label: storage.DataLabel, Path: w.DataMount}}
 	}
 	path, owner := m.cfg.VsockSocket(jail, jc.UID)
-	if err := waitForAgent(ctx, r, w.ID, unit, path, owner, mounts); err != nil {
+	if err := waitForAgent(ctx, r, w.ID, unit, path, owner, wire.Setup{Mounts: mounts}); err != nil {
 		return true, fmt.Errorf("agent: %w", err)
 	}
 	return true, nil
@@ -195,7 +195,7 @@ func waitForAPI(ctx context.Context, r run.Runner, unit string, client *fcapi.Cl
 
 // waitForAgent waits up to agentReadyTimeout for the guest agent of
 // workspace id behind the vsock socket at path, owned by owner, to answer a
-// probe, then, when mounts is not empty, to mount them, and then for the
+// probe, then, when req has mounts, to answer req, and then for the
 // guest's sshd to accept a connection through it, giving up early as
 // waitWithUnit does. The waits share the one budget. A refused or failed
 // probe or setup is retried every statusPoll; an agent speaking another
@@ -204,13 +204,13 @@ func waitForAPI(ctx context.Context, r run.Runner, unit string, client *fcapi.Cl
 // "<stage> did not answer within <timeout>", stage being "guest agent",
 // "data disk" or "sshd", and logs the last attempt's error, which the
 // returned error leaves out.
-func waitForAgent(ctx context.Context, r run.Runner, id, unit, path string, owner int, mounts []wire.Mount) error {
+func waitForAgent(ctx context.Context, r run.Runner, id, unit, path string, owner int, req wire.Setup) error {
 	err := waitWithUnit(ctx, r, unit, agentReadyTimeout, func(ctx context.Context) error {
 		if err := probeLoop(ctx, path, owner); err != nil {
 			return err
 		}
-		if len(mounts) > 0 {
-			if err := setupLoop(ctx, path, owner, mounts); err != nil {
+		if len(req.Mounts) > 0 {
+			if err := setupLoop(ctx, path, owner, req); err != nil {
 				return err
 			}
 		}
@@ -273,17 +273,17 @@ func probeLoop(ctx context.Context, path string, owner int) error {
 	}
 }
 
-// setupLoop asks the agent to mount mounts at once and then every
+// setupLoop sends the agent req at once and then every
 // statusPoll until it answers Done, answers an error (returned at once as
 // "setup failed: <message>"), announces another protocol (that error is
 // returned as is), or ctx is done (a *probeError is returned). A Setup whose
 // reply was lost can be sent again: the agent answers a repeated one with
 // Done.
-func setupLoop(ctx context.Context, path string, owner int, mounts []wire.Mount) error {
+func setupLoop(ctx context.Context, path string, owner int, req wire.Setup) error {
 	tick := time.NewTicker(statusPoll)
 	defer tick.Stop()
 	for {
-		err := guest.Setup(ctx, path, owner, mounts)
+		err := guest.Setup(ctx, path, owner, req)
 		var se *guest.SetupError
 		switch {
 		case err == nil, errors.Is(err, guest.ErrProtocol):

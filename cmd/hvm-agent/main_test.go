@@ -65,7 +65,9 @@ func TestServeRetriesWhenOutOfDescriptors(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- serve(ctx, l, agent.ExecRunner{Hostname: "ws"}, agent.LabelMounter{}, log) }()
+	go func() {
+		done <- serve(ctx, l, agent.ExecRunner{Hostname: "ws"}, agent.LabelMounter{}, agent.RunSecrets{}, log)
+	}()
 
 	dec := wire.NewDecoder(testEnd)
 	f, err := dec.Read() // the third accept was served: its Hello arrives
@@ -99,7 +101,7 @@ func TestServeStopsOnOtherAcceptErrors(t *testing.T) {
 	}}
 	done := make(chan error, 1)
 	go func() {
-		done <- serve(context.Background(), l, agent.ExecRunner{Hostname: "ws"}, agent.LabelMounter{}, log)
+		done <- serve(context.Background(), l, agent.ExecRunner{Hostname: "ws"}, agent.LabelMounter{}, agent.RunSecrets{}, log)
 	}()
 
 	select {

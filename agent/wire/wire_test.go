@@ -97,7 +97,7 @@ func TestTypeString(t *testing.T) {
 	assert.Equal(t, "type 42", Type(42).String())
 }
 
-func TestProtocolIsThree(t *testing.T) { assert.Equal(t, 3, Protocol) }
+func TestProtocolIsFour(t *testing.T) { assert.Equal(t, 4, Protocol) }
 
 func TestNewTypeNames(t *testing.T) {
 	assert.Equal(t, "connect", TypeConnect.String())

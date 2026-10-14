@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"os/user"
@@ -20,14 +21,18 @@ import (
 // searches for an argv[0] without a slash.
 const commandPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
-// ExecRunner runs commands with os/exec as the user of the request. Hostname is what HVM_WORKSPACE carries.
+// ExecRunner runs commands with os/exec as the user of the request.
+// Hostname is what HVM_WORKSPACE carries; EnvFile is the exported secrets'
+// env file, read at every Start, "" meaning /run/hvm/env.
 type ExecRunner struct {
 	Hostname string
+	EnvFile  string
 }
 
 // Start runs req.Argv as req.User (root when empty, a uid when all digits)
 // in req.Dir (the user's home when empty, or "/" when the home is not a
-// directory), with a fixed environment, in a process group of its own on
+// directory), with a fixed environment followed by the variables of the
+// env file, none when it does not exist, in a process group of its own on
 // pipes or, with req.Pty, in a session of its own on a new pty with TERM
 // set. ctx is not tied to the command: Serve ends it with its own SIGTERM,
 // SIGKILL sequence.
@@ -53,6 +58,10 @@ func (r ExecRunner) Start(_ context.Context, req wire.ExecRequest) (Process, err
 	if err != nil {
 		return nil, err
 	}
+	secrets, err := readEnvFile(r.EnvFile)
+	if err != nil {
+		return nil, fmt.Errorf("secrets env: %w", err)
+	}
 
 	// The command is built from the resolved path, which has a slash, so
 	// exec.Command does not search the agent's own PATH; Args keeps argv[0]
@@ -67,6 +76,7 @@ func (r ExecRunner) Start(_ context.Context, req wire.ExecRequest) (Process, err
 		"LANG=C.UTF-8",
 		"HVM_WORKSPACE=" + r.Hostname,
 	}
+	cmd.Env = append(cmd.Env, secrets...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{}
 	if int(uid) != os.Getuid() || int(gid) != os.Getgid() {
 		cmd.SysProcAttr.Credential = &syscall.Credential{
@@ -103,6 +113,23 @@ func (r ExecRunner) Start(_ context.Context, req wire.ExecRequest) (Process, err
 		return nil, err
 	}
 	return &execProcess{cmd: cmd, stdin: stdin, stdout: stdout, stderr: stderr}, nil
+}
+
+// readEnvFile returns the variables of the env file at path, /run/hvm/env
+// when it is "", and none when it does not exist.
+func readEnvFile(path string) ([]string, error) {
+	if path == "" {
+		path = defaultEnvFile
+	}
+	f, err := os.Open(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return ParseEnvFile(f)
 }
 
 // lookupUser resolves name, root when it is empty and a uid when it is all

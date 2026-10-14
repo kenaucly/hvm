@@ -149,16 +149,16 @@ func session(t *testing.T, r *fakeRunner) (net.Conn, *wire.Encoder, *wire.Decode
 // sessionContext is session with Serve running under ctx.
 func sessionContext(t *testing.T, ctx context.Context, r *fakeRunner) (net.Conn, *wire.Encoder, *wire.Decoder, <-chan error) {
 	t.Helper()
-	return serveSession(t, ctx, r, &fakeMounter{})
+	return serveSession(t, ctx, r, &fakeMounter{}, &fakeSecrets{})
 }
 
-// serveSession is sessionContext with any Runner, nil included, and the
-// Mounter m.
-func serveSession(t *testing.T, ctx context.Context, r agent.Runner, m agent.Mounter) (net.Conn, *wire.Encoder, *wire.Decoder, <-chan error) {
+// serveSession is sessionContext with any Runner, nil included, the
+// Mounter m and the SecretWriter sw.
+func serveSession(t *testing.T, ctx context.Context, r agent.Runner, m agent.Mounter, sw agent.SecretWriter) (net.Conn, *wire.Encoder, *wire.Decoder, <-chan error) {
 	t.Helper()
 	host, guest := net.Pipe()
 	done := make(chan error, 1)
-	go func() { done <- agent.Serve(ctx, guest, r, m, "test") }()
+	go func() { done <- agent.Serve(ctx, guest, r, m, sw, "test") }()
 	t.Cleanup(func() { host.Close() })
 
 	enc, dec := wire.NewEncoder(host), wire.NewDecoder(host)
@@ -168,7 +168,7 @@ func serveSession(t *testing.T, ctx context.Context, r agent.Runner, m agent.Mou
 	var hello wire.Hello
 	require.NoError(t, f.Unmarshal(&hello))
 	assert.Equal(t, wire.Protocol, hello.Protocol)
-	assert.Equal(t, 3, hello.Protocol)
+	assert.Equal(t, 4, hello.Protocol)
 	assert.Equal(t, "test", hello.Version)
 	return host, enc, dec, done
 }
@@ -796,9 +796,32 @@ func (m *fakeMounter) Mount(label, path string) error {
 	return m.err
 }
 
+// fakeSecrets records each WriteSecrets call, with the mounts the mounter
+// had made by then, and fails them all with err when it is set.
+type fakeSecrets struct {
+	mnt   *fakeMounter
+	calls []secretsCall
+	err   error
+}
+
+type secretsCall struct {
+	user         string
+	secrets      []wire.Secret
+	mountsBefore []string
+}
+
+func (s *fakeSecrets) WriteSecrets(user string, secrets []wire.Secret) error {
+	c := secretsCall{user: user, secrets: secrets}
+	if s.mnt != nil {
+		c.mountsBefore = append([]string(nil), s.mnt.calls...)
+	}
+	s.calls = append(s.calls, c)
+	return s.err
+}
+
 func TestServeSetupMountsAndAnswersDone(t *testing.T) {
 	m := &fakeMounter{}
-	host, enc, dec, done := serveSession(t, context.Background(), nil, m)
+	host, enc, dec, done := serveSession(t, context.Background(), nil, m, &fakeSecrets{})
 	mounts := []wire.Mount{{Label: "hvm-data", Path: "/home"}, {Label: "hvm-work", Path: "/work"}}
 	require.NoError(t, enc.WriteJSON(wire.TypeSetup, wire.Setup{Mounts: mounts}))
 
@@ -814,18 +837,50 @@ func TestServeSetupMountsAndAnswersDone(t *testing.T) {
 
 func TestServeSetupReportsMountError(t *testing.T) {
 	m := &fakeMounter{err: errors.New("mount /home: no such device")}
-	_, enc, dec, done := serveSession(t, context.Background(), nil, m)
+	sw := &fakeSecrets{mnt: m}
+	_, enc, dec, done := serveSession(t, context.Background(), nil, m, sw)
 	mounts := []wire.Mount{{Label: "hvm-data", Path: "/home"}, {Label: "hvm-work", Path: "/work"}}
 	require.NoError(t, enc.WriteJSON(wire.TypeSetup, wire.Setup{Mounts: mounts}))
 
 	expectError(t, dec, "mount /home: no such device")
 	assert.NoError(t, waitDone(t, done))
 	assert.Equal(t, []string{"hvm-data /home"}, m.calls, "stops at the first failure")
+	assert.Empty(t, sw.calls, "no secret is written after a failed mount")
+}
+
+func TestServeSetupWritesSecretsAfterMounts(t *testing.T) {
+	m := &fakeMounter{}
+	sw := &fakeSecrets{mnt: m}
+	host, enc, dec, done := serveSession(t, context.Background(), nil, m, sw)
+	secrets := []wire.Secret{{Name: "TOKEN", Export: true, Value: []byte("t")}}
+	require.NoError(t, enc.WriteJSON(wire.TypeSetup, wire.Setup{
+		Mounts:  []wire.Mount{{Label: "hvm-data", Path: "/home"}},
+		Secrets: secrets,
+		User:    "dev",
+	}))
+
+	f := readFrame(t, dec)
+	assert.Equal(t, wire.TypeDone, f.Type)
+	assert.Equal(t, []secretsCall{{user: "dev", secrets: secrets, mountsBefore: []string{"hvm-data /home"}}}, sw.calls)
+	host.Close()
+	assert.NoError(t, waitDone(t, done))
+
+	m = &fakeMounter{}
+	sw = &fakeSecrets{mnt: m, err: errors.New("secret TOKEN: write: no space left on device")}
+	_, enc, dec, done = serveSession(t, context.Background(), nil, m, sw)
+	require.NoError(t, enc.WriteJSON(wire.TypeSetup, wire.Setup{
+		Mounts:  []wire.Mount{{Label: "hvm-data", Path: "/home"}},
+		Secrets: secrets,
+		User:    "dev",
+	}))
+	expectError(t, dec, "secret TOKEN: write: no space left on device")
+	assert.NoError(t, waitDone(t, done))
+	assert.Len(t, sw.calls, 1)
 }
 
 func TestServeBadSetupPayloadIsError(t *testing.T) {
 	m := &fakeMounter{}
-	_, enc, dec, done := serveSession(t, context.Background(), nil, m)
+	_, enc, dec, done := serveSession(t, context.Background(), nil, m, &fakeSecrets{})
 	require.NoError(t, enc.Write(wire.Frame{Type: wire.TypeSetup, Payload: []byte("{")}))
 
 	f := readFrame(t, dec)

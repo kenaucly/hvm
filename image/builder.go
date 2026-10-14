@@ -113,9 +113,10 @@ func (b DockerBuildx) userName(ctx context.Context, ref, uid string) string {
 
 // writeProvisionContext writes the provisioning build context into dir: the
 // Dockerfile layering on baseRef for defaultUser, autologin.conf, hvm.conf,
-// req's host keypair as ssh_host_ed25519_key (0600) and .pub and its owner
-// key as authorized_key, a 0755 copy of the agent binary at agentPath as
-// hvm-agent, and hvm-agent.service. Files are 0644 unless noted.
+// hvm-secrets.sh, req's host keypair as ssh_host_ed25519_key (0600) and
+// .pub and its owner key as authorized_key, a 0755 copy of the agent binary
+// at agentPath as hvm-agent, and hvm-agent.service. Files are 0644 unless
+// noted.
 func writeProvisionContext(dir, baseRef, agentPath, defaultUser string, req BuildRequest) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("create provisioning context: %w", err)
@@ -128,6 +129,7 @@ func writeProvisionContext(dir, baseRef, agentPath, defaultUser string, req Buil
 		{"Dockerfile", []byte(ProvisionDockerfile(baseRef, defaultUser)), 0o644},
 		{"autologin.conf", autologinConf, 0o644},
 		{"hvm.conf", sshdConf, 0o644},
+		{"hvm-secrets.sh", secretsProfile, 0o644},
 		{"ssh_host_ed25519_key", req.HostKey, 0o600},
 		{"ssh_host_ed25519_key.pub", req.HostKeyPub, 0o644},
 		{"authorized_key", req.AuthorizedKey, 0o644},

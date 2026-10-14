@@ -55,7 +55,7 @@ func run() error {
 		slog.Warn("hostname", "err", err)
 	}
 	slog.Info("listening", "port", wire.Port, "version", version)
-	return serve(ctx, l, agent.ExecRunner{Hostname: hostname}, agent.LabelMounter{}, slog.Default())
+	return serve(ctx, l, agent.ExecRunner{Hostname: hostname}, agent.LabelMounter{}, agent.RunSecrets{}, slog.Default())
 }
 
 // acceptor is what serve takes connections from: the vsock listener, or a
@@ -69,12 +69,12 @@ type acceptor interface {
 // descriptor (EMFILE, ENFILE).
 var acceptRetryDelay = 100 * time.Millisecond
 
-// serve accepts connections on l and serves each as one session with r and mnt
+// serve accepts connections on l and serves each as one session with r, mnt and sw
 // until ctx ends or Accept fails for a reason other than running out of
 // descriptors, which is logged and retried after acceptRetryDelay. It
 // closes l, waits for every session, and returns nil when ctx ended it,
 // else the Accept error.
-func serve(ctx context.Context, l acceptor, r agent.Runner, mnt agent.Mounter, log *slog.Logger) error {
+func serve(ctx context.Context, l acceptor, r agent.Runner, mnt agent.Mounter, sw agent.SecretWriter, log *slog.Logger) error {
 	ctx, cancel := context.WithCancel(ctx)
 	// Ending ctx ends every session; closing the listener ends the accept
 	// loop.
@@ -106,7 +106,7 @@ func serve(ctx context.Context, l acceptor, r agent.Runner, mnt agent.Mounter, l
 		sessions.Add(1)
 		go func() {
 			defer sessions.Done()
-			if err := agent.Serve(ctx, f, r, mnt, version); err != nil {
+			if err := agent.Serve(ctx, f, r, mnt, sw, version); err != nil {
 				log.Warn("session", "err", err)
 			}
 		}()

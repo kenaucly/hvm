@@ -4,7 +4,8 @@
 //
 // The agent sends Hello first. The host's next frame picks the session: Exec
 // runs a command, Connect opens a raw byte pipe to a guest TCP port once the
-// agent answers Connected, Setup mounts data disks and ends with Done. During an exec the agent grants Stdin bytes with
+// agent answers Connected, Setup mounts data disks, writes the secrets and
+// ends with Done. During an exec the agent grants Stdin bytes with
 // Credit frames, StdinWindow on accepting the Exec and CreditStep each time
 // that many more bytes have reached the command; the host never has more
 // Stdin bytes in flight than granted.
@@ -26,7 +27,7 @@ import (
 
 const (
 	// Protocol is the compatibility contract the agent announces in Hello.
-	Protocol = 3
+	Protocol = 4
 	// Port is the agent's vsock port.
 	Port uint32 = 1024
 	// MaxPayload is the longest payload a Decoder accepts or an Encoder sends.
@@ -148,9 +149,22 @@ type Mount struct {
 	Path  string `json:"path"`
 }
 
-// Setup asks the agent to mount Mounts in order before the host goes on.
+// Setup asks the agent to make the guest match it: mount Mounts in order,
+// then write exactly Secrets for User, the default login user ("" means
+// root), before the host goes on.
 type Setup struct {
-	Mounts []Mount `json:"mounts"`
+	Mounts  []Mount  `json:"mounts"`
+	Secrets []Secret `json:"secrets"`
+	User    string   `json:"user"`
+}
+
+// Secret is one runtime secret: a file named Name under /run/hvm/secrets
+// holding Value and, with Export, an environment variable Name of login
+// shells and exec sessions.
+type Secret struct {
+	Name   string `json:"name"`
+	Export bool   `json:"export"`
+	Value  []byte `json:"value"`
 }
 
 // Size is a terminal size, carried by a Resize frame.

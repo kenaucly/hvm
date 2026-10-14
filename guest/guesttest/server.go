@@ -33,7 +33,7 @@ type Server struct {
 	accepted int
 	closed   bool
 	conns    map[net.Conn]struct{}
-	mounts   []wire.Mount
+	setups   []wire.Setup
 }
 
 // Listen starts a Server that serves each connection with h after the
@@ -101,7 +101,7 @@ func HoldOpen(conn net.Conn) {
 }
 
 // Mounting returns a Server standing in for an agent that greets with
-// hello, answers a Setup with Done after recording its mounts, answers a
+// hello, answers a Setup with Done after recording the request, answers a
 // Connect with Connected, then reads until the peer closes.
 func Mounting(t testing.TB, hello wire.Hello) *Server {
 	t.Helper()
@@ -118,7 +118,7 @@ func FailingSetup(t testing.TB, hello wire.Hello, msg string) *Server {
 	return mounting(t, hello, wire.Frame{Type: wire.TypeError, Payload: payload})
 }
 
-// mounting returns a Server whose agent records each Setup's mounts and
+// mounting returns a Server whose agent records each Setup request and
 // answers it with reply.
 func mounting(t testing.TB, hello wire.Hello, reply wire.Frame) *Server {
 	t.Helper()
@@ -132,7 +132,7 @@ func mounting(t testing.TB, hello wire.Hello, reply wire.Frame) *Server {
 			var req wire.Setup
 			if f.Unmarshal(&req) == nil {
 				s.mu.Lock()
-				s.mounts = append(s.mounts, req.Mounts...)
+				s.setups = append(s.setups, req)
 				s.mu.Unlock()
 			}
 		}
@@ -158,11 +158,23 @@ func answer(conn net.Conn, f wire.Frame, setupReply wire.Frame) bool {
 	return wire.NewEncoder(conn).Write(reply) == nil
 }
 
-// Mounts returns every mount a Setup asked for so far, in order.
+// Setups returns every Setup request received so far, in order.
+func (s *Server) Setups() []wire.Setup {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]wire.Setup(nil), s.setups...)
+}
+
+// Mounts returns every mount a Setup asked for so far, in order: the mounts
+// of Setups, flattened.
 func (s *Server) Mounts() []wire.Mount {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return append([]wire.Mount(nil), s.mounts...)
+	var mounts []wire.Mount
+	for _, req := range s.setups {
+		mounts = append(mounts, req.Mounts...)
+	}
+	return mounts
 }
 
 // Connections returns how many connections the Server has accepted so far.

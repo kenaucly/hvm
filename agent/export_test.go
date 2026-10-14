@@ -18,3 +18,12 @@ func SetTimings(t testing.TB, request, kill time.Duration) {
 func NewLabelMounter(resolve func(label string) (string, error), mountinfo func() (io.ReadCloser, error), mount func(dev, path string) error) LabelMounter {
 	return LabelMounter{resolve: resolve, mountinfo: mountinfo, mount: mount}
 }
+
+// NewRunSecrets returns a RunSecrets under root using isTmpfs and lookup in
+// place of the real ones.
+func NewRunSecrets(root string, isTmpfs func(dir string) (bool, error), lookup func(user string) (uid, gid int, err error)) RunSecrets {
+	return RunSecrets{Root: root, isTmpfs: isTmpfs, lookup: lookup}
+}
+
+// StatfsTmpfs is the real isTmpfs of RunSecrets.
+var StatfsTmpfs = statfsTmpfs
