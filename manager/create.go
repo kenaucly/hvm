@@ -125,7 +125,7 @@ func (m *Manager) insert(ctx context.Context, w store.Workspace) (store.Workspac
 	if err := m.checkQuota(ctx, w, ""); err != nil {
 		return store.Workspace{}, err
 	}
-	return m.st.Create(ctx, w)
+	return m.st.Create(ctx, w, nil)
 }
 
 // checkQuota fails with ErrQuota if adding w to its owner's workspaces would

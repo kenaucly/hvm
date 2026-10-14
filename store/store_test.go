@@ -48,11 +48,11 @@ func TestOpenMigratesAndIsIdempotent(t *testing.T) {
 	require.NoError(t, err)
 	v, err := s.schemaVersion(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, 3, v)
+	assert.Equal(t, 4, v)
 	var mode string
 	require.NoError(t, s.db.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&mode))
 	assert.Equal(t, "wal", mode)
-	_, err = s.Create(ctx, demo("a", 1))
+	_, err = s.Create(ctx, demo("a", 1), nil)
 	require.NoError(t, err)
 	require.NoError(t, s.Close())
 	s, err = Open(path)
@@ -68,7 +68,7 @@ func TestOpenMigratesAndIsIdempotent(t *testing.T) {
 
 func TestCreateFillsIdentity(t *testing.T) {
 	s := open(t)
-	w, err := s.Create(ctx, demo("demo", 1000))
+	w, err := s.Create(ctx, demo("demo", 1000), nil)
 	require.NoError(t, err)
 	assert.Regexp(t, `^[0-9a-f]{12}$`, w.ID)
 	assert.Equal(t, 0, w.Idx)
@@ -85,15 +85,15 @@ func TestCreatePicksSmallestFreeIndex(t *testing.T) {
 	s := open(t)
 	var ids []string
 	for _, n := range []string{"a", "b", "c"} {
-		w, err := s.Create(ctx, demo(n, 1))
+		w, err := s.Create(ctx, demo(n, 1), nil)
 		require.NoError(t, err)
 		ids = append(ids, w.ID)
 	}
 	require.NoError(t, s.Delete(ctx, ids[1]))
-	d, err := s.Create(ctx, demo("d", 1))
+	d, err := s.Create(ctx, demo("d", 1), nil)
 	require.NoError(t, err)
 	assert.Equal(t, 1, d.Idx)
-	e, err := s.Create(ctx, demo("e", 1))
+	e, err := s.Create(ctx, demo("e", 1), nil)
 	require.NoError(t, err)
 	assert.Equal(t, 3, e.Idx)
 }
@@ -101,26 +101,26 @@ func TestCreatePicksSmallestFreeIndex(t *testing.T) {
 func TestCreateNoFreeIndex(t *testing.T) {
 	s := open(t)
 	s.maxIndex = 0
-	_, err := s.Create(ctx, demo("a", 1))
+	_, err := s.Create(ctx, demo("a", 1), nil)
 	require.NoError(t, err)
-	_, err = s.Create(ctx, demo("b", 1))
+	_, err = s.Create(ctx, demo("b", 1), nil)
 	assert.ErrorIs(t, err, ErrNoIndex)
 }
 
 func TestCreateRejectsDuplicateNamePerOwner(t *testing.T) {
 	s := open(t)
-	_, err := s.Create(ctx, demo("demo", 1000))
+	_, err := s.Create(ctx, demo("demo", 1000), nil)
 	require.NoError(t, err)
-	_, err = s.Create(ctx, demo("demo", 1000))
+	_, err = s.Create(ctx, demo("demo", 1000), nil)
 	assert.ErrorIs(t, err, ErrExists)
-	_, err = s.Create(ctx, demo("demo", 1001))
+	_, err = s.Create(ctx, demo("demo", 1001), nil)
 	assert.NoError(t, err)
 }
 
 func TestGetAndListByOwner(t *testing.T) {
 	s := open(t)
 	for _, w := range []Workspace{demo("a", 1000), demo("b", 1000), demo("a", 1001)} {
-		_, err := s.Create(ctx, w)
+		_, err := s.Create(ctx, w, nil)
 		require.NoError(t, err)
 	}
 	_, err := s.Get(ctx, 1001, "b")
@@ -141,7 +141,7 @@ func TestGetAndListByOwner(t *testing.T) {
 
 func TestSetStateAndNotStopped(t *testing.T) {
 	s := open(t)
-	w, err := s.Create(ctx, demo("a", 1))
+	w, err := s.Create(ctx, demo("a", 1), nil)
 	require.NoError(t, err)
 	ns, err := s.NotStopped(ctx)
 	require.NoError(t, err)
@@ -180,7 +180,7 @@ func TestMigrationAddsDefaultUser(t *testing.T) {
 	defer s.Close()
 	v, err := s.schemaVersion(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, 3, v)
+	assert.Equal(t, 4, v)
 	w, err := s.GetByID(ctx, "abc")
 	require.NoError(t, err)
 	assert.Equal(t, "", w.DefaultUser, "existing rows have no default user")
@@ -190,7 +190,7 @@ func TestDefaultUserRoundTrip(t *testing.T) {
 	s := open(t)
 	d := demo("a", 1)
 	d.DefaultUser = "vscode"
-	w, err := s.Create(ctx, d)
+	w, err := s.Create(ctx, d, nil)
 	require.NoError(t, err)
 	got, err := s.Get(ctx, 1, "a")
 	require.NoError(t, err)
@@ -222,7 +222,7 @@ func TestMigrationAddsDataDisk(t *testing.T) {
 	defer s.Close()
 	v, err := s.schemaVersion(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, 3, v)
+	assert.Equal(t, 4, v)
 	w, err := s.Get(ctx, 1000, "old")
 	require.NoError(t, err)
 	assert.Equal(t, "", w.DataMount, "existing rows have no data disk")
@@ -234,7 +234,7 @@ func TestDataDiskAndUpdateSpecRoundTrip(t *testing.T) {
 	s := open(t)
 	d := demo("demo", 1000)
 	d.DataMount, d.DataGiB = "/home", 20
-	w, err := s.Create(ctx, d)
+	w, err := s.Create(ctx, d, nil)
 	require.NoError(t, err)
 	got, err := s.GetByID(ctx, w.ID)
 	require.NoError(t, err)
@@ -251,4 +251,88 @@ func TestDataDiskAndUpdateSpecRoundTrip(t *testing.T) {
 	assert.True(t, got.UpdatedAt.After(w.UpdatedAt))
 	assert.Equal(t, w.CreatedAt, got.CreatedAt)
 	assert.ErrorIs(t, s.UpdateSpec(ctx, "nope", SpecUpdate{}), ErrNotFound)
+}
+
+func TestMigrationAddsSecrets(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hvm.db")
+	db, err := sql.Open("sqlite", path)
+	require.NoError(t, err)
+	for _, m := range migrations[:3] {
+		_, err = db.ExecContext(ctx, m)
+		require.NoError(t, err)
+	}
+	_, err = db.ExecContext(ctx, "INSERT INTO schema_version (version) VALUES (3)")
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `INSERT INTO workspaces (id, name, owner_uid, idx, state, last_error, vcpus, memory_mib, disk_gib,
+		dns, image_tag, firecracker_version, kernel_path, created_at, updated_at, default_user, data_mount, data_gib)
+		VALUES ('abc', 'old', 1000, 0, 'stopped', '', 2, 2048, 10, '["1.1.1.1"]', 'hvm/1000/old', 'v', '/k', '2026-10-13T00:00:00Z', '2026-10-13T00:00:00Z', 'dev', '/home', 20)`)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+
+	s, err := Open(path)
+	require.NoError(t, err)
+	defer s.Close()
+	v, err := s.schemaVersion(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 4, v)
+	w, err := s.Get(ctx, 1000, "old")
+	require.NoError(t, err)
+	assert.Equal(t, "abc", w.ID)
+	assert.Equal(t, "/home", w.DataMount)
+	sec, err := s.Secrets(ctx, w.ID)
+	require.NoError(t, err)
+	assert.NotNil(t, sec)
+	assert.Empty(t, sec, "existing rows have no secrets")
+}
+
+func TestSecretsRoundTrip(t *testing.T) {
+	s := open(t)
+	big := make([]byte, 70000)
+	for i := range big {
+		big[i] = byte(i)
+	}
+	w, err := s.Create(ctx, demo("demo", 1000), []Secret{
+		{Name: "TOKEN", Export: true, Value: []byte("a\x00b\xff")},
+		{Name: "KEY", Export: false, Value: big},
+	})
+	require.NoError(t, err)
+	got, err := s.Secrets(ctx, w.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []Secret{
+		{Name: "KEY", Export: false, Value: big},
+		{Name: "TOKEN", Export: true, Value: []byte("a\x00b\xff")},
+	}, got)
+
+	require.NoError(t, s.ReplaceSecrets(ctx, w.ID, []Secret{{Name: "NEW", Export: true, Value: []byte("v")}}))
+	got, err = s.Secrets(ctx, w.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []Secret{{Name: "NEW", Export: true, Value: []byte("v")}}, got)
+	after, err := s.GetByID(ctx, w.ID)
+	require.NoError(t, err)
+	assert.True(t, after.UpdatedAt.After(w.UpdatedAt))
+	assert.Equal(t, w.CreatedAt, after.CreatedAt)
+
+	require.NoError(t, s.ReplaceSecrets(ctx, w.ID, []Secret{{Name: "EMPTY"}}))
+	got, err = s.Secrets(ctx, w.ID)
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Equal(t, "EMPTY", got[0].Name)
+	assert.Empty(t, got[0].Value, "an empty value is stored, not refused")
+
+	require.NoError(t, s.ReplaceSecrets(ctx, w.ID, nil))
+	got, err = s.Secrets(ctx, w.ID)
+	require.NoError(t, err)
+	assert.NotNil(t, got)
+	assert.Empty(t, got)
+
+	assert.ErrorIs(t, s.ReplaceSecrets(ctx, "nope", []Secret{{Name: "X", Value: []byte("x")}}), ErrNotFound)
+	got, err = s.Secrets(ctx, "nope")
+	require.NoError(t, err)
+	assert.Empty(t, got)
+
+	require.NoError(t, s.ReplaceSecrets(ctx, w.ID, []Secret{{Name: "A", Value: []byte("a")}, {Name: "B", Value: []byte("b")}}))
+	require.NoError(t, s.Delete(ctx, w.ID))
+	var n int
+	require.NoError(t, s.db.QueryRowContext(ctx, "SELECT count(*) FROM secrets").Scan(&n))
+	assert.Equal(t, 0, n, "deleting the workspace removes its secrets")
 }

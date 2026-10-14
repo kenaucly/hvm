@@ -61,6 +61,13 @@ type SpecUpdate struct {
 	DefaultUser               string
 }
 
+// Secret is one stored secret of a workspace.
+type Secret struct {
+	Name   string
+	Export bool
+	Value  []byte
+}
+
 // Store is the workspace database.
 type Store struct {
 	db       *sql.DB
@@ -108,9 +115,10 @@ func createFile(path string) error {
 // Close closes the database.
 func (s *Store) Close() error { return s.db.Close() }
 
-// Create inserts w as a new stopped workspace, assigning its ID, the smallest
-// free network index, and its timestamps, and returns the stored record.
-func (s *Store) Create(ctx context.Context, w Workspace) (Workspace, error) {
+// Create inserts w as a new stopped workspace with its secrets in one
+// transaction, assigning its ID, the smallest free network index, and its
+// timestamps, and returns the stored record.
+func (s *Store) Create(ctx context.Context, w Workspace, secrets []Secret) (Workspace, error) {
 	id, err := newID()
 	if err != nil {
 		return Workspace{}, err
@@ -130,6 +138,9 @@ func (s *Store) Create(ctx context.Context, w Workspace) (Workspace, error) {
 	now := time.Now().UTC().Round(0)
 	w.ID, w.Idx, w.State, w.LastError, w.CreatedAt, w.UpdatedAt = id, idx, StateStopped, "", now, now
 	if err := insert(ctx, tx, w); err != nil {
+		return Workspace{}, err
+	}
+	if err := insertSecrets(ctx, tx, w.ID, secrets); err != nil {
 		return Workspace{}, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -199,6 +210,74 @@ func insert(ctx context.Context, tx *sql.Tx, w Workspace) error {
 		string(dns), w.ImageTag, w.FirecrackerVersion, w.KernelPath, stamp(w.CreatedAt), stamp(w.UpdatedAt), w.DefaultUser,
 		w.DataMount, w.DataGiB)
 	return err
+}
+
+// insertSecrets writes secrets as rows of workspace id.
+func insertSecrets(ctx context.Context, tx *sql.Tx, id string, secrets []Secret) error {
+	for _, sec := range secrets {
+		export := 0
+		if sec.Export {
+			export = 1
+		}
+		value := sec.Value
+		if value == nil {
+			value = []byte{}
+		}
+		if _, err := tx.ExecContext(ctx, "INSERT INTO secrets (workspace_id, name, export, value) VALUES (?,?,?,?)",
+			id, sec.Name, export, value); err != nil {
+			return fmt.Errorf("secret %s: %w", sec.Name, err)
+		}
+	}
+	return nil
+}
+
+// ReplaceSecrets replaces workspace id's secrets in one transaction and
+// bumps updated_at, or returns ErrNotFound.
+func (s *Store) ReplaceSecrets(ctx context.Context, id string, secrets []Secret) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, "UPDATE workspaces SET updated_at = ? WHERE id = ?", stamp(time.Now()), id)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM secrets WHERE workspace_id = ?", id); err != nil {
+		return err
+	}
+	if err := insertSecrets(ctx, tx, id, secrets); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// Secrets returns workspace id's secrets in name order, an empty slice when
+// it has none or does not exist.
+func (s *Store) Secrets(ctx context.Context, id string) ([]Secret, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT name, export, value FROM secrets WHERE workspace_id = ? ORDER BY name", id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Secret{}
+	for rows.Next() {
+		var sec Secret
+		var export int
+		if err := rows.Scan(&sec.Name, &export, &sec.Value); err != nil {
+			return nil, err
+		}
+		sec.Export = export != 0
+		out = append(out, sec)
+	}
+	return out, rows.Err()
 }
 
 // Get returns owner's workspace called name, or ErrNotFound.
