@@ -12,7 +12,8 @@ workspaces.
 A Linux x86_64 host with `/dev/kvm`, systemd, cgroup v2, root access, Docker
 with buildx, nftables, iproute2, GNU `tar`, `mke2fs`, `curl` and, for a
 source build, Go 1.24, plus `iptables` where Docker is installed (guest
-traffic is let through its DOCKER-USER chain). Workspaces boot Debian and Ubuntu images only.
+traffic is let through its DOCKER-USER chain). Workspaces boot Debian and
+Ubuntu images only.
 
 [docs/INSTALL.md](docs/INSTALL.md) is the full installation manual, with
 host requirements, daemon configuration, upgrading and uninstalling.

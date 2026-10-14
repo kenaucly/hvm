@@ -3,8 +3,8 @@
 This manual covers the first released version (phase 4a complete: build,
 run, `hvm exec`, `hvm ssh`, remote contexts). It installs `hvmd`, the root
 daemon, on one Linux host, and the `hvm` command on that host and optionally
-on your laptop. The [README](../README.md) describes how to use HVM once it
-is installed; this manual stops at a working first workspace.
+on your laptop. The README in the repository describes how to use HVM once
+it is installed; this manual stops at a working first workspace.
 
 Workspaces made with this version are disposable: re-creating one discards
 everything inside it. Keep your work in git until the durable data disk
@@ -294,7 +294,8 @@ the host, `hvm-cli-vX.Y.Z-<os>-<arch>.tar.gz`, with `<os>-<arch>` one of
 single file, `hvm`:
 
 ```sh
-tar xzf hvm-cli-vX.Y.Z-darwin-arm64.tar.gz -C ~/bin    # or any directory on PATH
+mkdir -p ~/bin                                        # or any directory on PATH
+tar xzf hvm-cli-vX.Y.Z-darwin-arm64.tar.gz -C ~/bin
 hvm --version                                         # hvm vX.Y.Z, no daemon needed
 ```
 
@@ -366,9 +367,10 @@ place is a phase 4b feature).
 Workspaces created by a version before this one (phase 4a-2) have no ssh
 host key and will not start after the upgrade: `hvm start` fails at once
 with `wrong workspace state: workspace has no host key; re-create it`.
-Remove them with `hvm rm --force NAME` and create them again. A pre-4a
-workspace that was running during the upgrade stays `running`, but every exec
-fails with `guest unreachable: protocol 1 not supported` until it is stopped.
+Remove them with `hvm rm --force NAME` and create them again. A
+pre-phase-4a workspace that was running during the upgrade stays `running`,
+but every exec fails with `guest unreachable: protocol 1 not supported` until
+it is stopped.
 
 Firecracker and the kernel are upgraded by re-running the two fetch scripts,
 from the release directory or from the repository:
