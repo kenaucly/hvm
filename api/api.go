@@ -5,11 +5,12 @@ package api
 import "time"
 
 // API paths. Per-workspace routes append "/{name}", and "/{name}/start",
-// "/{name}/stop", "/{name}/logs" or "/{name}/exec" for actions, to
-// PathWorkspaces.
+// "/{name}/stop", "/{name}/logs", "/{name}/exec" or "/{name}/connect" for
+// actions, to PathWorkspaces.
 const (
 	PathVersion    = "/v1/version"
 	PathWorkspaces = "/v1/workspaces"
+	PathSSHKey     = "/v1/ssh-key"
 )
 
 // ExecUpgrade is the Upgrade token of POST /v1/workspaces/{name}/exec, whose
@@ -20,6 +21,18 @@ const (
 // and an hvmd of different versions refuse each other at the upgrade rather
 // than fail inside the stream.
 const ExecUpgrade = "hvm-exec/2"
+
+// ConnectUpgrade is the Upgrade token of POST /v1/workspaces/{name}/connect,
+// whose body is a ConnectRequest. The request carries "Connection: Upgrade"
+// and "Upgrade: hvm-connect/1"; a 101 response switches the connection to a
+// plain byte stream to the guest port in both directions.
+const ConnectUpgrade = "hvm-connect/1"
+
+// ConnectRequest is the body of a connect request: the guest port to reach,
+// which must be 22.
+type ConnectRequest struct {
+	Port int `json:"port"`
+}
 
 // Resources sizes a workspace microVM. A nil field takes the spec package's
 // default; a field given as 0 is invalid, like any other out-of-range value.

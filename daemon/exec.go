@@ -15,7 +15,7 @@ import (
 	"github.com/kenaucly/hvm/api"
 )
 
-// maxExecRequest caps the body of an exec request in bytes.
+// maxExecRequest caps the body of an exec or connect request in bytes.
 const maxExecRequest = 1 << 20
 
 // errDst marks a copyFrames failure to write to its destination, as opposed
@@ -40,8 +40,8 @@ func (s *Server) exec(w http.ResponseWriter, r *http.Request, uid int) {
 		writeError(w, r, fmt.Errorf("%w: want Upgrade: %s", errBadRequest, api.ExecUpgrade))
 		return
 	}
-	req, err := readExecRequest(r.Body)
-	if err != nil {
+	var req wire.ExecRequest
+	if err := readRequest(r.Body, "exec request", &req); err != nil {
 		writeError(w, r, err)
 		return
 	}
@@ -51,16 +51,30 @@ func (s *Server) exec(w http.ResponseWriter, r *http.Request, uid int) {
 		writeError(w, r, err)
 		return
 	}
+	conn, clientR, ok := upgrade(w, r, api.ExecUpgrade, guest, "exec", name, owner)
+	if !ok {
+		return
+	}
+	relay(conn, clientR, guest, name, owner)
+}
+
+// upgrade hijacks the connection of w and answers it with 101 Switching
+// Protocols to token, and returns the connection and the reader to read the
+// client through, which may hold bytes the client sent right after its
+// request. If it fails it closes guest and returns false: a failed hijack is
+// answered with an error response, a failure after it closes the connection
+// and is logged at debug level under op.
+func upgrade(w http.ResponseWriter, r *http.Request, token string, guest io.Closer, op, name string, owner int) (net.Conn, io.Reader, bool) {
 	conn, rw, err := http.NewResponseController(w).Hijack()
 	if err != nil {
 		_ = guest.Close()
-		writeError(w, r, fmt.Errorf("exec: hijack: %w", err))
-		return
+		writeError(w, r, fmt.Errorf("%s: hijack: %w", op, err))
+		return nil, nil, false
 	}
 	// The read-header deadline may still be set on the connection.
 	err = conn.SetDeadline(time.Time{})
 	if err == nil {
-		_, err = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: " + api.ExecUpgrade + "\r\nConnection: Upgrade\r\n\r\n")
+		_, err = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: " + token + "\r\nConnection: Upgrade\r\n\r\n")
 	}
 	if err == nil {
 		err = rw.Flush()
@@ -68,27 +82,26 @@ func (s *Server) exec(w http.ResponseWriter, r *http.Request, uid int) {
 	if err != nil {
 		_ = conn.Close()
 		_ = guest.Close()
-		slog.Debug("exec: upgrade failed", "workspace", name, "owner", owner, "err", err)
-		return
+		slog.Debug(op+": upgrade failed", "workspace", name, "owner", owner, "err", err)
+		return nil, nil, false
 	}
-	relay(conn, rw.Reader, guest, name, owner)
+	return conn, rw.Reader, true
 }
 
-// readExecRequest decodes an exec request body of at most maxExecRequest
-// bytes.
-func readExecRequest(body io.Reader) (wire.ExecRequest, error) {
-	var req wire.ExecRequest
+// readRequest decodes into v a request body of at most maxExecRequest bytes;
+// what names the body in its errors.
+func readRequest(body io.Reader, what string, v any) error {
 	b, err := io.ReadAll(io.LimitReader(body, maxExecRequest+1))
 	if err != nil {
-		return req, fmt.Errorf("%w: exec request: %w", errBadRequest, err)
+		return fmt.Errorf("%w: %s: %w", errBadRequest, what, err)
 	}
 	if len(b) > maxExecRequest {
-		return req, fmt.Errorf("%w: exec request: over %d bytes", errBadRequest, maxExecRequest)
+		return fmt.Errorf("%w: %s: over %d bytes", errBadRequest, what, maxExecRequest)
 	}
-	if err := json.Unmarshal(b, &req); err != nil {
-		return req, fmt.Errorf("%w: exec request: %w", errBadRequest, err)
+	if err := json.Unmarshal(b, v); err != nil {
+		return fmt.Errorf("%w: %s: %w", errBadRequest, what, err)
 	}
-	return req, nil
+	return nil
 }
 
 // relay copies frames from the client, read through clientR (the hijacked

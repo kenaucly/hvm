@@ -3,7 +3,9 @@
 // uid as the socket's peer credentials give it. Root may act for any owner by
 // passing ?owner=<uid>; any other caller sees and acts on its own workspaces
 // only. The exec route upgrades its connection to a stream of wire frames
-// that the daemon relays between the client and the guest agent.
+// that the daemon relays between the client and the guest agent; the connect
+// route upgrades its connection to a plain byte stream that the daemon relays
+// between the client and the guest's sshd.
 package daemon
 
 import (
@@ -44,6 +46,8 @@ type Manager interface {
 	Remove(ctx context.Context, ownerUID int, name string, force bool) error
 	Logs(ctx context.Context, ownerUID int, name string, follow bool, w io.Writer) error
 	Exec(ctx context.Context, ownerUID int, name string, req wire.ExecRequest) (io.ReadWriteCloser, error)
+	Connect(ctx context.Context, ownerUID int, name string, port int) (io.ReadWriteCloser, error)
+	SSHKey(ctx context.Context, ownerUID int) (api.SSHKey, error)
 }
 
 // Config configures a Server.
@@ -102,6 +106,8 @@ func New(m Manager, cfg Config) *Server {
 	s.handle("DELETE "+ws+"/{name}", s.remove)
 	s.handle("GET "+ws+"/{name}/logs", s.logs)
 	s.handle("POST "+ws+"/{name}/exec", s.exec)
+	s.handle("POST "+ws+"/{name}/connect", s.connect)
+	s.handle("GET "+api.PathSSHKey, s.sshKey)
 	return s
 }
 
@@ -355,6 +361,21 @@ func (s *Server) logs(w http.ResponseWriter, r *http.Request, uid int) {
 	fw.start()
 }
 
+// sshKey answers with the owner's ssh keypair.
+func (s *Server) sshKey(w http.ResponseWriter, r *http.Request, uid int) {
+	owner, _, err := resolveOwner(uid, r.URL.Query())
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	key, err := s.m.SSHKey(r.Context(), owner)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, key)
+}
+
 // resolveOwner returns whose workspaces a request from uid acts on, and for
 // a listing whether it covers every owner. A non-root caller acts for itself
 // and may not pass ?owner (403). Root acts for ?owner=<uid> when given (400
@@ -395,7 +416,8 @@ func statusOf(err error) int {
 		return http.StatusRequestEntityTooLarge
 	case errors.Is(err, errForbidden), errors.Is(err, manager.ErrQuota):
 		return http.StatusForbidden
-	case errors.Is(err, errBadRequest), errors.Is(err, errSpecTooLarge), errors.Is(err, manager.ErrInvalid):
+	case errors.Is(err, errBadRequest), errors.Is(err, errSpecTooLarge), errors.Is(err, manager.ErrInvalid),
+		errors.Is(err, manager.ErrPort):
 		return http.StatusBadRequest
 	case errors.Is(err, store.ErrNotFound):
 		return http.StatusNotFound

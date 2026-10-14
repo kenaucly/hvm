@@ -42,6 +42,8 @@ type fakeManager struct {
 	remove    func(owner int, name string, force bool) error
 	logs      func(owner int, name string, follow bool, w io.Writer) error
 	exec      func(owner int, name string, req wire.ExecRequest) (io.ReadWriteCloser, error)
+	connect   func(owner int, name string, port int) (io.ReadWriteCloser, error)
+	sshKey    func(owner int) (api.SSHKey, error)
 }
 
 func (f *fakeManager) unexpected(method string) {
@@ -109,6 +111,20 @@ func (f *fakeManager) Exec(_ context.Context, owner int, name string, req wire.E
 		f.unexpected("Exec")
 	}
 	return f.exec(owner, name, req)
+}
+
+func (f *fakeManager) Connect(_ context.Context, owner int, name string, port int) (io.ReadWriteCloser, error) {
+	if f.connect == nil {
+		f.unexpected("Connect")
+	}
+	return f.connect(owner, name, port)
+}
+
+func (f *fakeManager) SSHKey(_ context.Context, owner int) (api.SSHKey, error) {
+	if f.sshKey == nil {
+		f.unexpected("SSHKey")
+	}
+	return f.sshKey(owner)
 }
 
 // *manager.Manager is the Manager hvmd serves.
