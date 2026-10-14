@@ -144,6 +144,43 @@ func TestRebuildAddsDataDisk(t *testing.T) {
 	assert.NoDirExists(t, filepath.Join(dir, "build"))
 }
 
+func TestRebuildReseedsMissingDataDisk(t *testing.T) {
+	// A create interrupted after its row was written leaves data_mount set
+	// and no data.ext4.
+	f := newFixture(t)
+	w := f.createWithData(t, 1000, "demo", "/home", 20)
+	dir := filepath.Join(f.data, "vms", w.ID)
+	require.NoError(t, os.Remove(filepath.Join(dir, "data.ext4")))
+	before := storeRow(t, f, w.ID)
+	n := len(f.r.calls())
+	_, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Data: &api.DataSpec{Mount: "/home", SizeGiB: api.Int(20)}}, contextTar(t), io.Discard)
+	require.NoError(t, err)
+	info, err := os.Stat(filepath.Join(dir, "data.ext4"))
+	require.NoError(t, err)
+	assert.Equal(t, int64(20)<<30, info.Size())
+	calls := f.r.calls()[n:]
+	assert.Contains(t, strings.Join(calls, "\n"), "-L hvm-data", "the data disk is seeded again")
+	assert.Equal(t, -1, indexOf(calls, "truncate"), "a new disk is not grown")
+	after := storeRow(t, f, w.ID)
+	after.UpdatedAt = before.UpdatedAt // the rebuild writes the row again
+	assert.Equal(t, before, after, "the row is unchanged")
+}
+
+func TestRebuildReseedsMissingDataDiskAtNewSize(t *testing.T) {
+	f := newFixture(t)
+	w := f.createWithData(t, 1000, "demo", "/home", 20)
+	dir := filepath.Join(f.data, "vms", w.ID)
+	require.NoError(t, os.Remove(filepath.Join(dir, "data.ext4")))
+	n := len(f.r.calls())
+	got, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Data: &api.DataSpec{Mount: "/home", SizeGiB: api.Int(30)}}, contextTar(t), io.Discard)
+	require.NoError(t, err)
+	assert.Equal(t, 30, got.DataGiB)
+	info, err := os.Stat(filepath.Join(dir, "data.ext4"))
+	require.NoError(t, err)
+	assert.Equal(t, int64(30)<<30, info.Size(), "made at the new size")
+	assert.Equal(t, -1, indexOf(f.r.calls()[n:], "truncate"), "a new disk is not grown")
+}
+
 func TestRebuildRefusesRunningAndBusy(t *testing.T) {
 	f := newFixture(t)
 	f.create(t, 1000, "demo")

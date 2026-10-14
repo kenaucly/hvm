@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 
@@ -16,7 +17,10 @@ import (
 
 // Rebuild replaces ownerUID's stopped workspace name's root disk from a
 // fresh build of cs and applies every change in cs; the data disk is kept,
-// grown when cs asks, created and seeded when the workspace gains one. The
+// grown when cs asks, created and seeded when the workspace gains one. A
+// workspace whose row has a data disk but whose data.ext4 is missing, as a
+// create interrupted after its row was written leaves it, has the disk
+// created and seeded too. The
 // host key is kept, or generated when the workspace has none. A workspace in
 // any other state fails with ErrState; an invalid spec, a spec naming
 // another workspace, a shrink of either disk or a spec without the
@@ -45,13 +49,20 @@ func (m *Manager) Rebuild(ctx context.Context, ownerUID int, name string, cs api
 	if err != nil {
 		return api.Workspace{}, err
 	}
+	dir := m.dir(w.ID)
+	if hasData(w) && !seed {
+		if _, err := os.Stat(filepath.Join(dir, "data.ext4")); errors.Is(err, fs.ErrNotExist) {
+			seed, grow = true, false
+		} else if err != nil {
+			return api.Workspace{}, err
+		}
+	}
 	next := w
 	next.VCPUs, next.MemoryMiB, next.DiskGiB, next.DNS = u.VCPUs, u.MemoryMiB, u.DiskGiB, u.DNS
 	next.DataMount, next.DataGiB = u.DataMount, u.DataGiB
 	if err := m.checkQuota(ctx, next, w.ID); err != nil {
 		return api.Workspace{}, err
 	}
-	dir := m.dir(w.ID)
 	// The old image is not dropped on failure: the root disk still in place
 	// was built from it.
 	res, _, err := m.build(ctx, next, sp.Build.Dockerfile, buildCtx, log, seed)
