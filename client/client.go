@@ -4,9 +4,9 @@ package client
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -23,7 +23,8 @@ import (
 // socket whatever the host.
 const baseURL = "http://hvmd"
 
-// maxEvent caps one line of a create response's event stream in bytes.
+// maxEvent caps one line of a create or rebuild response's event stream in
+// bytes.
 const maxEvent = 1 << 20
 
 // maxErrorBody caps how much of an error response body is read.
@@ -74,7 +75,7 @@ func (c *Client) Close() {
 }
 
 // Error is a failure hvmd reported: a non-2xx response, or the error line
-// that ends a create stream.
+// that ends a create or rebuild stream.
 type Error struct {
 	Status  int    // the HTTP status
 	Message string // the "error" of the api.ErrorResponse, or the status text
@@ -112,15 +113,29 @@ func (c *Client) Get(ctx context.Context, name string) (api.Workspace, error) {
 // written to log with a trailing newline. A build that fails after output
 // began is reported as an *Error with the response's status, 200.
 func (c *Client) Create(ctx context.Context, cs api.CreateSpec, buildCtx io.Reader, log io.Writer) (api.Workspace, error) {
+	return c.build(ctx, "create", api.PathWorkspaces, cs, buildCtx, log)
+}
+
+// Rebuild rebuilds the stopped workspace name from cs and the build context
+// tar stream buildCtx, keeping its data disk. It streams and reports like
+// Create.
+func (c *Client) Rebuild(ctx context.Context, name string, cs api.CreateSpec, buildCtx io.Reader, log io.Writer) (api.Workspace, error) {
+	return c.build(ctx, "rebuild", workspacePath(name, "rebuild"), cs, buildCtx, log)
+}
+
+// build posts cs and buildCtx as a multipart body to path and reads the
+// response's stream of api.CreateEvent lines, as Create documents; op names
+// the request in errors of the stream itself.
+func (c *Client) build(ctx context.Context, op, path string, cs api.CreateSpec, buildCtx io.Reader, log io.Writer) (api.Workspace, error) {
 	pr, pw := io.Pipe()
-	// Closing the read side when Create returns makes a write still under
+	// Closing the read side when build returns makes a write still under
 	// way fail, so the goroutine below ends even if the request does not
 	// consume the whole body.
 	defer pr.Close()
 	mw := multipart.NewWriter(pw)
-	go func() { pw.CloseWithError(writeCreateBody(mw, cs, buildCtx)) }()
+	go func() { pw.CloseWithError(writeBuildBody(mw, cs, buildCtx)) }()
 
-	resp, err := c.do(ctx, http.MethodPost, api.PathWorkspaces, nil, pr, mw.FormDataContentType())
+	resp, err := c.do(ctx, http.MethodPost, path, nil, pr, mw.FormDataContentType())
 	if err != nil {
 		return api.Workspace{}, err
 	}
@@ -130,7 +145,7 @@ func (c *Client) Create(ctx context.Context, cs api.CreateSpec, buildCtx io.Read
 	for sc.Scan() {
 		var ev api.CreateEvent
 		if err := json.Unmarshal(sc.Bytes(), &ev); err != nil {
-			return api.Workspace{}, fmt.Errorf("create: decode event: %w", err)
+			return api.Workspace{}, fmt.Errorf("%s: decode event: %w", op, err)
 		}
 		switch {
 		case ev.Workspace != nil:
@@ -139,18 +154,18 @@ func (c *Client) Create(ctx context.Context, cs api.CreateSpec, buildCtx io.Read
 			return api.Workspace{}, &Error{Status: resp.StatusCode, Message: ev.Error}
 		}
 		if _, err := io.WriteString(log, ev.Log+"\n"); err != nil {
-			return api.Workspace{}, fmt.Errorf("create: write log: %w", err)
+			return api.Workspace{}, fmt.Errorf("%s: write log: %w", op, err)
 		}
 	}
 	if err := sc.Err(); err != nil {
-		return api.Workspace{}, fmt.Errorf("create: read stream: %w", err)
+		return api.Workspace{}, fmt.Errorf("%s: read stream: %w", op, err)
 	}
-	return api.Workspace{}, errors.New("create: stream ended without a result")
+	return api.Workspace{}, fmt.Errorf("%s: stream ended without a result", op)
 }
 
-// writeCreateBody writes a create request body to mw: the "spec" part, cs as
+// writeBuildBody writes a create or rebuild request body to mw: the "spec" part, cs as
 // JSON, then the "context" part, buildCtx.
-func writeCreateBody(mw *multipart.Writer, cs api.CreateSpec, buildCtx io.Reader) error {
+func writeBuildBody(mw *multipart.Writer, cs api.CreateSpec, buildCtx io.Reader) error {
 	p, err := mw.CreatePart(partHeader("spec", "application/json"))
 	if err != nil {
 		return err
@@ -194,6 +209,26 @@ func (c *Client) Stop(ctx context.Context, name string, grace time.Duration) (ap
 	var w api.Workspace
 	err := c.call(ctx, http.MethodPost, workspacePath(name, "stop"), q, &w)
 	return w, err
+}
+
+// Resize applies cs's resources and disk sizes to the stopped workspace name
+// and returns it; cs's Dockerfile is ignored.
+func (c *Client) Resize(ctx context.Context, name string, cs api.CreateSpec) (api.Workspace, error) {
+	body, err := json.Marshal(cs)
+	if err != nil {
+		return api.Workspace{}, err
+	}
+	path := workspacePath(name, "resize")
+	resp, err := c.do(ctx, http.MethodPost, path, nil, bytes.NewReader(body), "application/json")
+	if err != nil {
+		return api.Workspace{}, err
+	}
+	defer resp.Body.Close()
+	var w api.Workspace
+	if err := json.NewDecoder(resp.Body).Decode(&w); err != nil {
+		return api.Workspace{}, fmt.Errorf("%s %s: decode response: %w", http.MethodPost, path, err)
+	}
+	return w, nil
 }
 
 // Remove deletes the workspace name; force removes it even when running.

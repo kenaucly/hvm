@@ -132,9 +132,13 @@ func TestErrorResponseNotJSON(t *testing.T) {
 	assert.EqualError(t, err, "Bad Gateway")
 }
 
-func TestCreateStreams(t *testing.T) {
+// testBuildStreams checks that call, a create or rebuild of demo, sends the
+// request route matches as a "spec" and a "context" part and reads the
+// stream of build output that ends with the workspace.
+func testBuildStreams(t *testing.T, route string, call func(c *Client, buildCtx io.Reader, log io.Writer) (api.Workspace, error)) {
+	t.Helper()
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /v1/workspaces", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc(route, func(w http.ResponseWriter, r *http.Request) {
 		mr, err := r.MultipartReader()
 		require.NoError(t, err)
 		p, _ := mr.NextPart()
@@ -154,10 +158,73 @@ func TestCreateStreams(t *testing.T) {
 		io.WriteString(w, "{\"log\":\"step 1\"}\n{\"log\":\"step 2\"}\n{\"workspace\":{\"name\":\"demo\",\"id\":\"1a2b3c4d5e6f\"}}\n")
 	})
 	var log bytes.Buffer
-	w, err := stub(t, mux).Create(ctx, api.CreateSpec{Name: "demo"}, strings.NewReader("TAR"), &log)
+	w, err := call(stub(t, mux), strings.NewReader("TAR"), &log)
 	require.NoError(t, err)
 	assert.Equal(t, "1a2b3c4d5e6f", w.ID)
 	assert.Equal(t, "step 1\nstep 2\n", log.String())
+}
+
+func TestCreateStreams(t *testing.T) {
+	testBuildStreams(t, "POST /v1/workspaces", func(c *Client, buildCtx io.Reader, log io.Writer) (api.Workspace, error) {
+		return c.Create(ctx, api.CreateSpec{Name: "demo"}, buildCtx, log)
+	})
+}
+
+func TestRebuildStreams(t *testing.T) {
+	testBuildStreams(t, "POST /v1/workspaces/demo/rebuild", func(c *Client, buildCtx io.Reader, log io.Writer) (api.Workspace, error) {
+		return c.Rebuild(ctx, "demo", api.CreateSpec{Name: "demo"}, buildCtx, log)
+	})
+}
+
+func TestRebuildErrorLine(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/workspaces/demo/rebuild", func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		io.WriteString(w, "{\"log\":\"x\"}\n{\"error\":\"build user image: exit status 1\"}\n")
+	})
+	var log bytes.Buffer
+	_, err := stub(t, mux).Rebuild(ctx, "demo", api.CreateSpec{Name: "demo"}, strings.NewReader("TAR"), &log)
+	var e *Error
+	require.ErrorAs(t, err, &e)
+	assert.Equal(t, 200, e.Status)
+	assert.EqualError(t, err, "build user image: exit status 1")
+	assert.Equal(t, "x\n", log.String())
+}
+
+func TestResizePostsJSON(t *testing.T) {
+	mux := http.NewServeMux()
+	var gotOwner string
+	mux.HandleFunc("POST /v1/workspaces/demo/resize", func(w http.ResponseWriter, r *http.Request) {
+		gotOwner = r.URL.Query().Get("owner")
+		assert.Equal(t, "application/json", r.Header.Get("Content-Type"))
+		var cs api.CreateSpec
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&cs))
+		assert.Equal(t, "demo", cs.Name)
+		require.NotNil(t, cs.Data)
+		assert.Equal(t, 40, *cs.Data.SizeGiB)
+		json.NewEncoder(w).Encode(api.Workspace{Name: "demo", ID: "1a2b3c4d5e6f", DataGiB: 40})
+	})
+	c := stub(t, mux)
+	c.Owner = "1000"
+	w, err := c.Resize(ctx, "demo", api.CreateSpec{Name: "demo", Data: &api.DataSpec{Mount: "/data", SizeGiB: api.Int(40)}})
+	require.NoError(t, err)
+	assert.Equal(t, api.Workspace{Name: "demo", ID: "1a2b3c4d5e6f", DataGiB: 40}, w)
+	assert.Equal(t, "1000", gotOwner)
+}
+
+func TestResizeError(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/workspaces/demo/resize", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(400)
+		json.NewEncoder(w).Encode(api.ErrorResponse{Error: "invalid request: data disk is 20 GiB; 10 GiB would shrink it"})
+	})
+	_, err := stub(t, mux).Resize(ctx, "demo", api.CreateSpec{Name: "demo"})
+	var e *Error
+	require.ErrorAs(t, err, &e)
+	assert.Equal(t, 400, e.Status)
+	assert.EqualError(t, err, "invalid request: data disk is 20 GiB; 10 GiB would shrink it")
 }
 
 func TestCreateErrorLine(t *testing.T) {
