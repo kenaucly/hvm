@@ -58,7 +58,11 @@ func TestValidateSecrets(t *testing.T) {
 		},
 		"two sources": {
 			[]Secret{{Name: "npmrc", Source: Source{Env: "NPMRC", File: "/x"}}},
-			"secrets[0]: secret npmrc: env and file given; use one",
+			"secret npmrc: env and file given; use one",
+		},
+		"bad env name": {
+			[]Secret{{Name: "npmrc", Source: Source{Env: "a b"}}},
+			`secrets[0].env: "a b" is not a valid variable name; use letters, digits and _`,
 		},
 		"value": {
 			[]Secret{{Name: "DEPLOY_KEY", Source: Source{Value: "k"}}},
@@ -148,6 +152,7 @@ func TestLoadSecretsFileRejects(t *testing.T) {
 	cases := map[string]struct{ body, msg string }{
 		"two fields":      {"npmrc:\n  env: NPMRC\n  file: ~/.npmrc\n", "secret npmrc: env and file given; use one"},
 		"command value":   {"npmrc: {command: cat x, value: v}\n", "secret npmrc: command and value given; use one"},
+		"bad env name":    {"npmrc: {env: a b}\n", `secret npmrc: env "a b" is not a valid variable name; use letters, digits and _`},
 		"empty mapping":   {"npmrc: {}\n", "secret npmrc: one of env, file, command, value is required"},
 		"null entry":      {"npmrc:\n", "secret npmrc: one of env, file, command, value is required"},
 		"unknown field":   {"npmrc:\n  foo: x\n", "field foo not found in type spec.Source"},

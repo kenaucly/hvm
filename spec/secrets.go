@@ -138,7 +138,10 @@ func validateSecrets(secrets []Secret) []error {
 		}
 		seen[s.Name] = true
 		if err := s.checkOne(s.Name); err != nil {
-			errs = append(errs, fmt.Errorf("secrets[%d]: %w", i, err))
+			errs = append(errs, err)
+		}
+		if s.Env != "" && !SecretNamePattern.MatchString(s.Env) {
+			errs = append(errs, fmt.Errorf("secrets[%d].env: %q is not a valid variable name; use letters, digits and _", i, s.Env))
 		}
 		if s.Value != "" {
 			errs = append(errs, fmt.Errorf("secret %s: value is not allowed here; put it in hvm.secrets.yaml", s.Name))
@@ -204,6 +207,10 @@ func LoadSecrets(path string) (map[string]Source, error) {
 		}
 		if err := s.checkOne(name); err != nil {
 			errs = append(errs, err)
+			continue
+		}
+		if s.Env != "" && !SecretNamePattern.MatchString(s.Env) {
+			errs = append(errs, fmt.Errorf("secret %s: env %q is not a valid variable name; use letters, digits and _", name, s.Env))
 			continue
 		}
 		if s.File, err = resolveFile(name, filepath.Dir(abs), s.File); err != nil {
