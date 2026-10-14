@@ -20,9 +20,11 @@ func TestBuildRunsUserThenProvisionStage(t *testing.T) {
 	work := t.TempDir()
 	b := image.DockerBuildx{Run: f, WorkDir: work, Agent: agentFile(t)}
 	req := image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/Dockerfile.hvm", Tag: "hvm-build/demo", OutputTar: "/out/rootfs.tar"}
-	require.NoError(t, b.Build(ctx, req))
+	_, err := b.Build(ctx, keyed(req))
+	require.NoError(t, err)
 	assert.Equal(t, []string{
 		"docker buildx build --builder default --load -t hvm-build/demo:user -f /src/Dockerfile.hvm /src",
+		"docker image inspect --format {{.Config.User}} hvm-build/demo:user",
 		"docker buildx build --builder default --output type=tar,dest=/out/rootfs.tar " + filepath.Join(work, "provision"),
 	}, f.Calls)
 	assert.FileExists(t, filepath.Join(work, "provision", "Dockerfile"))
@@ -32,10 +34,11 @@ func TestBuildRunsUserThenProvisionStage(t *testing.T) {
 func TestBuildWritesProvisionContext(t *testing.T) {
 	work := t.TempDir()
 	b := image.DockerBuildx{Run: &run.Fake{}, WorkDir: work, Agent: agentFile(t)}
-	require.NoError(t, b.Build(ctx, image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "hvm-build/demo", OutputTar: "/o.tar"}))
+	_, err := b.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "hvm-build/demo", OutputTar: "/o.tar"}))
+	require.NoError(t, err)
 	df, err := os.ReadFile(filepath.Join(work, "provision", "Dockerfile"))
 	require.NoError(t, err)
-	assert.Equal(t, image.ProvisionDockerfile("hvm-build/demo:user"), string(df))
+	assert.Equal(t, image.ProvisionDockerfile("hvm-build/demo:user", ""), string(df))
 	conf, err := os.ReadFile(filepath.Join(work, "provision", "autologin.conf"))
 	require.NoError(t, err)
 	assert.Equal(t, "[Service]\nExecStart=\nExecStart=-/sbin/agetty --autologin root --noclear --keep-baud 115200,57600,38400,9600 %I $TERM\n", string(conf))
@@ -55,26 +58,75 @@ func TestBuildWritesProvisionContext(t *testing.T) {
 
 func TestBuildStopsWhenUserStageFails(t *testing.T) {
 	f := &run.Fake{Fail: map[string]error{"docker buildx build --builder default --load": errors.New("boom")}}
-	err := image.DockerBuildx{Run: f, WorkDir: t.TempDir(), Agent: agentFile(t)}.Build(ctx, image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"})
+	_, err := image.DockerBuildx{Run: f, WorkDir: t.TempDir(), Agent: agentFile(t)}.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"}))
 	require.ErrorContains(t, err, "boom")
 	assert.Len(t, f.Calls, 1)
 }
 
 func TestBuildRequiresAgent(t *testing.T) {
 	f := &run.Fake{}
-	err := image.DockerBuildx{Run: f, WorkDir: t.TempDir()}.Build(ctx, image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"})
+	_, err := image.DockerBuildx{Run: f, WorkDir: t.TempDir()}.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"}))
 	assert.ErrorIs(t, err, image.ErrNoAgent)
 	assert.Empty(t, f.Calls, "checked before docker runs")
 }
 
 func TestBuildFailsWhenAgentMissing(t *testing.T) {
 	f := &run.Fake{}
-	err := image.DockerBuildx{Run: f, WorkDir: t.TempDir(), Agent: "/nonexistent/hvm-agent"}.Build(ctx, image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"})
+	_, err := image.DockerBuildx{Run: f, WorkDir: t.TempDir(), Agent: "/nonexistent/hvm-agent"}.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"}))
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "hvm-agent")
 	assert.ErrorContains(t, err, "no such file")
-	assert.Equal(t, []string{"docker buildx build --builder default --load -t t:user -f /src/D /src"}, f.Calls,
+	assert.Equal(t, []string{"docker buildx build --builder default --load -t t:user -f /src/D /src", "docker image inspect --format {{.Config.User}} t:user"}, f.Calls,
 		"the user stage ran, the provisioning stage did not")
+}
+
+func TestBuildReadsDefaultUser(t *testing.T) {
+	for in, want := range map[string]string{"": "", "root\n": "root", "vscode\n": "vscode", "vscode:vscode\n": "vscode", "1001:1001\n": "1001", "  1001 \n": "1001"} {
+		f := &run.Fake{Outputs: map[string]string{"docker image inspect": in}}
+		work := t.TempDir()
+		got, err := image.DockerBuildx{Run: f, WorkDir: work, Agent: agentFile(t)}.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"}))
+		require.NoError(t, err, in)
+		assert.Equal(t, want, got, "%q", in)
+		df, _ := os.ReadFile(filepath.Join(work, "provision", "Dockerfile"))
+		assert.Equal(t, image.ProvisionDockerfile("t:user", want), string(df), "%q", in)
+	}
+}
+
+func TestBuildWritesKeyFiles(t *testing.T) {
+	work := t.TempDir()
+	_, err := image.DockerBuildx{Run: &run.Fake{}, WorkDir: work, Agent: agentFile(t)}.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"}))
+	require.NoError(t, err)
+	for name, want := range map[string]struct {
+		content string
+		mode    os.FileMode
+	}{
+		"hvm.conf":                 {"ListenAddress 127.0.0.1\nHostKey /etc/ssh/ssh_host_ed25519_key\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nPermitRootLogin prohibit-password\nAuthorizedKeysFile /etc/ssh/authorized_keys.d/%u\n", 0o644},
+		"ssh_host_ed25519_key":     {"PRIV\n", 0o600},
+		"ssh_host_ed25519_key.pub": {"ssh-ed25519 HOST\n", 0o644},
+		"authorized_key":           {"ssh-ed25519 OWNER\n", 0o644},
+	} {
+		b, err := os.ReadFile(filepath.Join(work, "provision", name))
+		require.NoError(t, err, name)
+		assert.Equal(t, want.content, string(b), name)
+		info, _ := os.Stat(filepath.Join(work, "provision", name))
+		assert.Equal(t, want.mode, info.Mode().Perm(), name)
+	}
+}
+
+func TestBuildRequiresKeys(t *testing.T) {
+	f := &run.Fake{}
+	_, err := image.DockerBuildx{Run: f, WorkDir: t.TempDir(), Agent: agentFile(t)}.Build(ctx, image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"})
+	assert.ErrorIs(t, err, image.ErrNoKeys)
+	assert.Empty(t, f.Calls, "checked before docker runs")
+}
+
+// keyed returns req with stand-in key files: the host keypair "PRIV\n" and
+// "ssh-ed25519 HOST\n" and the owner's line "ssh-ed25519 OWNER\n".
+func keyed(req image.BuildRequest) image.BuildRequest {
+	req.HostKey = []byte("PRIV\n")
+	req.HostKeyPub = []byte("ssh-ed25519 HOST\n")
+	req.AuthorizedKey = []byte("ssh-ed25519 OWNER\n")
+	return req
 }
 
 // agentFile writes a stand-in hvm-agent binary ("AGENT", mode 0700) and

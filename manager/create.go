@@ -13,6 +13,7 @@ import (
 	"github.com/kenaucly/hvm/api"
 	"github.com/kenaucly/hvm/buildctx"
 	"github.com/kenaucly/hvm/image"
+	"github.com/kenaucly/hvm/internal/sshkey"
 	"github.com/kenaucly/hvm/network"
 	"github.com/kenaucly/hvm/spec"
 	"github.com/kenaucly/hvm/storage"
@@ -132,8 +133,10 @@ func (m *Manager) checkQuota(ctx context.Context, w store.Workspace) error {
 }
 
 // build turns the build context into w's root disk at <dir>/rootfs.ext4,
-// working in <dir>/build and removing it when done. imaged reports whether
-// the image build was started, after which <ImageTag>:user may exist.
+// working in <dir>/build and removing it when done. The image carries w's
+// ssh host key, generated at hostKeyPath(dir), and authorizes its owner's
+// key, generated at keyPath on the owner's first create. imaged reports
+// whether the image build was started, after which <ImageTag>:user may exist.
 func (m *Manager) build(ctx context.Context, w store.Workspace, dockerfile string, buildCtx io.Reader, log io.Writer) (imaged bool, err error) {
 	dir := m.dir(w.ID)
 	work := filepath.Join(dir, "build")
@@ -147,13 +150,24 @@ func (m *Manager) build(ctx context.Context, w store.Workspace, dockerfile strin
 	if err := checkDockerfile(ctxDir, dockerfile); err != nil {
 		return false, err
 	}
+	_, ownerPub, err := sshkey.Ensure(m.keyPath(w.OwnerUID), "hvm owner "+strconv.Itoa(w.OwnerUID))
+	if err != nil {
+		return false, err
+	}
+	hostKey, hostPub, err := sshkey.Ensure(hostKeyPath(dir), "hvm host "+w.ID)
+	if err != nil {
+		return false, err
+	}
 	tarPath := filepath.Join(work, "rootfs.tar")
 	builder := image.DockerBuildx{Run: m.cfg.NewRunner(log), WorkDir: work, Agent: m.cfg.Agent}
-	if err := builder.Build(ctx, image.BuildRequest{
-		ContextDir: ctxDir,
-		Dockerfile: filepath.Join(ctxDir, dockerfile),
-		Tag:        w.ImageTag,
-		OutputTar:  tarPath,
+	if _, err := builder.Build(ctx, image.BuildRequest{
+		ContextDir:    ctxDir,
+		Dockerfile:    filepath.Join(ctxDir, dockerfile),
+		Tag:           w.ImageTag,
+		OutputTar:     tarPath,
+		HostKey:       hostKey,
+		HostKeyPub:    hostPub,
+		AuthorizedKey: ownerPub,
 	}); err != nil {
 		return true, err
 	}

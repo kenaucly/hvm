@@ -11,7 +11,8 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
-	"strings"
+
+	"github.com/kenaucly/hvm/internal/shellquote"
 )
 
 // Dialer runs the system ssh to reach hvmd on a remote host.
@@ -74,13 +75,7 @@ func (d Dialer) args() []string {
 	if u := d.Dest.User; u != nil && u.Username() != "" {
 		args = append(args, "-l", u.Username())
 	}
-	return append(args, "--", d.Dest.Hostname(), "hvm", "dial-stdio", "--socket", shellQuote(d.Socket))
-}
-
-// shellQuote returns s single-quoted for a POSIX shell or fish: each
-// embedded single quote ends the quoting, is escaped as \' and restarts it.
-func shellQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+	return append(args, "--", d.Dest.Hostname(), "hvm", "dial-stdio", "--socket", shellquote.Quote(d.Socket))
 }
 
 // ExitError reports an ssh process that exited with a non-zero status.

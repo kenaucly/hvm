@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/kenaucly/hvm/internal/run"
 )
@@ -16,7 +17,14 @@ type BuildRequest struct {
 	Dockerfile string // absolute
 	Tag        string // e.g. "hvm-build/demo"
 	OutputTar  string // absolute path of the flattened rootfs tarball
+
+	HostKey       []byte // the guest's ed25519 host private key, OpenSSH PEM
+	HostKeyPub    []byte // its public line
+	AuthorizedKey []byte // the owner's public line, authorized for root and the default user
 }
+
+// ErrNoKeys reports a BuildRequest without the three key files.
+var ErrNoKeys = errors.New("ssh keys not set")
 
 // ErrNoAgent reports a DockerBuildx without the path of the hvm-agent binary.
 var ErrNoAgent = errors.New("agent binary path not set")
@@ -28,55 +36,88 @@ type DockerBuildx struct {
 	Agent   string // host path of the hvm-agent binary copied into the image; required
 }
 
-// Build loads the user's image as <Tag>:user, then builds the provisioning
-// layer on top of it and exports the result as a flat tarball at OutputTar.
-func (b DockerBuildx) Build(ctx context.Context, req BuildRequest) error {
+// Build builds <Tag>:user, reads its default user with docker image
+// inspect, builds the provisioning layer for that user and returns the
+// user: {{.Config.User}} trimmed and cut at the first colon, "" when the
+// image sets none. The result is exported as a flat tarball at OutputTar.
+func (b DockerBuildx) Build(ctx context.Context, req BuildRequest) (defaultUser string, err error) {
+	if len(req.HostKey) == 0 || len(req.HostKeyPub) == 0 || len(req.AuthorizedKey) == 0 {
+		return "", ErrNoKeys
+	}
 	if b.Agent == "" {
-		return ErrNoAgent
+		return "", ErrNoAgent
 	}
 	userRef := req.Tag + ":user"
 	if err := b.Run.Run(ctx, "docker", "buildx", "build", "--builder", "default",
 		"--load", "-t", userRef, "-f", req.Dockerfile, req.ContextDir); err != nil {
-		return fmt.Errorf("build user image: %w", err)
+		return "", fmt.Errorf("build user image: %w", err)
 	}
+	out, err := b.Run.Output(ctx, "docker", "image", "inspect", "--format", "{{.Config.User}}", userRef)
+	if err != nil {
+		return "", fmt.Errorf("read default user: %w", err)
+	}
+	defaultUser = parseDefaultUser(out)
 	provisionDir := filepath.Join(b.WorkDir, "provision")
-	if err := writeProvisionContext(provisionDir, userRef, b.Agent); err != nil {
-		return err
+	if err := writeProvisionContext(provisionDir, userRef, b.Agent, defaultUser, req); err != nil {
+		return "", err
 	}
 	if err := b.Run.Run(ctx, "docker", "buildx", "build", "--builder", "default",
 		"--output", "type=tar,dest="+req.OutputTar, provisionDir); err != nil {
-		return fmt.Errorf("build provisioning layer: %w", err)
+		return "", fmt.Errorf("build provisioning layer: %w", err)
 	}
-	return nil
+	return defaultUser, nil
+}
+
+// parseDefaultUser returns the user part of an image's {{.Config.User}},
+// which may be "user", "uid", "user:group" or "uid:gid": out trimmed and cut
+// at the first colon.
+func parseDefaultUser(out []byte) string {
+	user, _, _ := strings.Cut(strings.TrimSpace(string(out)), ":")
+	return user
 }
 
 // writeProvisionContext writes the provisioning build context into dir: the
-// Dockerfile layering on baseRef, autologin.conf, a 0755 copy of the agent
-// binary at agentPath as hvm-agent, and hvm-agent.service.
-func writeProvisionContext(dir, baseRef, agentPath string) error {
+// Dockerfile layering on baseRef for defaultUser, autologin.conf, hvm.conf,
+// req's host keypair as ssh_host_ed25519_key (0600) and .pub and its owner
+// key as authorized_key, a 0755 copy of the agent binary at agentPath as
+// hvm-agent, and hvm-agent.service. Files are 0644 unless noted.
+func writeProvisionContext(dir, baseRef, agentPath, defaultUser string, req BuildRequest) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("create provisioning context: %w", err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "Dockerfile"), []byte(ProvisionDockerfile(baseRef)), 0o644); err != nil {
-		return fmt.Errorf("write provisioning Dockerfile: %w", err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "autologin.conf"), autologinConf, 0o644); err != nil {
-		return fmt.Errorf("write autologin.conf: %w", err)
+	for _, f := range []struct {
+		name string
+		data []byte
+		mode os.FileMode
+	}{
+		{"Dockerfile", []byte(ProvisionDockerfile(baseRef, defaultUser)), 0o644},
+		{"autologin.conf", autologinConf, 0o644},
+		{"hvm.conf", sshdConf, 0o644},
+		{"ssh_host_ed25519_key", req.HostKey, 0o600},
+		{"ssh_host_ed25519_key.pub", req.HostKeyPub, 0o644},
+		{"authorized_key", req.AuthorizedKey, 0o644},
+		{"hvm-agent.service", agentUnit, 0o644},
+	} {
+		if err := writeFileMode(filepath.Join(dir, f.name), f.data, f.mode); err != nil {
+			return fmt.Errorf("write %s: %w", f.name, err)
+		}
 	}
 	agent, err := os.ReadFile(agentPath)
 	if err != nil {
 		return fmt.Errorf("copy hvm-agent: %w", err)
 	}
-	agentCopy := filepath.Join(dir, "hvm-agent")
-	if err := os.WriteFile(agentCopy, agent, 0o755); err != nil {
+	if err := writeFileMode(filepath.Join(dir, "hvm-agent"), agent, 0o755); err != nil {
 		return fmt.Errorf("copy hvm-agent: %w", err)
-	}
-	// WriteFile's mode is subject to the umask and kept for an existing file.
-	if err := os.Chmod(agentCopy, 0o755); err != nil {
-		return fmt.Errorf("copy hvm-agent: %w", err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "hvm-agent.service"), agentUnit, 0o644); err != nil {
-		return fmt.Errorf("write hvm-agent.service: %w", err)
 	}
 	return nil
+}
+
+// writeFileMode writes data to path and sets its mode to perm. WriteFile's
+// mode is subject to the umask and kept for an existing file, hence the
+// Chmod.
+func writeFileMode(path string, data []byte, perm os.FileMode) error {
+	if err := os.WriteFile(path, data, perm); err != nil {
+		return err
+	}
+	return os.Chmod(path, perm)
 }

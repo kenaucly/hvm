@@ -36,14 +36,42 @@ func TestCreateBuildsAndRegisters(t *testing.T) {
 	ctxDir := filepath.Join(dir, "build", "context")
 	calls := f.r.calls()
 	assert.Equal(t, "docker buildx build --builder default --load -t hvm/1000/demo:user -f "+filepath.Join(ctxDir, "Dockerfile.hvm")+" "+ctxDir, calls[0])
-	assert.Contains(t, calls[1], "--output type=tar,dest="+filepath.Join(dir, "build", "rootfs.tar"))
-	assert.Contains(t, calls[2], "tar --numeric-owner")
-	assert.Contains(t, calls[3], "mkfs.ext4")
-	assert.Contains(t, calls[3], filepath.Join(dir, "rootfs.ext4"))
+	assert.Equal(t, "docker image inspect --format {{.Config.User}} hvm/1000/demo:user", calls[1])
+	assert.Contains(t, calls[2], "--output type=tar,dest="+filepath.Join(dir, "build", "rootfs.tar"))
+	assert.Contains(t, calls[3], "tar --numeric-owner")
+	assert.Contains(t, calls[4], "mkfs.ext4")
+	assert.Contains(t, calls[4], filepath.Join(dir, "rootfs.ext4"))
 	assert.NoDirExists(t, filepath.Join(dir, "build"))
 	row, err := f.st.Get(ctx, 1000, "demo")
 	require.NoError(t, err)
 	assert.Equal(t, w.ID, row.ID)
+}
+
+func TestCreateBakesKeys(t *testing.T) {
+	f := newFixture(t)
+	w := f.create(t, 1000, "a")
+	ownerKey := filepath.Join(f.data, "keys", "1000", "id_ed25519")
+	hostKey := filepath.Join(f.data, "vms", w.ID, "ssh_host_ed25519_key")
+	for path, mode := range map[string]os.FileMode{filepath.Dir(ownerKey): 0o700, ownerKey: 0o600, ownerKey + ".pub": 0o644, hostKey: 0o600, hostKey + ".pub": 0o644} {
+		info, err := os.Stat(path)
+		require.NoError(t, err, path)
+		assert.Equal(t, mode, info.Mode().Perm(), path)
+	}
+	hostPub, _ := os.ReadFile(hostKey + ".pub")
+	assert.True(t, strings.HasPrefix(string(hostPub), "ssh-ed25519 AAAA"), string(hostPub))
+	assert.True(t, strings.HasSuffix(string(hostPub), " hvm host "+w.ID+"\n"), string(hostPub))
+	ownerPub, _ := os.ReadFile(ownerKey + ".pub")
+	assert.True(t, strings.HasSuffix(string(ownerPub), " hvm owner 1000\n"), string(ownerPub))
+
+	b := f.create(t, 1000, "b")
+	hostPub2, _ := os.ReadFile(filepath.Join(f.data, "vms", b.ID, "ssh_host_ed25519_key.pub"))
+	assert.NotEqual(t, string(hostPub), string(hostPub2), "one host key per workspace")
+	ownerPub2, _ := os.ReadFile(ownerKey + ".pub")
+	assert.Equal(t, string(ownerPub), string(ownerPub2), "the owner key is reused across creates")
+
+	require.NoError(t, f.m.Remove(ctx, 1000, "a", false))
+	assert.NoFileExists(t, hostKey)
+	assert.FileExists(t, ownerKey, "the owner key outlives the workspace")
 }
 
 func TestCreateCustomSpec(t *testing.T) {
