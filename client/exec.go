@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 
 	"github.com/kenaucly/hvm/agent/wire"
@@ -43,7 +44,7 @@ var ErrProtocol = errors.New("exec: protocol error")
 // returns: the goroutine feeding stdin ends at its next write, which fails on
 // the closed stream.
 func (c *Client) Exec(ctx context.Context, name string, req wire.ExecRequest, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
-	stream, err := c.upgrade(ctx, name, req)
+	stream, err := c.execUpgrade(ctx, name, req)
 	if err != nil {
 		return 0, err
 	}
@@ -57,27 +58,35 @@ func (c *Client) Exec(ctx context.Context, name string, req wire.ExecRequest, st
 // Exec.
 func (c *Client) ExecTTY(ctx context.Context, name string, req wire.ExecRequest, tty io.ReadWriter, resize <-chan wire.Size) (int, error) {
 	req.Pty = true
-	stream, err := c.upgrade(ctx, name, req)
+	stream, err := c.execUpgrade(ctx, name, req)
 	if err != nil {
 		return 0, err
 	}
 	return runSession(ctx, stream, tty, tty, tty, resize)
 }
 
-// upgrade posts req to the exec endpoint of the workspace name and returns
-// the upgraded stream. A non-101 answer is an *Error, or an error naming the
-// status when it is a 2xx.
-func (c *Client) upgrade(ctx context.Context, name string, req wire.ExecRequest) (io.ReadWriteCloser, error) {
+// execUpgrade posts req to the exec endpoint of the workspace name and
+// returns the upgraded stream, as upgrade does.
+func (c *Client) execUpgrade(ctx context.Context, name string, req wire.ExecRequest) (io.ReadWriteCloser, error) {
 	body, err := json.Marshal(req)
 	if err != nil {
 		return nil, fmt.Errorf("exec: encode request: %w", err)
 	}
-	hreq, err := c.newRequest(ctx, http.MethodPost, workspacePath(name, "exec"), nil, bytes.NewReader(body), "application/json")
+	return c.upgrade(ctx, workspacePath(name, "exec"), api.ExecUpgrade, body)
+}
+
+// upgrade posts the JSON body to path with "Upgrade: token" and returns the
+// upgraded connection. A non-101 answer is an *Error, or an error naming the
+// status when it is a 2xx; a 101 to another token is an error too. Its error
+// texts start with the last element of path, the action.
+func (c *Client) upgrade(ctx context.Context, path, token string, body []byte) (io.ReadWriteCloser, error) {
+	action := path[strings.LastIndexByte(path, '/')+1:]
+	hreq, err := c.newRequest(ctx, http.MethodPost, path, nil, bytes.NewReader(body), "application/json")
 	if err != nil {
 		return nil, err
 	}
 	hreq.Header.Set("Connection", "Upgrade")
-	hreq.Header.Set("Upgrade", api.ExecUpgrade)
+	hreq.Header.Set("Upgrade", token)
 	resp, err := c.http.Do(hreq)
 	if err != nil {
 		return nil, err
@@ -87,18 +96,18 @@ func (c *Client) upgrade(ctx context.Context, name string, req wire.ExecRequest)
 		if resp.StatusCode < 200 || resp.StatusCode > 299 {
 			return nil, readError(resp)
 		}
-		return nil, fmt.Errorf("exec: unexpected status %d", resp.StatusCode)
+		return nil, fmt.Errorf("%s: unexpected status %d", action, resp.StatusCode)
 	}
 	// On a 101 the transport hands over the connection as the body; closing
 	// it closes the connection, which never returns to the pool.
 	stream, ok := resp.Body.(io.ReadWriteCloser)
 	if !ok {
 		_ = resp.Body.Close()
-		return nil, errors.New("exec: upgraded response body is not writable")
+		return nil, fmt.Errorf("%s: upgraded response body is not writable", action)
 	}
-	if up := resp.Header.Get("Upgrade"); up != api.ExecUpgrade {
+	if up := resp.Header.Get("Upgrade"); up != token {
 		_ = stream.Close()
-		return nil, fmt.Errorf("exec: upgraded to %q, want %q", up, api.ExecUpgrade)
+		return nil, fmt.Errorf("%s: upgraded to %q, want %q", action, up, token)
 	}
 	return stream, nil
 }
