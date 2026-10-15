@@ -2,6 +2,7 @@ package manager_test
 
 import (
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -38,6 +39,43 @@ func (f *fixture) seed(t *testing.T, name, state string) store.Workspace {
 }
 
 const instanceRunning = `{"id":"x","state":"Running","vmm_version":"1.17.0"}`
+
+// seedSuspended is seed with the snapshot columns set as a suspend on this
+// host records them and the two snapshot files in place under the
+// workspace's directory.
+func (f *fixture) seedSuspended(t *testing.T, name, state string) store.Workspace {
+	t.Helper()
+	w := f.seed(t, name, state)
+	require.NoError(t, f.st.SetSnapshot(ctx, w.ID, f.cfg.FirecrackerVersion, KernelRelease()))
+	dir := filepath.Join(f.data, "vms", w.ID)
+	require.NoError(t, os.MkdirAll(vmm.SnapshotDir(dir), 0o700))
+	stateFile, memory := vmm.SnapshotFiles(dir)
+	require.NoError(t, os.WriteFile(stateFile, []byte("state"), 0o600))
+	require.NoError(t, os.WriteFile(memory, []byte("memory"), 0o600))
+	return storeRow(t, f, w.ID)
+}
+
+// assertSnapshotKept checks that w's snapshot files and columns are as
+// seedSuspended left them.
+func (f *fixture) assertSnapshotKept(t *testing.T, w store.Workspace) {
+	t.Helper()
+	state, memory := vmm.SnapshotFiles(filepath.Join(f.data, "vms", w.ID))
+	assert.FileExists(t, state)
+	assert.FileExists(t, memory)
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, f.cfg.FirecrackerVersion, row.SnapshotFirecracker)
+	assert.Equal(t, KernelRelease(), row.SnapshotKernel)
+}
+
+// assertSnapshotDropped checks that w's snapshot directory is gone and its
+// snapshot columns are cleared.
+func (f *fixture) assertSnapshotDropped(t *testing.T, w store.Workspace) {
+	t.Helper()
+	assert.NoDirExists(t, vmm.SnapshotDir(filepath.Join(f.data, "vms", w.ID)))
+	row := storeRow(t, f, w.ID)
+	assert.Empty(t, row.SnapshotFirecracker)
+	assert.Empty(t, row.SnapshotKernel)
+}
 
 func TestReconcileAdoptsRunningVM(t *testing.T) {
 	f := newFixtureWithRecorder(t, fcapitest.NewRecorderBody(t, 200, instanceRunning))
@@ -166,6 +204,121 @@ func TestReconcileRecordsUnitSurvivingKill(t *testing.T) {
 	row, _ := f.st.GetByID(ctx, w.ID)
 	assert.Equal(t, "stopped", row.State)
 	assert.Equal(t, "still active after kill", row.LastError)
+	assert.DirExists(t, filepath.Join(f.chroot, "firecracker", w.ID), "the jail stays under the live VM")
+	calls := f.r.calls()
+	assert.Contains(t, calls, "systemctl kill --signal=KILL hvm-vm-"+w.ID+".service")
+	assert.NotContains(t, strings.Join(calls, "\n"), "ip link del")
+	assert.Contains(t, calls, "systemctl reset-failed hvm-vm-"+w.ID+".service")
+}
+
+const (
+	instancePaused     = `{"id":"x","state":"Paused","vmm_version":"1.17.0"}`
+	instanceNotStarted = `{"id":"x","state":"Not started","vmm_version":"1.17.0"}`
+)
+
+func TestReconcileLeavesSuspendedAlone(t *testing.T) {
+	f := newFixtureWithRecorder(t, fcapitest.NewRecorderBody(t, 200, instanceRunning))
+	w := f.seedSuspended(t, "demo", store.StateSuspended)
+	require.NoError(t, f.st.SetState(ctx, w.ID, store.StateSuspended, "earlier"))
+	f.r.show = []string{showActive}
+	n := len(f.r.calls())
+	require.NoError(t, f.m.Reconcile(ctx))
+	assert.Len(t, f.r.calls(), n, "no systemctl show, no kill, no cleanup")
+	assert.Empty(t, f.rec.Lines())
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, store.StateSuspended, row.State)
+	assert.Equal(t, "earlier", row.LastError)
+	f.assertSnapshotKept(t, w)
+}
+
+func TestReconcileInterruptedSuspendStops(t *testing.T) {
+	f := newFixtureWithRecorder(t, fcapitest.NewRecorderBody(t, 200, instancePaused))
+	w := f.seedSuspended(t, "demo", store.StateSuspending)
+	f.r.show = []string{showActive}
+	f.r.afterKill = showKilled
+	require.NoError(t, f.m.Reconcile(ctx))
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, store.StateStopped, row.State)
+	assert.Equal(t, "interrupted during suspend", row.LastError)
+	f.assertSnapshotDropped(t, w)
+	assert.Empty(t, f.rec.Lines(), "the files may be partial whatever firecracker says")
+	calls := f.r.calls()
+	assert.Contains(t, calls, "systemctl kill --signal=KILL hvm-vm-"+w.ID+".service")
+	assert.Contains(t, calls, "ip link del hvm0")
+	assert.NoDirExists(t, filepath.Join(f.chroot, "firecracker", w.ID))
+}
+
+func TestReconcileInterruptedSuspendNoUnit(t *testing.T) {
+	f := newFixture(t)
+	w := f.seedSuspended(t, "demo", store.StateSuspending)
+	f.r.show = []string{showExited0} // LoadState=not-found
+	require.NoError(t, f.m.Reconcile(ctx))
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, store.StateStopped, row.State)
+	assert.Equal(t, "unit not found after restart", row.LastError)
+	f.assertSnapshotDropped(t, w)
+	assert.NotContains(t, strings.Join(f.r.calls(), "\n"), "systemctl kill")
+	assert.NoDirExists(t, filepath.Join(f.chroot, "firecracker", w.ID))
+}
+
+func TestReconcileResumeNotStartedGoesBackToSuspended(t *testing.T) {
+	f := newFixtureWithRecorder(t, fcapitest.NewRecorderBody(t, 200, instanceNotStarted))
+	w := f.seedSuspended(t, "demo", store.StateStarting)
+	f.r.show = []string{showActive}
+	f.r.afterKill = showKilled
+	require.NoError(t, f.m.Reconcile(ctx))
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, store.StateSuspended, row.State, "the guest never ran")
+	assert.Equal(t, "interrupted before restore", row.LastError)
+	f.assertSnapshotKept(t, w)
+	assert.Equal(t, "GET /", f.rec.Last().Line())
+	calls := f.r.calls()
+	assert.Contains(t, calls, "systemctl kill --signal=KILL hvm-vm-"+w.ID+".service")
+	assert.Contains(t, calls, "ip link del hvm0")
+	assert.NoDirExists(t, filepath.Join(f.chroot, "firecracker", w.ID))
+}
+
+func TestReconcileResumeRunningStops(t *testing.T) {
+	f := newFixtureWithRecorder(t, fcapitest.NewRecorderBody(t, 200, instanceRunning))
+	w := f.seedSuspended(t, "demo", store.StateStarting)
+	f.r.show = []string{showActive}
+	f.r.afterKill = showKilled
+	require.NoError(t, f.m.Reconcile(ctx))
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, store.StateStopped, row.State)
+	assert.Equal(t, "interrupted during restore", row.LastError)
+	f.assertSnapshotDropped(t, w)
+	assert.Equal(t, "GET /", f.rec.Last().Line())
+	calls := f.r.calls()
+	assert.Contains(t, calls, "systemctl kill --signal=KILL hvm-vm-"+w.ID+".service")
+	assert.Contains(t, calls, "ip link del hvm0")
+	assert.NoDirExists(t, filepath.Join(f.chroot, "firecracker", w.ID))
+}
+
+func TestReconcileResumeNoUnitStops(t *testing.T) {
+	f := newFixture(t)
+	w := f.seedSuspended(t, "demo", store.StateStarting)
+	f.r.show = []string{showExited0} // LoadState=not-found
+	require.NoError(t, f.m.Reconcile(ctx))
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, store.StateStopped, row.State)
+	assert.Equal(t, "interrupted during restore", row.LastError, "the guest may have written to its disks")
+	f.assertSnapshotDropped(t, w)
+	assert.NotContains(t, strings.Join(f.r.calls(), "\n"), "systemctl kill")
+	assert.NoDirExists(t, filepath.Join(f.chroot, "firecracker", w.ID))
+}
+
+func TestReconcileResumeStuckUnitKeepsStuck(t *testing.T) {
+	ShortenStopTimings(t, 300*time.Millisecond)
+	f := newFixtureWithRecorder(t, fcapitest.NewRecorderBody(t, 200, instanceRunning))
+	w := f.seedSuspended(t, "demo", store.StateStarting)
+	f.r.show = []string{showActive}
+	f.r.afterKill = showActive // SIGKILL does not take
+	require.NoError(t, f.m.Reconcile(ctx))
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, store.StateStopped, row.State)
+	assert.Equal(t, "still active after kill", row.LastError)
+	f.assertSnapshotDropped(t, w)
 	assert.DirExists(t, filepath.Join(f.chroot, "firecracker", w.ID), "the jail stays under the live VM")
 	calls := f.r.calls()
 	assert.Contains(t, calls, "systemctl kill --signal=KILL hvm-vm-"+w.ID+".service")
