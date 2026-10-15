@@ -193,6 +193,18 @@ func JailerArgs(cfg JailConfig) ([]string, error) {
 // It returns ErrInvalidJail, touching nothing, for a Jail that was not built
 // from a valid JailConfig (Dir must end in <exec>/<id>, both single components).
 func RemoveJail(j *Jail) error {
+	if err := checkJail(j); err != nil {
+		return err
+	}
+	if err := os.RemoveAll(j.Dir); err != nil {
+		return fmt.Errorf("remove jail: %w", err)
+	}
+	return nil
+}
+
+// checkJail returns ErrInvalidJail for a Jail that was not built from a valid
+// JailConfig: Dir must end in <exec>/<id>, both single components.
+func checkJail(j *Jail) error {
 	if j == nil {
 		return fmt.Errorf("%w: nil jail", ErrInvalidJail)
 	}
@@ -205,14 +217,14 @@ func RemoveJail(j *Jail) error {
 	if filepath.Base(j.Dir) != j.id || filepath.Base(filepath.Dir(j.Dir)) != j.execName {
 		return fmt.Errorf("%w: dir %q does not end in %s/%s", ErrInvalidJail, j.Dir, j.execName, j.id)
 	}
-	if err := os.RemoveAll(j.Dir); err != nil {
-		return fmt.Errorf("remove jail: %w", err)
-	}
 	return nil
 }
 
 // linkFile is os.Link; tests replace it to take the copy path.
 var linkFile = os.Link
+
+// renameFile is os.Rename; tests replace it to take the copy path.
+var renameFile = os.Rename
 
 // linkOrCopy hard-links src to dst, falling back to a copy when they are on
 // different filesystems.
