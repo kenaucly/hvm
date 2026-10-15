@@ -1,6 +1,6 @@
 // Package fcapi is a minimal client for the Firecracker API, served over a
-// Unix socket. It hand-writes only the calls HVM needs to configure, start
-// and stop a microVM.
+// Unix socket. It hand-writes only the calls HVM needs to configure, start,
+// pause, snapshot, restore and stop a microVM.
 package fcapi
 
 import (
@@ -82,6 +82,33 @@ type InstanceInfo struct {
 	State      string `json:"state"` // "Not started", "Running" or "Paused"
 	VMMVersion string `json:"vmm_version"`
 }
+
+// SnapshotCreate is the body of PUT /snapshot/create.
+type SnapshotCreate struct {
+	SnapshotType string `json:"snapshot_type"` // "Full"
+	SnapshotPath string `json:"snapshot_path"`
+	MemFilePath  string `json:"mem_file_path"`
+}
+
+// MemBackend names the guest memory file a snapshot load reads.
+type MemBackend struct {
+	BackendType string `json:"backend_type"` // "File"
+	BackendPath string `json:"backend_path"`
+}
+
+// SnapshotLoad is the body of PUT /snapshot/load.
+type SnapshotLoad struct {
+	SnapshotPath  string     `json:"snapshot_path"`
+	MemBackend    MemBackend `json:"mem_backend"`
+	ResumeVM      bool       `json:"resume_vm"`
+	ClockRealtime bool       `json:"clock_realtime,omitempty"`
+}
+
+// The states PATCH /vm accepts.
+const (
+	StatePaused  = "Paused"
+	StateResumed = "Resumed"
+)
 
 // APIError is a non-2xx answer from the Firecracker API.
 type APIError struct {
@@ -168,18 +195,50 @@ func (c *Client) SendCtrlAltDel(ctx context.Context) error {
 	return c.put(ctx, "/actions", action{ActionType: "SendCtrlAltDel"})
 }
 
-// put sends v as JSON and turns any non-2xx answer into an *APIError.
+type vmState struct {
+	State string `json:"state"`
+}
+
+// PatchVMState pauses the running microVM with StatePaused or resumes the
+// paused one with StateResumed.
+func (c *Client) PatchVMState(ctx context.Context, state string) error {
+	return c.patch(ctx, "/vm", vmState{State: state})
+}
+
+// CreateSnapshot writes the paused microVM's state and memory to files.
+func (c *Client) CreateSnapshot(ctx context.Context, p SnapshotCreate) error {
+	return c.put(ctx, "/snapshot/create", p)
+}
+
+// LoadSnapshot restores a microVM from a snapshot; Firecracker accepts it
+// only before any configuration call.
+func (c *Client) LoadSnapshot(ctx context.Context, p SnapshotLoad) error {
+	return c.put(ctx, "/snapshot/load", p)
+}
+
+// put sends v as JSON with PUT.
 func (c *Client) put(ctx context.Context, path string, v any) error {
+	return c.write(ctx, http.MethodPut, path, v)
+}
+
+// patch sends v as JSON with PATCH.
+func (c *Client) patch(ctx context.Context, path string, v any) error {
+	return c.write(ctx, http.MethodPatch, path, v)
+}
+
+// write sends v as JSON with method and turns any non-2xx answer into an
+// *APIError.
+func (c *Client) write(ctx context.Context, method, path string, v any) error {
 	body, err := json.Marshal(v)
 	if err != nil {
-		return fmt.Errorf("PUT %s: %w", path, err)
+		return fmt.Errorf("%s %s: %w", method, path, err)
 	}
-	status, resp, err := c.send(ctx, http.MethodPut, path, body)
+	status, resp, err := c.send(ctx, method, path, body)
 	if err != nil {
-		return fmt.Errorf("PUT %s: %w", path, err)
+		return fmt.Errorf("%s %s: %w", method, path, err)
 	}
 	if status < 200 || status > 299 {
-		return fmt.Errorf("PUT %s: %w", path, newAPIError(status, resp))
+		return fmt.Errorf("%s %s: %w", method, path, newAPIError(status, resp))
 	}
 	return nil
 }

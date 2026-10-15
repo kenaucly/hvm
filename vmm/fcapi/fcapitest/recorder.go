@@ -1,6 +1,7 @@
 // Package fcapitest provides a fake Firecracker API server for tests. It
 // listens on a Unix socket, records each request it receives, and answers
-// with a fixed status and body or through a handler of the test's own.
+// with a fixed status and body, through a handler of the test's own, or as a
+// machine that follows Firecracker's states.
 package fcapitest
 
 import (
@@ -28,9 +29,20 @@ type Server struct {
 	// Socket is the path of the Unix socket the server listens on.
 	Socket string
 
-	t    testing.TB
-	mu   sync.Mutex
-	reqs []Request
+	t       testing.TB
+	mu      sync.Mutex
+	reqs    []Request
+	refused map[string]answer // by request line, see Refuse
+
+	// The machine's state, kept only by a Server from NewMachine.
+	state      string
+	configured bool
+}
+
+// answer is a status and body a Server sends in place of its handler's.
+type answer struct {
+	status int
+	body   string
 }
 
 // NewRecorder starts a Server that answers every request with status and an
@@ -56,6 +68,14 @@ func NewRecorderBody(t testing.TB, status int, body string) *Server {
 // the test ends.
 func NewRecorderFunc(t testing.TB, h http.HandlerFunc) *Server {
 	t.Helper()
+	return start(t, func(_ *Server, w http.ResponseWriter, r *http.Request, _ string) { h(w, r) })
+}
+
+// start starts a Server that records each request and answers it as Refuse
+// says or, for any other request, through h, which receives the request
+// body already read.
+func start(t testing.TB, h func(s *Server, w http.ResponseWriter, r *http.Request, body string)) *Server {
+	t.Helper()
 	s := &Server{Socket: filepath.Join(t.TempDir(), "fc.sock"), t: t}
 	ln, err := net.Listen("unix", s.Socket)
 	if err != nil {
@@ -63,10 +83,17 @@ func NewRecorderFunc(t testing.TB, h http.HandlerFunc) *Server {
 	}
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
+		req := Request{Method: r.Method, Path: r.URL.Path, Body: string(b)}
 		s.mu.Lock()
-		s.reqs = append(s.reqs, Request{Method: r.Method, Path: r.URL.Path, Body: string(b)})
+		s.reqs = append(s.reqs, req)
+		a, refused := s.refused[req.Line()]
 		s.mu.Unlock()
-		h(w, r)
+		if refused {
+			w.WriteHeader(a.status)
+			_, _ = io.WriteString(w, a.body)
+			return
+		}
+		h(s, w, r, req.Body)
 	}))
 	srv.Listener = ln
 	srv.Start()

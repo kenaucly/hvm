@@ -115,3 +115,44 @@ func TestGetInstanceInfoError(t *testing.T) {
 	assert.Equal(t, 500, apiErr.Status)
 	assert.Equal(t, "nope", apiErr.FaultMessage)
 }
+
+func TestPatchVMState(t *testing.T) {
+	srv := fcapitest.NewRecorder(t, 204)
+	require.NoError(t, New(srv.Socket).PatchVMState(ctx, StatePaused))
+	assert.Equal(t, []string{"PATCH /vm"}, srv.Lines())
+	assert.JSONEq(t, `{"state":"Paused"}`, srv.At(0).Body)
+
+	srv = fcapitest.NewRecorderBody(t, 400, `{"fault_message":"not running"}`)
+	err := New(srv.Socket).PatchVMState(ctx, StateResumed)
+	require.EqualError(t, err, "PATCH /vm: firecracker API: status 400: not running")
+	var apiErr *APIError
+	require.ErrorAs(t, err, &apiErr)
+	assert.Equal(t, 400, apiErr.Status)
+	assert.JSONEq(t, `{"state":"Resumed"}`, srv.At(0).Body)
+}
+
+func TestCreateSnapshotBody(t *testing.T) {
+	srv := fcapitest.NewRecorder(t, 204)
+	require.NoError(t, New(srv.Socket).CreateSnapshot(ctx, SnapshotCreate{
+		SnapshotType: "Full", SnapshotPath: "/snapshot/vmstate", MemFilePath: "/snapshot/memory",
+	}))
+	assert.Equal(t, []string{"PUT /snapshot/create"}, srv.Lines())
+	assert.JSONEq(t, `{"snapshot_type":"Full","snapshot_path":"/snapshot/vmstate","mem_file_path":"/snapshot/memory"}`, srv.At(0).Body)
+}
+
+func TestLoadSnapshotBody(t *testing.T) {
+	srv := fcapitest.NewRecorder(t, 204)
+	c := New(srv.Socket)
+	load := SnapshotLoad{
+		SnapshotPath: "/snapshot/vmstate",
+		MemBackend:   MemBackend{BackendType: "File", BackendPath: "/snapshot/memory"},
+		ResumeVM:     true,
+	}
+	load.ClockRealtime = true
+	require.NoError(t, c.LoadSnapshot(ctx, load))
+	load.ClockRealtime = false
+	require.NoError(t, c.LoadSnapshot(ctx, load))
+	assert.Equal(t, []string{"PUT /snapshot/load", "PUT /snapshot/load"}, srv.Lines())
+	assert.JSONEq(t, `{"snapshot_path":"/snapshot/vmstate","mem_backend":{"backend_type":"File","backend_path":"/snapshot/memory"},"resume_vm":true,"clock_realtime":true}`, srv.At(0).Body)
+	assert.JSONEq(t, `{"snapshot_path":"/snapshot/vmstate","mem_backend":{"backend_type":"File","backend_path":"/snapshot/memory"},"resume_vm":true}`, srv.At(1).Body)
+}
