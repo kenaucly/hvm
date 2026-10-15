@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -17,7 +16,6 @@ import (
 	"time"
 
 	"github.com/kenaucly/hvm/agent/wire"
-	"github.com/kenaucly/hvm/api"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -135,7 +133,7 @@ func emptyLsStub(t *testing.T) string {
 func emptyTable(t *testing.T, remote bool) string {
 	t.Helper()
 	var b bytes.Buffer
-	require.NoError(t, writeTable(&b, nil, remote || os.Getuid() == 0))
+	require.NoError(t, writeTable(&b, nil, remote || getuid() == 0))
 	return b.String()
 }
 
@@ -341,23 +339,64 @@ func TestExecThroughTunnelLostConnection(t *testing.T) {
 // Through a context the OWNER column is always shown: the local uid says
 // nothing about the user the context logs in as.
 func TestLsThroughContextShowsOwner(t *testing.T) {
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v1/workspaces", func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode([]api.Workspace{
-			{Name: "demo", OwnerUID: 1000, State: "running", Address: "172.16.0.2/30", VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10},
-			{Name: "big", OwnerUID: 1001, State: "stopped", Address: "172.16.0.6/30", VCPUs: 8, MemoryMiB: 16384, DiskGiB: 100},
-		})
-	})
-	fakeSSH(t, "relay", stubServer(t, mux))
+	fakeUID(t, 1000) // not root, so the context is why OWNER shows
+	fakeSSH(t, "relay", stubServer(t, lsMux()))
 	getenv, path := remoteEnv(t, nil)
 	writeContexts(t, path, "box")
 
 	code, out, errb := runHVM(getenv, "ls")
 	require.Equal(t, 0, code, errb)
-	assert.Equal(t, "NAME  STATE    ADDRESS        VCPUS  MEMORY     DISK     OWNER\n"+
-		"demo  running  172.16.0.2/30  2      2048 MiB   10 GiB   1000\n"+
-		"big   stopped  172.16.0.6/30  8      16384 MiB  100 GiB  1001\n", out)
+	assert.Equal(t, lsWithOwner, out)
 	assert.Empty(t, errb)
+}
+
+// TestExecInterruptAfterLostStreamExits130 is Ctrl-C through a context:
+// the interrupt reaches ssh too, which may exit, ending the stream, before
+// hvm's own signal handling cancels ctx. The interrupt still wins.
+func TestExecInterruptAfterLostStreamExits130(t *testing.T) {
+	fakeStdin(t, strings.NewReader(""), true)
+	cctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	sock := execStub(t, func(req wire.ExecRequest, conn net.Conn) {
+		readStdin(t, wire.NewDecoder(conn))
+		conn.Close()
+		time.AfterFunc(50*time.Millisecond, cancel)
+	})
+	fakeSSH(t, "relay", sock)
+	getenv, path := remoteEnv(t, nil)
+	writeContexts(t, path, "box")
+
+	var out, errb bytes.Buffer
+	assert.Equal(t, 130, run(cctx, []string{"exec", "demo", "--", "sleep", "60"}, &out, &errb, getenv))
+	assert.Empty(t, errb.String())
+	assert.Empty(t, out.String())
+}
+
+// With -t Ctrl-C reaches the guest as a byte and never ends ssh, so a lost
+// stream through a context is reported without the interrupt grace.
+func TestExecTTYSkipsGrace(t *testing.T) {
+	fakeTerm(t, &fakeTerminal{isTerminal: true})
+	fakeStdin(t, strings.NewReader(""), true)
+	closed := make(chan time.Time, 1)
+	sock := execStub(t, func(req wire.ExecRequest, conn net.Conn) {
+		closed <- time.Now()
+		conn.Close()
+	})
+	fakeSSH(t, "relay", sock)
+	getenv, path := remoteEnv(t, nil)
+	writeContexts(t, path, "box")
+
+	code, out, errb := runHVM(getenv, "exec", "-t", "demo", "--", "sh")
+	returned := time.Now()
+	assert.Equal(t, 125, code)
+	assert.Equal(t, "hvm: connection to guest lost\n", errb)
+	assert.Empty(t, out)
+	select {
+	case c := <-closed:
+		assert.Less(t, returned.Sub(c), 200*time.Millisecond, "no %v grace", interruptGrace)
+	case <-time.After(time.Second):
+		t.Fatal("the stub never ran")
+	}
 }
 
 // TestLogsInterruptAfterLostStreamExits0 is Ctrl-C on logs -f through a

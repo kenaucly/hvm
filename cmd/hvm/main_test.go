@@ -18,6 +18,7 @@ import (
 
 	"github.com/kenaucly/hvm/agent/wire"
 	"github.com/kenaucly/hvm/api"
+	"github.com/kenaucly/hvm/spec"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -60,7 +61,33 @@ func tarNames(t *testing.T, r io.Reader) []string {
 	}
 }
 
+// fakeUID makes getuid return uid until t ends.
+func fakeUID(t *testing.T, uid int) {
+	t.Helper()
+	orig := getuid
+	getuid = func() int { return uid }
+	t.Cleanup(func() { getuid = orig })
+}
+
+// lsMux serves GET /v1/workspaces with demo and big, owned by 1000 and 1001.
+func lsMux() *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/workspaces", func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode([]api.Workspace{
+			{Name: "demo", OwnerUID: 1000, State: "running", Address: "172.16.0.2/30", VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10},
+			{Name: "big", OwnerUID: 1001, State: "stopped", Address: "172.16.0.6/30", VCPUs: 8, MemoryMiB: 16384, DiskGiB: 100},
+		})
+	})
+	return mux
+}
+
+// lsWithOwner is what ls prints for lsMux's workspaces with the OWNER column.
+const lsWithOwner = "NAME  STATE    ADDRESS        VCPUS  MEMORY     DISK     OWNER\n" +
+	"demo  running  172.16.0.2/30  2      2048 MiB   10 GiB   1000\n" +
+	"big   stopped  172.16.0.6/30  8      16384 MiB  100 GiB  1001\n"
+
 func TestLsTable(t *testing.T) {
+	fakeUID(t, 1000)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/workspaces", func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode([]api.Workspace{
@@ -76,13 +103,16 @@ func TestLsTable(t *testing.T) {
 		"demo  running  172.16.0.2/30  2      2048 MiB   10 GiB\n" +
 		"big   stopped  172.16.0.6/30  8      16384 MiB  100 GiB\n" +
 		"data  stopped  172.16.0.9/30  2      2048 MiB   10+20 GiB\n"
-	if os.Getuid() == 0 {
-		want = "NAME  STATE    ADDRESS        VCPUS  MEMORY     DISK       OWNER\n" +
-			"demo  running  172.16.0.2/30  2      2048 MiB   10 GiB     1000\n" +
-			"big   stopped  172.16.0.6/30  8      16384 MiB  100 GiB    1001\n" +
-			"data  stopped  172.16.0.9/30  2      2048 MiB   10+20 GiB  1000\n"
-	}
 	assert.Equal(t, want, out.String())
+	assert.Empty(t, errb.String())
+}
+
+// Root sees every user's workspaces, so the OWNER column is shown.
+func TestLsShowsOwnerAsRoot(t *testing.T) {
+	fakeUID(t, 0)
+	var out, errb bytes.Buffer
+	require.Equal(t, 0, run(ctx, []string{"--socket", stubServer(t, lsMux()), "ls"}, &out, &errb, noEnv), errb.String())
+	assert.Equal(t, lsWithOwner, out.String())
 	assert.Empty(t, errb.String())
 }
 
@@ -145,9 +175,11 @@ var dataSpec = api.CreateSpec{
 	Data:       &api.DataSpec{Mount: "/home", SizeGiB: api.Int(40)},
 }
 
-func TestLoadBuildSpecFillsData(t *testing.T) {
+func TestBuildSpecFillsData(t *testing.T) {
 	path := writeDataSpec(t)
-	cs, ctxDir, err := loadBuildSpec(path)
+	ws, err := spec.Load(path)
+	require.NoError(t, err)
+	cs, ctxDir, err := buildSpec(ws)
 	require.NoError(t, err)
 	assert.Equal(t, dataSpec, cs)
 	want, err := filepath.EvalSymlinks(filepath.Dir(path))
@@ -182,7 +214,9 @@ func TestResizePostsSpec(t *testing.T) {
 		assert.Equal(t, "application/json", r.Header.Get("Content-Type"))
 		var cs api.CreateSpec
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&cs))
-		assert.Equal(t, dataSpec, cs)
+		want := dataSpec
+		want.Dockerfile = "" // resize sends no build paths
+		assert.Equal(t, want, cs)
 		json.NewEncoder(w).Encode(api.Workspace{Name: "demo", ID: "1a2b3c4d5e6f", DiskGiB: 20, DataGiB: 40})
 	})
 	var out, errb bytes.Buffer
@@ -204,6 +238,22 @@ func TestResizeShrinkExitsOne(t *testing.T) {
 	code := run(ctx, []string{"--socket", stubServer(t, mux), "resize", "-f", path}, &out, &errb, noEnv)
 	assert.Equal(t, 1, code)
 	assert.Equal(t, "hvm: data disk is 20 GiB; 10 GiB would shrink it\n", errb.String())
+	assert.Empty(t, out.String())
+}
+
+func TestRebuildServerErrorExitsOne(t *testing.T) {
+	path := writeDataSpec(t)
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/workspaces/demo/rebuild", func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(409)
+		w.Write([]byte(`{"error":"wrong workspace state: workspace is running"}`))
+	})
+	var out, errb bytes.Buffer
+	code := run(ctx, []string{"--socket", stubServer(t, mux), "rebuild", "-f", path}, &out, &errb, noEnv)
+	assert.Equal(t, 1, code)
+	assert.Equal(t, "hvm: wrong workspace state: workspace is running\n", errb.String())
 	assert.Empty(t, out.String())
 }
 
@@ -382,6 +432,18 @@ type cancelOnWrite struct {
 func (c *cancelOnWrite) Write(p []byte) (int, error) {
 	defer c.cancel()
 	return c.buf.Write(p)
+}
+
+// Without a context no ssh can end the stream on Ctrl-C, so a local logs -f
+// that cannot connect fails at once, without the interrupt grace.
+func TestLogsFollowLocalConnectErrorIsImmediate(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "absent.sock")
+	start := time.Now()
+	var out, errb bytes.Buffer
+	assert.Equal(t, 1, run(ctx, []string{"--socket", sock, "logs", "-f", "demo"}, &out, &errb, noEnv))
+	assert.Less(t, time.Since(start), 100*time.Millisecond)
+	assert.Contains(t, errb.String(), "absent.sock")
+	assert.Empty(t, out.String())
 }
 
 func TestLogsFollowInterruptedExitsZero(t *testing.T) {
@@ -597,7 +659,11 @@ func TestExecErrorFrameExits125(t *testing.T) {
 
 func TestExecLostConnectionExits125(t *testing.T) {
 	fakeStdin(t, strings.NewReader(""), true)
-	sock := execStub(t, func(req wire.ExecRequest, conn net.Conn) {})
+	sock := execStub(t, func(req wire.ExecRequest, conn net.Conn) {
+		// Closing with the client's StdinEOF unread would reset the
+		// connection, a lost stream with another message.
+		readStdin(t, wire.NewDecoder(conn))
+	})
 	var out, errb bytes.Buffer
 	assert.Equal(t, 125, run(ctx, []string{"--socket", sock, "exec", "demo", "--", "id"}, &out, &errb, noEnv))
 	assert.Equal(t, "hvm: connection to guest lost\n", errb.String())
@@ -628,20 +694,22 @@ func TestExecServerErrorExitsOne(t *testing.T) {
 	assert.Empty(t, out.String())
 }
 
-// TestExecInterruptAfterLostStreamExits130 is Ctrl-C through a context:
-// the interrupt reaches ssh too, which may exit, ending the stream, before
-// hvm's own signal handling cancels ctx. The interrupt still wins.
-func TestExecInterruptAfterLostStreamExits130(t *testing.T) {
+// Through a local socket no ssh can end the stream on Ctrl-C: a lost stream
+// is reported at once, not after the interrupt grace.
+func TestExecLostStreamLocalIsImmediate(t *testing.T) {
 	fakeStdin(t, strings.NewReader(""), true)
 	cctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	sock := execStub(t, func(req wire.ExecRequest, conn net.Conn) {
-		conn.Close()
-		time.AfterFunc(50*time.Millisecond, cancel)
+		readStdin(t, wire.NewDecoder(conn))
+		time.AfterFunc(300*time.Millisecond, cancel)
 	})
+	start := time.Now()
 	var out, errb bytes.Buffer
-	assert.Equal(t, 130, run(cctx, []string{"--socket", sock, "exec", "demo", "--", "sleep", "60"}, &out, &errb, noEnv))
-	assert.Empty(t, errb.String())
+	assert.Equal(t, 125, run(cctx, []string{"--socket", sock, "exec", "demo", "--", "sleep", "60"}, &out, &errb, noEnv))
+	assert.Less(t, time.Since(start), 200*time.Millisecond)
+	assert.NoError(t, cctx.Err(), "returned before the cancel")
+	assert.Equal(t, "hvm: connection to guest lost\n", errb.String())
 	assert.Empty(t, out.String())
 }
 
@@ -660,12 +728,14 @@ func TestExecInterruptedExits130(t *testing.T) {
 }
 
 // fakeTerminal is a terminal for tests: every fd is a terminal when
-// isTerminal, each has size, restored counts the restores of raw mode,
-// Resizes returns resize, and calls records the order of Size and Resizes.
+// isTerminal, each has size, MakeRaw fails with rawErr when set, restored
+// counts the restores of raw mode, Resizes returns resize, and calls records
+// the order of Size and Resizes.
 type fakeTerminal struct {
 	isTerminal bool
 	size       wire.Size
 	resize     chan wire.Size
+	rawErr     error
 	rawFd      int
 	restored   int
 	calls      []string
@@ -674,6 +744,9 @@ type fakeTerminal struct {
 func (f *fakeTerminal) IsTerminal(int) bool { return f.isTerminal }
 
 func (f *fakeTerminal) MakeRaw(fd int) (func(), error) {
+	if f.rawErr != nil {
+		return nil, f.rawErr
+	}
 	f.rawFd = fd
 	return func() { f.restored++ }, nil
 }
@@ -781,4 +854,15 @@ func TestExecTTYRestoresOnLostConnection(t *testing.T) {
 	assert.Equal(t, "hvm: connection to guest lost\n", errb.String())
 	assert.Empty(t, out.String())
 	assert.Equal(t, 1, ft.restored, "raw mode undone once")
+}
+
+// A terminal that cannot enter raw mode fails exec before any request.
+func TestExecTTYRawModeFailure(t *testing.T) {
+	fakeTerm(t, &fakeTerminal{isTerminal: true, rawErr: errors.New("boom")})
+	fakeStdin(t, strings.NewReader(""), true)
+	sock := execStub(t, func(wire.ExecRequest, net.Conn) { t.Error("a session was started") })
+	var out, errb bytes.Buffer
+	assert.Equal(t, 1, run(ctx, []string{"--socket", sock, "exec", "-t", "ws", "--", "sh"}, &out, &errb, noEnv))
+	assert.Equal(t, "hvm: terminal raw mode: boom\n", errb.String())
+	assert.Empty(t, out.String())
 }

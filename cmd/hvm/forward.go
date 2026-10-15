@@ -17,27 +17,42 @@ import (
 type forwardSpec struct{ Local, Remote int }
 
 // parseForwardSpec parses "PORT" or "LOCAL:REMOTE"; PORT stands for
-// PORT:PORT, and both ports must be 1 to 65535.
+// PORT:PORT. Each port is decimal digits without a sign or a leading zero,
+// and must be 1 to 65535.
 func parseForwardSpec(s string) (forwardSpec, error) {
 	local, remote, found := strings.Cut(s, ":")
 	if !found {
 		remote = local
 	}
-	l, lerr := strconv.Atoi(local)
-	r, rerr := strconv.Atoi(remote)
-	if lerr != nil || rerr != nil {
+	if !isPort(local) || !isPort(remote) {
 		return forwardSpec{}, fmt.Errorf("bad forward spec %q; want PORT or LOCAL:REMOTE", s)
 	}
-	if l < 1 || l > 65535 || r < 1 || r > 65535 {
+	l, lerr := strconv.Atoi(local)
+	r, rerr := strconv.Atoi(remote)
+	if lerr != nil || rerr != nil || l < 1 || l > 65535 || r < 1 || r > 65535 {
 		return forwardSpec{}, errors.New("port must be 1 to 65535")
 	}
 	return forwardSpec{Local: l, Remote: r}, nil
 }
 
+// isPort reports whether s is written as a port: ASCII digits, not starting
+// with 0 unless it is "0", which the range check then refuses.
+func isPort(s string) bool {
+	if s == "" || (s[0] == '0' && len(s) > 1) {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 // forwardOption is the ssh -L or -R value for f: the first port listens on
 // loopback, on the laptop for -L and in the guest for -R, and connects to
 // the second on the other side's loopback.
-func forwardOption(f forwardSpec, reverse bool) string {
+func forwardOption(f forwardSpec) string {
 	return fmt.Sprintf("127.0.0.1:%d:127.0.0.1:%d", f.Local, f.Remote)
 }
 
@@ -80,7 +95,7 @@ func forward(ctx context.Context, ep *endpoint, args []string, stdout, stderr io
 	}
 	argv := append([]string{"ssh", "-N", "-o", "ExitOnForwardFailure=yes"}, opts...)
 	for _, f := range specs {
-		argv = append(argv, opt, forwardOption(f, *reverse))
+		argv = append(argv, opt, forwardOption(f))
 	}
 	argv = append(append(argv, alias), extra...)
 	for _, f := range specs {

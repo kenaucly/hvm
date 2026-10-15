@@ -484,6 +484,45 @@ func TestExecEndsWhileWaitingForCredit(t *testing.T) {
 	assert.Equal(t, 4, code)
 }
 
+// A Credit that arrives after stdin has ended is no error and sends nothing:
+// the stub sees no frame after StdinEOF.
+func TestExecCreditAfterStdinEOF(t *testing.T) {
+	c := execStub(t, func(_ wire.ExecRequest, conn net.Conn) {
+		enc := wire.NewEncoder(conn)
+		require.NoError(t, enc.WriteJSON(wire.TypeCredit, wire.Credit{Bytes: wire.CreditStep}))
+		assert.Equal(t, "in", readUntilEOF(t, conn))
+		require.NoError(t, enc.WriteJSON(wire.TypeCredit, wire.Credit{Bytes: wire.CreditStep}))
+		require.NoError(t, enc.WriteJSON(wire.TypeExit, wire.Exit{Code: 0}))
+		f, err := wire.NewDecoder(conn).Read()
+		assert.Error(t, err, "unexpected frame %v after StdinEOF", f.Type)
+	})
+	code, err := c.Exec(ctx, "demo", wire.ExecRequest{Argv: []string{"cat"}}, strings.NewReader("in"), io.Discard, io.Discard)
+	require.NoError(t, err)
+	assert.Equal(t, 0, code)
+}
+
+// A cancel while the stdin sender waits for credit that never comes ends
+// Exec with the context's error.
+func TestExecCancelWhileWaitingForCredit(t *testing.T) {
+	c := execStub(t, func(_ wire.ExecRequest, conn net.Conn) {
+		io.Copy(io.Discard, conn) // no credit; until the client closes the stream
+	})
+	cctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	time.AfterFunc(100*time.Millisecond, cancel)
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.Exec(cctx, "demo", wire.ExecRequest{Argv: []string{"cat"}}, strings.NewReader("never sent"), io.Discard, io.Discard)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		assert.ErrorIs(t, err, context.Canceled)
+	case <-time.After(time.Second):
+		t.Fatal("Exec did not return after the context was cancelled")
+	}
+}
+
 // fakeTTY is a terminal whose Read yields its input once, then blocks until
 // close; Write collects the output.
 type fakeTTY struct {

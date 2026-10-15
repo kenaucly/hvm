@@ -16,9 +16,14 @@ import (
 // included). Directories, regular files and symlinks (target verbatim) are
 // written with their permission bits; sockets, devices and fifos are skipped.
 // An ignored directory is skipped whole unless some pattern starts with "!",
-// in which case each of its children is judged on its own. exclude holds
-// context-relative slash paths left out whatever .dockerignore says; the CLI
-// names the secrets file there so it never leaves the laptop.
+// in which case each of its children is judged on its own.
+//
+// exclude names files to leave out whatever .dockerignore says, as paths in
+// any spelling; the CLI names the secrets file there so it never leaves the
+// laptop. A walked regular file that os.SameFile matches with one of them,
+// or a walked symlink that is one of them, is not packed, so a hard link or
+// another spelling of the file stays out too. A path that cannot be stated
+// is skipped.
 func Pack(contextDir string, w io.Writer, exclude ...string) error {
 	patterns, err := ReadIgnore(contextDir)
 	if err != nil {
@@ -30,6 +35,7 @@ func Pack(contextDir string, w io.Writer, exclude ...string) error {
 			negated = true
 		}
 	}
+	excluded := excludedFiles(exclude)
 	tw := tar.NewWriter(w)
 	err = filepath.WalkDir(contextDir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -43,11 +49,14 @@ func Pack(contextDir string, w io.Writer, exclude ...string) error {
 			return nil
 		}
 		rel := filepath.ToSlash(relOS)
-		if slices.Contains(exclude, rel) {
-			if d.IsDir() {
-				return fs.SkipDir
+		if t := d.Type(); len(excluded) > 0 && (t.IsRegular() || t&fs.ModeSymlink != 0) {
+			info, err := d.Info()
+			if err != nil {
+				return err
 			}
-			return nil
+			if slices.ContainsFunc(excluded, func(e fs.FileInfo) bool { return os.SameFile(e, info) }) {
+				return nil
+			}
 		}
 		if rel != ".dockerignore" && Ignored(patterns, rel) {
 			if d.IsDir() && !negated {
@@ -64,6 +73,22 @@ func Pack(contextDir string, w io.Writer, exclude ...string) error {
 		return fmt.Errorf("buildctx: %w", err)
 	}
 	return nil
+}
+
+// excludedFiles returns the identities Pack leaves out for the paths: each
+// path's file, its symlinks followed, and, for a path that is itself a
+// symlink, that link. A path that cannot be stated adds nothing.
+func excludedFiles(paths []string) []fs.FileInfo {
+	var infos []fs.FileInfo
+	for _, p := range paths {
+		if fi, err := os.Stat(p); err == nil && fi.Mode().IsRegular() {
+			infos = append(infos, fi)
+		}
+		if fi, err := os.Lstat(p); err == nil && fi.Mode()&fs.ModeSymlink != 0 {
+			infos = append(infos, fi)
+		}
+	}
+	return infos
 }
 
 // packEntry writes the file at p to tw under the name rel.

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/kenaucly/hvm/internal/run"
@@ -96,8 +97,9 @@ func isUID(user string) bool {
 
 // userName returns the name of uid in the image ref, read with getent in a
 // throwaway container without network, or uid itself when the lookup fails
-// or prints nothing. A uid with no passwd entry then fails the provisioning
-// stage's own getent check.
+// or prints no valid user name: one matching userNameRE of at most 32 bytes.
+// A uid with no passwd entry then fails the provisioning stage's own getent
+// check.
 func (b DockerBuildx) userName(ctx context.Context, ref, uid string) string {
 	out, err := b.Run.Output(ctx, "docker", "run", "--rm", "--network", "none",
 		"--entrypoint", "getent", ref, "passwd", uid)
@@ -105,11 +107,16 @@ func (b DockerBuildx) userName(ctx context.Context, ref, uid string) string {
 		return uid
 	}
 	name, _, _ := strings.Cut(strings.TrimSpace(string(out)), ":")
-	if name == "" {
+	if len(name) > 32 || !userNameRE.MatchString(name) {
 		return uid
 	}
 	return name
 }
+
+// userNameRE matches a user name the provisioning stage may quote into its
+// Dockerfile: a letter or underscore, then letters, digits, dots, underscores
+// and hyphens, with an optional final dollar sign.
+var userNameRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9._-]*\$?$`)
 
 // writeProvisionContext writes the provisioning build context into dir: the
 // Dockerfile layering on baseRef for defaultUser, autologin.conf, hvm.conf,

@@ -100,54 +100,31 @@ func buildFromSpec(ctx context.Context, ep *endpoint, name string, args []string
 	// Closing the read side when the call returns ends a Pack still writing.
 	defer pr.Close()
 	// The default secrets file is left out too when another is in use: a
-	// stray one may hold inline values.
-	exclude := contextPaths(ctxDir, secretsPath, filepath.Join(filepath.Dir(path), "hvm.secrets.yaml"))
+	// stray one may hold inline values. Pack matches them by file identity,
+	// so any spelling of either path will do.
+	exclude := []string{secretsPath, filepath.Join(filepath.Dir(path), "hvm.secrets.yaml")}
 	go func() { pw.CloseWithError(buildctx.Pack(ctxDir, pw, exclude...)) }()
 	return call(ctx, cs, pr, stdout)
 }
 
-// contextPaths returns the slash paths relative to ctxDir, a resolved
-// directory, under which the files appear in the context, without
-// duplicates: each file with its directory's symlinks resolved and fully
-// resolved, when it lies inside ctxDir. A file "" or outside the context
-// adds nothing.
-func contextPaths(ctxDir string, files ...string) []string {
-	var paths []string
-	add := func(p string) {
-		rel, err := filepath.Rel(ctxDir, p)
-		if err == nil && filepath.IsLocal(rel) && !slices.Contains(paths, filepath.ToSlash(rel)) {
-			paths = append(paths, filepath.ToSlash(rel))
-		}
-	}
-	for _, f := range files {
-		if f == "" {
-			continue
-		}
-		abs, err := filepath.Abs(f)
-		if err != nil {
-			continue
-		}
-		if dir, err := filepath.EvalSymlinks(filepath.Dir(abs)); err == nil {
-			add(filepath.Join(dir, filepath.Base(abs)))
-		}
-		if real, err := filepath.EvalSymlinks(abs); err == nil {
-			add(real)
-		}
-	}
-	return paths
-}
-
 // resize applies the resources and disk sizes of the hvm.yaml named by -f to
-// its stopped workspace; it never resolves secrets.
+// its stopped workspace. It takes no --secrets, never reads a secrets file
+// and needs no Dockerfile: it sends no build paths.
 func resize(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.Writer) error {
-	path, _, err := specFlags("resize", args, stderr)
+	fs := newFlagSet("resize", stderr)
+	f := fs.String("f", "", "path to hvm.yaml")
+	if _, err := parseArgs(fs, args, 0, stderr); err != nil {
+		return err
+	}
+	if *f == "" {
+		fmt.Fprint(stderr, usage)
+		return errUsage
+	}
+	ws, err := spec.Load(*f)
 	if err != nil {
 		return err
 	}
-	cs, _, err := loadBuildSpec(path)
-	if err != nil {
-		return err
-	}
+	cs := createSpec(ws)
 	w, err := ep.client.Resize(ctx, cs.Name, cs)
 	if err != nil {
 		return err
@@ -180,16 +157,6 @@ func specFlags(name string, args []string, stderr io.Writer) (path, secretsPath 
 	return *f, def, nil
 }
 
-// loadBuildSpec loads path and returns buildSpec's CreateSpec and context
-// directory, without secrets.
-func loadBuildSpec(path string) (api.CreateSpec, string, error) {
-	ws, err := spec.Load(path)
-	if err != nil {
-		return api.CreateSpec{}, "", err
-	}
-	return buildSpec(ws)
-}
-
 // buildSpec resolves ws's context and Dockerfile as create does, and returns
 // the CreateSpec, without secrets, and the context directory to pack.
 func buildSpec(ws *spec.Workspace) (api.CreateSpec, string, error) {
@@ -208,9 +175,16 @@ func buildSpec(ws *spec.Workspace) (api.CreateSpec, string, error) {
 	if err != nil || !filepath.IsLocal(rel) {
 		return api.CreateSpec{}, "", errors.New("dockerfile must be inside build.context")
 	}
+	cs := createSpec(ws)
+	cs.Dockerfile = filepath.ToSlash(rel)
+	return cs, ctxDir, nil
+}
+
+// createSpec returns ws's resources, network and data disk as a CreateSpec,
+// without build paths or secrets.
+func createSpec(ws *spec.Workspace) api.CreateSpec {
 	cs := api.CreateSpec{
-		Name:       ws.Name,
-		Dockerfile: filepath.ToSlash(rel),
+		Name: ws.Name,
 		Resources: api.Resources{
 			VCPUs:     api.Int(ws.Resources.VCPUs),
 			MemoryMiB: api.Int(ws.Resources.MemoryMiB),
@@ -221,8 +195,11 @@ func buildSpec(ws *spec.Workspace) (api.CreateSpec, string, error) {
 	if ws.Data != nil {
 		cs.Data = &api.DataSpec{Mount: ws.Data.Mount, SizeGiB: api.Int(ws.Data.SizeGiB)}
 	}
-	return cs, ctxDir, nil
+	return cs
 }
+
+// getuid returns the caller's uid; tests replace it.
+var getuid = os.Getuid
 
 // ls prints the workspaces as a table, with their owners when run as root or
 // through a context, where the local uid says nothing about the login user.
@@ -234,7 +211,7 @@ func ls(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.Writ
 	if err != nil {
 		return err
 	}
-	return writeTable(stdout, ws, ep.client.Remote || os.Getuid() == 0)
+	return writeTable(stdout, ws, ep.client.Remote || getuid() == 0)
 }
 
 // inspect prints one workspace as indented JSON.
@@ -300,7 +277,7 @@ func logs(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.Wr
 	err = ep.client.Logs(ctx, pos[0], *follow, stdout)
 	// An error hvmd answered with is no lost stream: no interrupt to wait for.
 	var hvmdErr *client.Error
-	if *follow && err != nil && !errors.As(err, &hvmdErr) && interrupted(ctx) {
+	if *follow && err != nil && !errors.As(err, &hvmdErr) && interrupted(ctx, ep.client.Remote, false) {
 		return nil // interrupted: Ctrl-C is how a follow ends
 	}
 	return err
@@ -318,8 +295,9 @@ var stdinSource = func() (io.Reader, bool) {
 // a terminal, which is read only with --stdin. With -t or --tty the command
 // runs on a pseudo-terminal instead, which implies --stdin: stdin and stdout
 // must be terminals, stdin is put in raw mode until the session ends and
-// window changes follow the command. An agent refusal, a lost connection or a protocol error after
-// the upgrade exits 125; an interrupt exits 130 silently.
+// window changes follow the command. An agent refusal, a lost connection or
+// a protocol error after the upgrade exits 125; an interrupt exits 130
+// silently.
 func exec(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.Writer) error {
 	i := slices.Index(args, "--")
 	if i < 0 {
@@ -362,7 +340,7 @@ func exec(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.Wr
 		return &exitError{Code: code}
 	case err == nil:
 		return nil
-	case ctx.Err() != nil, errors.Is(err, client.ErrConnectionLost) && interrupted(ctx):
+	case ctx.Err() != nil, errors.Is(err, client.ErrConnectionLost) && interrupted(ctx, ep.client.Remote, tty):
 		return &exitError{Code: 130} // interrupted
 	case errors.As(err, &execErr), errors.Is(err, client.ErrConnectionLost), errors.Is(err, client.ErrProtocol):
 		return &exitError{Code: 125, Err: err}
@@ -401,17 +379,19 @@ func execTTY(ctx context.Context, c *client.Client, name string, req wire.ExecRe
 	return c.ExecTTY(ctx, name, req, ttyReadWriter{stdin, stdout}, resizes)
 }
 
-// interruptGrace is how long exec and logs -f wait, once the stream is lost,
-// for an interrupt that arrived with the loss before they report the loss.
+// interruptGrace is how long exec and logs -f wait, once a stream through a
+// context is lost, for an interrupt that arrived with the loss before they
+// report the loss.
 const interruptGrace = 250 * time.Millisecond
 
-// interrupted reports whether ctx is cancelled now or within interruptGrace.
-// Ctrl-C reaches a context's ssh too, which may exit and end a stream before
-// hvm's own signal handling cancels ctx: a stream lost with an interrupt is
-// the interrupt.
-func interrupted(ctx context.Context) bool {
-	if ctx.Err() != nil {
-		return true
+// interrupted reports whether ctx is cancelled now or, when remote and not
+// tty, within interruptGrace. Ctrl-C reaches a context's ssh too, which may
+// exit and end a stream before hvm's own signal handling cancels ctx: a
+// stream lost with an interrupt is the interrupt. A local stream has no ssh
+// to end, and on a tty Ctrl-C reaches the guest as a byte, so neither waits.
+func interrupted(ctx context.Context, remote, tty bool) bool {
+	if ctx.Err() != nil || !remote || tty {
+		return ctx.Err() != nil
 	}
 	timer := time.NewTimer(interruptGrace)
 	defer timer.Stop()

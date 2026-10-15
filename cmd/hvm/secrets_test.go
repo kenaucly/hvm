@@ -31,10 +31,13 @@ func writeSecretsSpec(t *testing.T) string {
 	return dir
 }
 
-// resolvedSecrets is what writeSecretsSpec's files resolve to with TOKEN=t.
-var resolvedSecrets = []api.Secret{
-	{Name: "TOKEN", Export: true, Value: []byte("t")},
-	{Name: "npmrc", Value: []byte("reg\n")},
+// resolvedSecrets returns what writeSecretsSpec's files resolve to with
+// TOKEN=t.
+func resolvedSecrets() []api.Secret {
+	return []api.Secret{
+		{Name: "TOKEN", Export: true, Value: []byte("t")},
+		{Name: "npmrc", Value: []byte("reg\n")},
+	}
 }
 
 // envWith returns a getenv naming sock as HVM_SOCKET and answering vars.
@@ -77,60 +80,71 @@ func TestSecretsCommandUpdates(t *testing.T) {
 		assert.Equal(t, tc.want, out.String(), tc.state)
 		assert.Empty(t, errb.String(), tc.state)
 	}
-	assert.Equal(t, [][]api.Secret{resolvedSecrets, resolvedSecrets}, got)
+	assert.Equal(t, [][]api.Secret{resolvedSecrets(), resolvedSecrets()}, got)
 }
 
 func TestSecretsCommandFlag(t *testing.T) {
 	var got [][]api.Secret
 	state := "stopped"
 	sock := secretsStub(t, &got, &state)
+	// secrets runs hvm secrets -f dir/hvm.yaml with extra and vars, after
+	// clearing got, and returns the exit status, stdout and stderr.
+	secrets := func(dir string, vars map[string]string, extra ...string) (int, string, string) {
+		got = nil
+		var out, errb bytes.Buffer
+		args := append([]string{"secrets", "-f", filepath.Join(dir, "hvm.yaml")}, extra...)
+		code := run(ctx, args, &out, &errb, envWith(sock, vars))
+		return code, out.String(), errb.String()
+	}
 
-	// --secrets names another file, whose relative paths resolve against its
-	// own directory.
-	dir := writeSecretsSpec(t)
-	other := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(other, "mine.yaml"), []byte("npmrc:\n  file: npmrc\nTOKEN:\n  value: v\n"), 0o644))
-	require.NoError(t, os.WriteFile(filepath.Join(other, "npmrc"), []byte("other\n"), 0o644))
-	var out, errb bytes.Buffer
-	code := run(ctx, []string{"secrets", "-f", filepath.Join(dir, "hvm.yaml"), "--secrets", filepath.Join(other, "mine.yaml")}, &out, &errb, envWith(sock, nil))
-	require.Equal(t, 0, code, errb.String())
-	assert.Equal(t, [][]api.Secret{{
-		{Name: "TOKEN", Export: true, Value: []byte("v")},
-		{Name: "npmrc", Value: []byte("other\n")},
-	}}, got)
+	t.Run("other file", func(t *testing.T) {
+		// --secrets names another file, whose relative paths resolve
+		// against its own directory.
+		dir := writeSecretsSpec(t)
+		other := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(other, "mine.yaml"), []byte("npmrc:\n  file: npmrc\nTOKEN:\n  value: v\n"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(other, "npmrc"), []byte("other\n"), 0o644))
+		code, _, errb := secrets(dir, nil, "--secrets", filepath.Join(other, "mine.yaml"))
+		require.Equal(t, 0, code, errb)
+		assert.Equal(t, [][]api.Secret{{
+			{Name: "TOKEN", Export: true, Value: []byte("v")},
+			{Name: "npmrc", Value: []byte("other\n")},
+		}}, got)
+	})
 
-	// Without the default file every secret falls back to its own variable.
-	require.NoError(t, os.Remove(filepath.Join(dir, "hvm.secrets.yaml")))
-	got = nil
-	out.Reset()
-	errb.Reset()
-	code = run(ctx, []string{"secrets", "-f", filepath.Join(dir, "hvm.yaml")}, &out, &errb, envWith(sock, map[string]string{"TOKEN": "t", "npmrc": "n"}))
-	require.Equal(t, 0, code, errb.String())
-	assert.Equal(t, [][]api.Secret{{
-		{Name: "TOKEN", Export: true, Value: []byte("t")},
-		{Name: "npmrc", Value: []byte("n")},
-	}}, got)
+	t.Run("no default file", func(t *testing.T) {
+		// Without the default file every secret falls back to its own
+		// variable.
+		dir := writeSecretsSpec(t)
+		require.NoError(t, os.Remove(filepath.Join(dir, "hvm.secrets.yaml")))
+		code, _, errb := secrets(dir, map[string]string{"TOKEN": "t", "npmrc": "n"})
+		require.Equal(t, 0, code, errb)
+		assert.Equal(t, [][]api.Secret{{
+			{Name: "TOKEN", Export: true, Value: []byte("t")},
+			{Name: "npmrc", Value: []byte("n")},
+		}}, got)
+	})
 
-	// An explicit --secrets file must exist.
-	got = nil
-	out.Reset()
-	errb.Reset()
-	missing := filepath.Join(other, "nope.yaml")
-	code = run(ctx, []string{"secrets", "-f", filepath.Join(dir, "hvm.yaml"), "--secrets", missing}, &out, &errb, envWith(sock, map[string]string{"TOKEN": "t", "npmrc": "n"}))
-	assert.Equal(t, 1, code)
-	assert.Equal(t, "hvm: open "+missing+": no such file or directory\n", errb.String())
-	assert.Empty(t, out.String())
-	assert.Empty(t, got)
+	t.Run("missing file", func(t *testing.T) {
+		// An explicit --secrets file must exist.
+		dir := writeSecretsSpec(t)
+		missing := filepath.Join(t.TempDir(), "nope.yaml")
+		code, out, errb := secrets(dir, map[string]string{"TOKEN": "t", "npmrc": "n"}, "--secrets", missing)
+		assert.Equal(t, 1, code)
+		assert.Equal(t, "hvm: open "+missing+": no such file or directory\n", errb)
+		assert.Empty(t, out)
+		assert.Empty(t, got)
+	})
 
-	// An unset variable fails before any request.
-	dir = writeSecretsSpec(t)
-	out.Reset()
-	errb.Reset()
-	code = run(ctx, []string{"secrets", "-f", filepath.Join(dir, "hvm.yaml")}, &out, &errb, envWith(sock, nil))
-	assert.Equal(t, 1, code)
-	assert.Equal(t, "hvm: secret TOKEN: variable TOKEN is not set\n", errb.String())
-	assert.Empty(t, out.String())
-	assert.Empty(t, got)
+	t.Run("unset variable", func(t *testing.T) {
+		// An unset variable fails before any request.
+		dir := writeSecretsSpec(t)
+		code, out, errb := secrets(dir, nil)
+		assert.Equal(t, 1, code)
+		assert.Equal(t, "hvm: secret TOKEN: variable TOKEN is not set\n", errb)
+		assert.Empty(t, out)
+		assert.Empty(t, got)
+	})
 }
 
 func TestSecretsUsage(t *testing.T) {
@@ -190,7 +204,7 @@ func testBuildSendsSecrets(t *testing.T, cmd, pattern, want string) {
 	require.Equal(t, 0, code, errb.String())
 	assert.Equal(t, want, out.String())
 	require.Len(t, got, 1)
-	assert.Equal(t, resolvedSecrets, got[0].spec.Secrets)
+	assert.Equal(t, resolvedSecrets(), got[0].spec.Secrets)
 	// The default secrets file sits in the context and is never packed.
 	assert.ElementsMatch(t, []string{"hvm.yaml", "Dockerfile.hvm", "npmrc"}, got[0].names)
 
@@ -212,8 +226,23 @@ func TestRebuildSendsSecrets(t *testing.T) {
 	testBuildSendsSecrets(t, "rebuild", "POST /v1/workspaces/demo/rebuild", "rebuilt demo (1a2b3c4d5e6f)\n")
 }
 
-func TestResizeIgnoresSecrets(t *testing.T) {
+// resize takes no --secrets: it never resolves secrets.
+func TestResizeSecretsFlagIsUsage(t *testing.T) {
+	var out, errb bytes.Buffer
+	assert.Equal(t, 2, run(ctx, []string{"--socket", stubServer(t, http.NewServeMux()), "resize", "-f", "x", "--secrets", "y"}, &out, &errb, noEnv))
+	assert.Contains(t, errb.String(), usage)
+	assert.Empty(t, out.String())
+}
+
+// resize sends no build paths, so it needs no Dockerfile, and it never opens
+// the secrets file next to hvm.yaml: one that cannot be read or parsed is no
+// error.
+func TestResizeWithoutDockerfile(t *testing.T) {
 	dir := writeSecretsSpec(t)
+	require.NoError(t, os.Remove(filepath.Join(dir, "Dockerfile.hvm")))
+	secretsFile := filepath.Join(dir, "hvm.secrets.yaml")
+	require.NoError(t, os.WriteFile(secretsFile, []byte("[\n"), 0o600))
+	require.NoError(t, os.Chmod(secretsFile, 0))
 	mux := http.NewServeMux()
 	var body map[string]any
 	mux.HandleFunc("POST /v1/workspaces/demo/resize", func(w http.ResponseWriter, r *http.Request) {
@@ -224,8 +253,10 @@ func TestResizeIgnoresSecrets(t *testing.T) {
 	code := run(ctx, []string{"resize", "-f", filepath.Join(dir, "hvm.yaml")}, &out, &errb, envWith(stubServer(t, mux), nil))
 	require.Equal(t, 0, code, errb.String())
 	assert.Equal(t, "resized demo (1a2b3c4d5e6f)\n", out.String())
+	assert.Empty(t, errb.String())
 	require.NotNil(t, body)
 	assert.NotContains(t, body, "secrets")
+	assert.Equal(t, "demo", body["name"])
 }
 
 func TestInspectShowsSecretInfo(t *testing.T) {

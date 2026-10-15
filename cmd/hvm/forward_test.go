@@ -26,15 +26,15 @@ func TestParseForwardSpec(t *testing.T) {
 		_, err := parseForwardSpec(in)
 		assert.EqualError(t, err, "port must be 1 to 65535", in)
 	}
-	for _, in := range []string{"a:b", "1:2:3", "", "8080:", ":3000", "x"} {
+	for _, in := range []string{"a:b", "1:2:3", "", "8080:", ":3000", "x", "+8080", "08080", "8080:+1", "1:03000", "-1", " 8080", "8080 "} {
 		_, err := parseForwardSpec(in)
 		assert.EqualError(t, err, `bad forward spec "`+in+`"; want PORT or LOCAL:REMOTE`, in)
 	}
 }
 
 func TestForwardOption(t *testing.T) {
-	assert.Equal(t, "127.0.0.1:8080:127.0.0.1:3000", forwardOption(forwardSpec{8080, 3000}, false))
-	assert.Equal(t, "127.0.0.1:5432:127.0.0.1:15432", forwardOption(forwardSpec{5432, 15432}, true))
+	assert.Equal(t, "127.0.0.1:8080:127.0.0.1:3000", forwardOption(forwardSpec{8080, 3000}))
+	assert.Equal(t, "127.0.0.1:5432:127.0.0.1:15432", forwardOption(forwardSpec{5432, 15432}))
 }
 
 func TestForwardComposesCommand(t *testing.T) {
@@ -69,14 +69,14 @@ func TestForwardReverse(t *testing.T) {
 	getenv, _, sock := sshEnv(t, demoWS, testKey, new(int32), nil)
 	fakeSSH(t, "exit0", "")
 	rec := recordExec(t)
-	code, out, errb := runHVM(getenv, "--socket", sock, "forward", "-R", "--user", "bob", "demo", "5432")
+	code, out, errb := runHVM(getenv, "--socket", sock, "forward", "-R", "--user", "bob", "demo", "8080", "5432:15432")
 	require.Equal(t, 0, code, errb)
 	assert.Empty(t, out)
-	assert.Equal(t, "forwarding demo:5432 to 127.0.0.1:5432\n", errb)
+	assert.Equal(t, "forwarding demo:8080 to 127.0.0.1:8080\nforwarding demo:5432 to 127.0.0.1:15432\n", errb)
 	assert.Equal(t, "bob", rec.argv[slices.Index(rec.argv, "-l")+1])
 	i := slices.Index(rec.argv, "-R")
 	require.GreaterOrEqual(t, i, 0, rec.argv)
-	assert.Equal(t, "127.0.0.1:5432:127.0.0.1:5432", rec.argv[i+1])
+	assert.Equal(t, []string{"-R", "127.0.0.1:8080:127.0.0.1:8080", "-R", "127.0.0.1:5432:127.0.0.1:15432"}, rec.argv[i:i+4])
 	assert.NotContains(t, rec.argv, "-L")
 	assert.Equal(t, "demo.default.hvm", rec.argv[len(rec.argv)-1])
 }
@@ -114,6 +114,22 @@ func TestForwardErrors(t *testing.T) {
 	assert.Equal(t, 2, code)
 	assert.Contains(t, errb, usage)
 	assert.Nil(t, rec.argv)
+}
+
+// A port with a sign or a leading zero is no port: Atoi alone would take it.
+func TestForwardRejectsSignAndLeadingZero(t *testing.T) {
+	for _, spec := range []string{"+8080", "08080"} {
+		t.Run(spec, func(t *testing.T) {
+			getenv, _, sock := sshEnv(t, demoWS, testKey, new(int32), nil)
+			fakeSSH(t, "exit0", "")
+			rec := recordExec(t)
+			code, out, errb := runHVM(getenv, "--socket", sock, "forward", "demo", spec)
+			assert.Equal(t, 1, code)
+			assert.Equal(t, "hvm: bad forward spec \""+spec+"\"; want PORT or LOCAL:REMOTE\n", errb)
+			assert.Empty(t, out)
+			assert.Nil(t, rec.argv, "ssh was not run")
+		})
+	}
 }
 
 func TestForwardUsage(t *testing.T) {

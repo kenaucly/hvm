@@ -70,8 +70,43 @@ func TestPackExcludes(t *testing.T) {
 	writeFile(t, dir, "sub/x", "", 0o644)
 	writeFile(t, dir, "sub/mine.yaml", "", 0o600)
 	var buf bytes.Buffer
-	require.NoError(t, Pack(dir, &buf, "hvm.secrets.yaml", "sub/mine.yaml"))
+	require.NoError(t, Pack(dir, &buf, filepath.Join(dir, "hvm.secrets.yaml"), filepath.Join(dir, "sub", "mine.yaml")))
 	assert.ElementsMatch(t, []string{"a", "sub", "sub/x"}, tarNames(t, &buf))
+}
+
+// A file hard-linked into the context under another name is the excluded
+// file all the same.
+func TestPackExcludesHardLink(t *testing.T) {
+	secrets := filepath.Join(t.TempDir(), "secrets.yaml")
+	require.NoError(t, os.WriteFile(secrets, []byte("TOKEN:\n  value: t\n"), 0o600))
+	dir := t.TempDir()
+	writeFile(t, dir, "a", "", 0o644)
+	require.NoError(t, os.Link(secrets, filepath.Join(dir, "s.yaml")))
+	var buf bytes.Buffer
+	require.NoError(t, Pack(dir, &buf, secrets))
+	assert.ElementsMatch(t, []string{"a"}, tarNames(t, &buf))
+}
+
+// An exclude path that does not exist leaves out nothing.
+func TestPackExcludeMissingIgnored(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "a", "", 0o644)
+	writeFile(t, dir, "sub/x", "", 0o644)
+	var buf bytes.Buffer
+	require.NoError(t, Pack(dir, &buf, filepath.Join(dir, "nope.yaml"), ""))
+	assert.ElementsMatch(t, []string{"a", "sub", "sub/x"}, tarNames(t, &buf))
+}
+
+// An excluded path that is a symlink in the context leaves out both the
+// link and its target.
+func TestPackExcludesSymlinkAndTarget(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "a", "", 0o644)
+	writeFile(t, dir, "real.yaml", "TOKEN:\n  value: t\n", 0o600)
+	require.NoError(t, os.Symlink("real.yaml", filepath.Join(dir, "hvm.secrets.yaml")))
+	var buf bytes.Buffer
+	require.NoError(t, Pack(dir, &buf, filepath.Join(dir, "hvm.secrets.yaml")))
+	assert.ElementsMatch(t, []string{"a"}, tarNames(t, &buf))
 }
 
 // An excluded path is left out even when .dockerignore negates it.
@@ -80,7 +115,7 @@ func TestPackExcludeBeatsDockerignore(t *testing.T) {
 	writeFile(t, dir, ".dockerignore", "*\n!hvm.secrets.yaml\n", 0o644)
 	writeFile(t, dir, "hvm.secrets.yaml", "", 0o600)
 	var buf bytes.Buffer
-	require.NoError(t, Pack(dir, &buf, "hvm.secrets.yaml"))
+	require.NoError(t, Pack(dir, &buf, filepath.Join(dir, "hvm.secrets.yaml")))
 	assert.ElementsMatch(t, []string{".dockerignore"}, tarNames(t, &buf))
 }
 

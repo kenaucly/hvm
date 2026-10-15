@@ -163,8 +163,8 @@ func (c *Client) build(ctx context.Context, op, path string, cs api.CreateSpec, 
 	return api.Workspace{}, fmt.Errorf("%s: stream ended without a result", op)
 }
 
-// writeBuildBody writes a create or rebuild request body to mw: the "spec" part, cs as
-// JSON, then the "context" part, buildCtx.
+// writeBuildBody writes a create or rebuild request body to mw: the "spec"
+// part, cs as JSON, then the "context" part, buildCtx.
 func writeBuildBody(mw *multipart.Writer, cs api.CreateSpec, buildCtx io.Reader) error {
 	p, err := mw.CreatePart(partHeader("spec", "application/json"))
 	if err != nil {

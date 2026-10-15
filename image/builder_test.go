@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/kenaucly/hvm/image"
@@ -179,4 +180,29 @@ func agentFile(t *testing.T) string {
 	p := filepath.Join(t.TempDir(), "hvm-agent")
 	require.NoError(t, os.WriteFile(p, []byte("AGENT"), 0o700))
 	return p
+}
+
+// getent's first field is taken as the user's name only when it is a valid
+// user name; anything else keeps the numeric uid.
+func TestUserNameRejectsGarbage(t *testing.T) {
+	long := strings.Repeat("a", 33)
+	for out, want := range map[string]string{
+		"x y:x:1000:1000::/home/x:/bin/sh\n":     "1000",
+		"../a:x:1000:1000::/home/a:/bin/sh\n":    "1000",
+		long + ":x:1000:1000::/home/a:/bin/sh\n": "1000",
+		"dev:x:1000:1000::/home/dev:/bin/sh\n":   "dev",
+		"dev$:x:1000:1000::/home/dev:/bin/sh\n":  "dev$",
+		"_d.e-v:x:1000:1000::/home/d:/bin/sh\n":  "_d.e-v",
+		"1dev:x:1000:1000::/home/d:/bin/sh\n":    "1000",
+		"de$v:x:1000:1000::/home/d:/bin/sh\n":    "1000",
+	} {
+		f := &run.Fake{Outputs: map[string]string{"docker image inspect": "1000\n", "docker run": out}}
+		got, err := image.DockerBuildx{Run: f, WorkDir: t.TempDir(), Agent: agentFile(t)}.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"}))
+		require.NoError(t, err, out)
+		assert.Equal(t, want, got, "%q", out)
+	}
+	f := &run.Fake{Outputs: map[string]string{"docker image inspect": "1000\n", "docker run": strings.Repeat("a", 32) + ":x:1000:1000::/:/bin/sh\n"}}
+	got, err := image.DockerBuildx{Run: f, WorkDir: t.TempDir(), Agent: agentFile(t)}.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"}))
+	require.NoError(t, err)
+	assert.Equal(t, strings.Repeat("a", 32), got, "32 bytes is the limit")
 }
