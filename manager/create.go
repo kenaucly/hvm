@@ -254,7 +254,13 @@ func (m *Manager) build(ctx context.Context, w store.Workspace, dockerfile strin
 		// they seed the data disk, or are dropped when the disk is kept.
 		// work was made afresh above, so work/seed does not exist yet.
 		seedDir := filepath.Join(work, "seed")
-		seed, err := storage.PrepareSeed(root, seedDir, w.DataMount, seedOwner(root, defaultUser))
+		// A kept data disk discards the seed and its owner, so a default
+		// user missing from the new image's passwd must not fail it.
+		owner := func() (string, error) { return "0:0", nil }
+		if seedData {
+			owner = seedOwner(root, defaultUser)
+		}
+		seed, err := storage.PrepareSeed(root, seedDir, w.DataMount, owner)
 		if errors.Is(err, storage.ErrSeed) {
 			return buildResult{}, true, fmt.Errorf("%w: %w", ErrInvalid, err)
 		}

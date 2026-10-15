@@ -77,8 +77,10 @@ func (m *Manager) Rebuild(ctx context.Context, ownerUID int, name string, cs api
 			return api.Workspace{}, err
 		case int64(u.DataGiB)<<30 < info.Size():
 			// A row lagging the file, as an interrupted resize leaves it,
-			// would otherwise fail the grow after the commit.
-			return api.Workspace{}, fmt.Errorf("%w: data.ext4 is %d GiB on disk; refusing to shrink it to %d GiB", ErrInvalid, info.Size()>>30, u.DataGiB)
+			// would otherwise fail the grow after the commit. The remedy
+			// rounds up, so a file not on a GiB boundary is covered.
+			return api.Workspace{}, fmt.Errorf("%w: data.ext4 is %d GiB on disk; refusing to shrink it to %d GiB; set size_gib to at least %d",
+				ErrInvalid, info.Size()>>30, u.DataGiB, (info.Size()+(1<<30)-1)>>30)
 		}
 	}
 	next := applyUpdate(w, u)

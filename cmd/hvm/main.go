@@ -166,7 +166,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, getenv fu
 		fmt.Fprint(stderr, usage)
 		return 2
 	}
-	ep, err := resolve(*socket, *ctxName, getenv, stderr)
+	// dial-guest runs as ssh's ProxyCommand on every hvm ssh, hvm forward
+	// and ssh <alias>, so it leaves the contexts file's warning to the other
+	// commands instead of repeating it on each connection.
+	warn := stderr
+	if fs.Arg(0) == "dial-guest" {
+		warn = io.Discard
+	}
+	ep, err := resolve(*socket, *ctxName, getenv, stderr, warn)
 	if err != nil {
 		return exitCode(err, stderr)
 	}

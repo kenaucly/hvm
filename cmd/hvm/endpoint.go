@@ -34,9 +34,10 @@ type endpoint struct {
 // default entry's when the file loads; a file that fails to load does not
 // fail an explicit "default". Any other context is reached through ssh, whose
 // stderr is stderr, by a Client marked Remote. Without a config directory
-// there is no contexts file, so no current context: "default" again. resolve
-// fills every field but owner.
-func resolve(socket, ctxName string, getenv func(string) string, stderr io.Writer) (*endpoint, error) {
+// there is no contexts file, so no current context: "default" again. The
+// contexts file's unknown-fields warning goes to warn, every other message to
+// stderr. resolve fills every field but owner.
+func resolve(socket, ctxName string, getenv func(string) string, stderr, warn io.Writer) (*endpoint, error) {
 	switch {
 	case socket != "" && ctxName != "":
 		return nil, exclusive(stderr)
@@ -68,7 +69,7 @@ func resolve(socket, ctxName string, getenv func(string) string, stderr io.Write
 		}
 		return nil, err
 	}
-	s, err := loadContexts(path, stderr)
+	s, err := loadContexts(path, warn)
 	if err != nil {
 		if ctxName == contexts.Default {
 			return local(""), nil

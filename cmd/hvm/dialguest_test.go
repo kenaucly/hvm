@@ -7,12 +7,15 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/kenaucly/hvm/api"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // connectCall is what connectStub saw of a connect request: the workspace's
@@ -118,6 +121,24 @@ func TestDialGuestThroughContext(t *testing.T) {
 	code, out, errb := runHVM(getenv, "dial-guest", "demo")
 	assert.Equal(t, 0, code, errb)
 	assert.Equal(t, "ok", out, "$HVM_CONTEXT picks the tunnel, unlike dial-stdio")
+}
+
+func TestDialGuestSilencesUnknownContextFields(t *testing.T) {
+	sock := connectStub(t, &connectCall{}, func(conn net.Conn) {
+		b := make([]byte, 2)
+		io.ReadFull(conn, b)
+		conn.Write(b)
+	})
+	fakeSSH(t, "relay", sock)
+	getenv, path := remoteEnv(t, nil)
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	require.NoError(t, os.WriteFile(path, []byte("current: box\ntheme: dark\n"+
+		"contexts:\n  box:\n    ssh: ssh://me@localhost\n    socket: /run/hvm/hvmd.sock\n    color: red\n"), 0o600))
+	fakeStdin(t, strings.NewReader("ok"), false)
+	code, out, errb := runHVM(getenv, "dial-guest", "demo")
+	assert.Equal(t, 0, code, errb)
+	assert.Equal(t, "ok", out)
+	assert.Empty(t, errb, "the ProxyCommand child does not repeat the warning hvm ssh printed")
 }
 
 func TestDialGuestInterrupted(t *testing.T) {

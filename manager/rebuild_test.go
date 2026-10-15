@@ -423,6 +423,19 @@ func TestRebuildRefusesSymlinkedMountBeforeMkfs(t *testing.T) {
 	assert.NoDirExists(t, filepath.Join(dir, "build"))
 }
 
+func TestRebuildKeepingDataNeedsNoUser(t *testing.T) {
+	f := newFixture(t)
+	w := f.createWithData(t, 1000, "demo", "/srv/data", 10)
+	f.r.tree = passwdWithoutDev(t)
+	f.r.output("docker image inspect", "dev\n")
+	n := len(f.r.calls())
+	got, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Data: &api.DataSpec{Mount: "/srv/data", SizeGiB: api.Int(10)}}, contextTar(t), io.Discard)
+	require.NoError(t, err, "the data disk is kept, so the absent mount path's owner is never looked up")
+	assert.Equal(t, "dev", got.DefaultUser)
+	assert.NotContains(t, strings.Join(f.r.calls()[n:], "\n"), "-L hvm-data", "no reseed")
+	assert.NoDirExists(t, filepath.Join(f.data, "vms", w.ID, "build"))
+}
+
 func TestRebuildWithoutDataDiskRunsNoSeed(t *testing.T) {
 	f := newFixture(t)
 	w := f.create(t, 1000, "demo")
@@ -452,7 +465,7 @@ func TestRebuildPreflightsDataFileSize(t *testing.T) {
 	n := len(f.r.calls())
 	_, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Data: &api.DataSpec{Mount: "/home", SizeGiB: api.Int(22)}}, contextTar(t), io.Discard)
 	require.ErrorIs(t, err, ErrInvalid)
-	assert.ErrorContains(t, err, "data.ext4 is 25 GiB on disk; refusing to shrink it to 22 GiB")
+	assert.EqualError(t, err, "invalid request: data.ext4 is 25 GiB on disk; refusing to shrink it to 22 GiB; set size_gib to at least 25")
 	assert.Equal(t, -1, indexOf(f.r.calls()[n:], "docker buildx"), "no build was attempted")
 }
 

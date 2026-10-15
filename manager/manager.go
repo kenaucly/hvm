@@ -109,7 +109,9 @@ type Manager struct {
 	// Create's insert, and Rebuild's commit and Resize's grows through
 	// their UpdateSpec. Two actions by one owner cannot both pass a limit
 	// with one place left. It is taken after the workspace lock, never
-	// across a build.
+	// across a build, but across Rebuild's and Resize's e2fsck and resize2fs,
+	// which can take minutes for a large disk; docs/ROADMAP.md records the
+	// follow-up.
 	createMu sync.Mutex
 
 	sessionMu sync.Mutex

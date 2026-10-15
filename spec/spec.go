@@ -118,7 +118,7 @@ var (
 	namePattern = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,29}[a-z0-9])?$`) // a DNS label of at most 31 characters
 	// imageOwned are the paths the image provides, which a data disk must
 	// neither replace nor sit under.
-	// /var/run and /var/lock are symlinks to /run on Debian and Ubuntu.
+	// /var/run and /var/lock are symlinks into /run on Debian and Ubuntu.
 	imageOwned = []string{"/etc", "/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/boot", "/dev", "/proc", "/sys", "/run", "/tmp", "/var/run", "/var/lock"}
 )
 
