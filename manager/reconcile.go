@@ -35,9 +35,10 @@ const instanceInfoTimeout = 2 * time.Second
 // VM reports Not started, the guest never ran, so it is killed, cleaned up
 // and recorded suspended with last error "interrupted before restore", its
 // snapshot kept. A snapshotting row whose unit is active is an interrupted
-// take: if its VM reports Paused, it is resumed in place, its guest thawed
-// best effort, and adopted as running; if it reports Running, the pause
-// never happened and it is adopted as running. Every other row is killed if
+// take: if its VM reports Paused, it is resumed in place; if it reports
+// Running, the pause never happened or was undone; either way its guest is
+// thawed best effort, since the take may have frozen its data mount, and it
+// is adopted as running. Every other row is killed if
 // its unit is still active, cleaned up and recorded stopped with the reason
 // as its last error: "interrupted during suspend" for any other suspending
 // row, whatever its VM reports, since the snapshot may be partial,
@@ -248,10 +249,11 @@ func (m *Manager) adopt(ctx context.Context, r run.Runner, w store.Workspace) {
 }
 
 // reconcileSnapshotting handles a snapshotting row w whose unit is active:
-// a VM that reports Running never got its pause and is adopted, one that
-// reports Paused is resumed in place and adopted, and true is returned. Any
-// other answer, none or a failed resume is logged and false is returned,
-// for the caller to kill the unit. bg is ctx without its cancellation.
+// a VM that reports Paused is resumed in place, one that reports Running is
+// left running, then the guest is thawed best effort, w is adopted and true
+// is returned. Any other answer, none or a failed resume is logged and false
+// is returned, for the caller to kill the unit. bg is ctx without its
+// cancellation.
 func (m *Manager) reconcileSnapshotting(ctx, bg context.Context, r run.Runner, w store.Workspace) bool {
 	state, err := m.instanceState(ctx, w)
 	switch {
@@ -268,31 +270,40 @@ func (m *Manager) reconcileSnapshotting(ctx, bg context.Context, r run.Runner, w
 		slog.Warn("reconcile workspace: instance info", "workspace", w.ID, "err", err)
 		return false
 	}
+	m.thawAfterSnapshot(bg, w)
 	m.adopt(bg, r, w)
 	return true
 }
 
 // resumeInPlace resumes w's VM, paused for a take's copy, waiting at most
-// configureTimeout, then thaws its guest. Only the resume's error is
-// returned, as "resume: <error>": a failed thaw is logged, the guest
-// running anyway with a data mount a reboot thaws.
+// configureTimeout, and fails as "resume: <error>".
 func (m *Manager) resumeInPlace(ctx context.Context, w store.Workspace) error {
-	jc := m.jailConfig(w)
-	jail, err := vmm.JailFor(jc)
+	jail, err := vmm.JailFor(m.jailConfig(w))
 	if err != nil {
 		return fmt.Errorf("resume: %w", err)
 	}
 	resumeCtx, cancel := context.WithTimeout(ctx, configureTimeout)
-	err = fcapi.New(m.cfg.APISocket(jail)).PatchVMState(resumeCtx, fcapi.StateResumed)
-	cancel()
-	if err != nil {
+	defer cancel()
+	if err := fcapi.New(m.cfg.APISocket(jail)).PatchVMState(resumeCtx, fcapi.StateResumed); err != nil {
 		return fmt.Errorf("resume: %w", err)
 	}
-	path, owner := m.cfg.VsockSocket(jail, jc.UID)
-	if err := guest.Thaw(ctx, path, owner, thawRequest(w)); err != nil {
+	return nil
+}
+
+// thawAfterSnapshot thaws the guest of w, whose take may have frozen its
+// data mount, best effort: the agent takes a thaw of a mount that is not
+// frozen as done, and a failure is logged, the guest running anyway with a
+// data mount a reboot thaws.
+func (m *Manager) thawAfterSnapshot(ctx context.Context, w store.Workspace) {
+	jc := m.jailConfig(w)
+	jail, err := vmm.JailFor(jc)
+	if err == nil {
+		path, owner := m.cfg.VsockSocket(jail, jc.UID)
+		err = guest.Thaw(ctx, path, owner, thawRequest(w))
+	}
+	if err != nil {
 		slog.Warn("reconcile workspace: thaw after snapshot", "workspace", w.ID, "err", err)
 	}
-	return nil
 }
 
 // reconcileDropSnapshot is dropSnapshot for reconcile, which logs the
