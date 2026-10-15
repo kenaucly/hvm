@@ -1,0 +1,231 @@
+package manager_test
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/kenaucly/hvm/api"
+	. "github.com/kenaucly/hvm/manager"
+	"github.com/kenaucly/hvm/store"
+	"github.com/kenaucly/hvm/vmm/fcapi/fcapitest"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// scribble writes text into the file at path 1 MiB in, where assertSameDisk
+// looks.
+func scribble(t *testing.T, path, text string) {
+	t.Helper()
+	file, err := os.OpenFile(path, os.O_WRONLY, 0)
+	require.NoError(t, err)
+	_, err = file.WriteAt([]byte(text), 1<<20)
+	require.NoError(t, err)
+	require.NoError(t, file.Close())
+}
+
+// assertScribbled asserts that the file at path holds text 1 MiB in.
+func assertScribbled(t *testing.T, path, text string) {
+	t.Helper()
+	assert.Equal(t, text, string(readHead(t, path, 1<<20+len(text))[1<<20:]), path)
+}
+
+// assertNoTemporaries asserts that dir holds no restore temporary.
+func assertNoTemporaries(t *testing.T, dir string) {
+	t.Helper()
+	for _, name := range []string{"rootfs.ext4.new", "rootfs.ext4.new.tmp", "data.ext4.new", "data.ext4.new.tmp"} {
+		assert.NoFileExists(t, filepath.Join(dir, name))
+	}
+}
+
+func TestRestoreReplacesDisksAndSpec(t *testing.T) {
+	f := newFixture(t)
+	w := f.createWithData(t, 1000, "demo", "/home", 3)
+	require.NoError(t, f.st.SetDefaultUser(ctx, w.ID, "dev"))
+	f.snapshotOf(t, w, "clean")
+
+	dir := filepath.Join(f.data, "vms", w.ID)
+	root, data := filepath.Join(dir, "rootfs.ext4"), filepath.Join(dir, "data.ext4")
+	scribble(t, root, "written after the snapshot")
+	scribble(t, data, "written after the snapshot")
+	key := filepath.Join(dir, "ssh_host_ed25519_key")
+	require.NoError(t, os.WriteFile(key, []byte("own key"), 0o600))
+	require.NoError(t, os.WriteFile(key+".pub", []byte("own key pub"), 0o644))
+	require.NoError(t, f.st.UpdateSpec(ctx, w.ID, store.SpecUpdate{
+		VCPUs: 4, MemoryMiB: 4096, DiskGiB: 12, DNS: []string{"9.9.9.9"},
+		DataMount: "/home", DataGiB: 4, DefaultUser: "other",
+	}))
+	_, err := f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "LATER", Value: []byte("v")}})
+	require.NoError(t, err)
+
+	got, err := f.m.Restore(ctx, 1000, "demo", "clean")
+	require.NoError(t, err)
+	assert.Equal(t, store.StateStopped, got.State)
+	assertSameDisk(t, f.snapshotPath(t, 1000, "clean", "rootfs.ext4"), root)
+	assertSameDisk(t, f.snapshotPath(t, 1000, "clean", "data.ext4"), data)
+	assertNoTemporaries(t, dir)
+
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, store.StateStopped, row.State)
+	assert.Equal(t, 10, row.DiskGiB)
+	assert.Equal(t, 3, row.DataGiB)
+	assert.Equal(t, "/home", row.DataMount)
+	assert.Equal(t, "dev", row.DefaultUser)
+	assert.Equal(t, 4, row.VCPUs)
+	assert.Equal(t, 4096, row.MemoryMiB)
+	assert.Equal(t, []string{"9.9.9.9"}, row.DNS)
+	assert.Equal(t, []api.SecretInfo{{Name: "LATER"}}, got.Secrets)
+	assert.Equal(t, 10, got.DiskGiB)
+	assert.Equal(t, "dev", got.DefaultUser)
+
+	have, err := os.ReadFile(key)
+	require.NoError(t, err)
+	assert.Equal(t, "own key", string(have))
+	have, err = os.ReadFile(key + ".pub")
+	require.NoError(t, err)
+	assert.Equal(t, "own key pub", string(have))
+}
+
+func TestRestoreDropsDataDiskTheSnapshotLacks(t *testing.T) {
+	f := newFixture(t)
+	plain := f.create(t, 1000, "plain")
+	f.snapshotOf(t, plain, "clean")
+	w := f.createWithData(t, 1000, "demo", "/home", 3)
+	data := filepath.Join(f.data, "vms", w.ID, "data.ext4")
+	require.FileExists(t, data)
+
+	got, err := f.m.Restore(ctx, 1000, "demo", "clean")
+	require.NoError(t, err)
+	assert.NoFileExists(t, data)
+	assert.Empty(t, got.DataMount)
+	assert.Zero(t, got.DataGiB)
+	row := storeRow(t, f, w.ID)
+	assert.Empty(t, row.DataMount)
+	assert.Zero(t, row.DataGiB)
+	assertSameDisk(t, f.snapshotPath(t, 1000, "clean", "rootfs.ext4"), filepath.Join(f.data, "vms", w.ID, "rootfs.ext4"))
+}
+
+func TestRestoreSmallerSizesPassQuota(t *testing.T) {
+	f := newFixture(t)
+	w := f.create(t, 1000, "demo")
+	f.snapshotOf(t, w, "clean")
+	row := storeRow(t, f, w.ID)
+	u := store.SpecUpdate{VCPUs: row.VCPUs, MemoryMiB: row.MemoryMiB, DiskGiB: 20, DNS: row.DNS}
+	require.NoError(t, f.st.UpdateSpec(ctx, w.ID, u))
+	f.m = New(f.cfgWith(func(c *Config) { c.Quota = Quota{DiskGiB: 15} }), f.st)
+
+	got, err := f.m.Restore(ctx, 1000, "demo", "clean")
+	require.NoError(t, err)
+	assert.Equal(t, 10, got.DiskGiB)
+	assert.Equal(t, 10, storeRow(t, f, w.ID).DiskGiB)
+}
+
+func TestRestoreRefusals(t *testing.T) {
+	t.Run("running", func(t *testing.T) {
+		f := newFixture(t)
+		w := f.running(t, 1000, "demo")
+		f.snapshotOf(t, w, "clean")
+		_, err := f.m.Restore(ctx, 1000, "demo", "clean")
+		require.ErrorIs(t, err, ErrState)
+		assert.EqualError(t, err, "wrong workspace state: workspace is running; run hvm stop first")
+	})
+	t.Run("suspended", func(t *testing.T) {
+		f := newFixtureWithRecorder(t, fcapitest.NewMachine(t))
+		w := f.suspended(t, 1000, "demo")
+		f.snapshotOf(t, w, "clean")
+		_, err := f.m.Restore(ctx, 1000, "demo", "clean")
+		require.ErrorIs(t, err, ErrState)
+		assert.EqualError(t, err, "wrong workspace state: workspace is suspended; run hvm stop first")
+		assert.Equal(t, store.StateSuspended, storeRow(t, f, w.ID).State)
+	})
+	t.Run("unknown label", func(t *testing.T) {
+		f := newFixture(t)
+		f.create(t, 1000, "demo")
+		_, err := f.m.Restore(ctx, 1000, "demo", "nope")
+		require.ErrorIs(t, err, store.ErrSnapshotNotFound)
+		assert.EqualError(t, err, "snapshot nope not found")
+	})
+	t.Run("creating label", func(t *testing.T) {
+		f := newFixture(t)
+		f.create(t, 1000, "demo")
+		_, err := f.st.CreateSnapshot(ctx, store.Snapshot{OwnerUID: 1000, Label: "taking", Source: "demo", VCPUs: 1, MemoryMiB: 512, DiskGiB: 1}, nil)
+		require.NoError(t, err)
+		_, err = f.m.Restore(ctx, 1000, "demo", "taking")
+		require.ErrorIs(t, err, store.ErrSnapshotNotFound)
+		assert.EqualError(t, err, "snapshot taking not found")
+	})
+	t.Run("quota", func(t *testing.T) {
+		f := newFixture(t)
+		w := f.create(t, 1000, "demo")
+		f.snapshotOf(t, w, "clean")
+		root := filepath.Join(f.data, "vms", w.ID, "rootfs.ext4")
+		scribble(t, root, "kept")
+		f.m = New(f.cfgWith(func(c *Config) { c.Quota = Quota{DiskGiB: 5} }), f.st)
+		_, err := f.m.Restore(ctx, 1000, "demo", "clean")
+		require.ErrorIs(t, err, ErrQuota)
+		assert.EqualError(t, err, "quota exceeded: disk_gib: 0 in use, 10 requested, limit 5")
+		assertScribbled(t, root, "kept")
+		assertNoTemporaries(t, filepath.Dir(root))
+		assert.True(t, CreateMuFree(f.m))
+	})
+	t.Run("stuck", func(t *testing.T) {
+		f := newFixture(t)
+		w := f.stuck(t, 1000, "demo")
+		f.snapshotOf(t, w, "clean")
+		f.r.show = []string{showActive}
+		_, err := f.m.Restore(ctx, 1000, "demo", "clean")
+		require.ErrorIs(t, err, ErrStuck)
+		assert.True(t, strings.HasPrefix(err.Error(), "restore: "), err)
+		assert.Equal(t, "still active after kill", storeRow(t, f, w.ID).LastError)
+	})
+}
+
+func TestRestoreCopyFailureWritesSpecBack(t *testing.T) {
+	for _, missing := range []string{"rootfs.ext4", "data.ext4"} {
+		t.Run(missing, func(t *testing.T) {
+			f := newFixture(t)
+			w := f.createWithData(t, 1000, "demo", "/home", 3)
+			f.snapshotOf(t, w, "clean")
+			before := storeRow(t, f, w.ID)
+			u := store.SpecUpdate{VCPUs: before.VCPUs, MemoryMiB: before.MemoryMiB, DiskGiB: 12, DNS: before.DNS,
+				DataMount: "/home", DataGiB: 4, DefaultUser: "other"}
+			require.NoError(t, f.st.UpdateSpec(ctx, w.ID, u))
+			dir := filepath.Join(f.data, "vms", w.ID)
+			root, data := filepath.Join(dir, "rootfs.ext4"), filepath.Join(dir, "data.ext4")
+			scribble(t, root, "old root")
+			scribble(t, data, "old data")
+			require.NoError(t, os.Remove(f.snapshotPath(t, 1000, "clean", missing)))
+
+			_, err := f.m.Restore(ctx, 1000, "demo", "clean")
+			require.Error(t, err)
+			assert.True(t, strings.HasPrefix(err.Error(), "copy: "), err)
+			row := storeRow(t, f, w.ID)
+			assert.Equal(t, 12, row.DiskGiB)
+			assert.Equal(t, 4, row.DataGiB)
+			assert.Equal(t, "/home", row.DataMount)
+			assert.Equal(t, "other", row.DefaultUser)
+			assert.Equal(t, store.StateStopped, row.State)
+			assertScribbled(t, root, "old root")
+			assertScribbled(t, data, "old data")
+			assertNoTemporaries(t, dir)
+			assert.True(t, CreateMuFree(f.m))
+		})
+	}
+}
+
+func TestRestoreRemovesStaleTemporaries(t *testing.T) {
+	f := newFixture(t)
+	w := f.createWithData(t, 1000, "demo", "/home", 3)
+	f.snapshotOf(t, w, "clean")
+	dir := filepath.Join(f.data, "vms", w.ID)
+	for _, name := range []string{"rootfs.ext4.new", "rootfs.ext4.new.tmp", "data.ext4.new", "data.ext4.new.tmp"} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte("stale"), 0o600))
+	}
+
+	_, err := f.m.Restore(ctx, 1000, "demo", "clean")
+	require.NoError(t, err)
+	assertNoTemporaries(t, dir)
+	assertSameDisk(t, f.snapshotPath(t, 1000, "clean", "rootfs.ext4"), filepath.Join(dir, "rootfs.ext4"))
+	assertSameDisk(t, f.snapshotPath(t, 1000, "clean", "data.ext4"), filepath.Join(dir, "data.ext4"))
+}

@@ -131,7 +131,7 @@ func (m *Manager) Rebuild(ctx context.Context, ownerUID int, name string, cs api
 		if err := storage.Grow(bg, m.cfg.NewRunner(log), data, int64(u.DataGiB)<<30); err != nil {
 			kept := u
 			kept.DataGiB = w.DataGiB
-			return api.Workspace{}, m.restore(bg, w.ID, kept, err)
+			return api.Workspace{}, m.writeBack(bg, w.ID, kept, err)
 		}
 	}
 	w, err = m.st.GetByID(bg, w.ID)
@@ -204,9 +204,10 @@ func (m *Manager) reserve(ctx, bg context.Context, w store.Workspace, u store.Sp
 	return m.st.UpdateSpec(bg, w.ID, u)
 }
 
-// restore writes u, the spec that matches what is on disk after a failed
-// grow, under createMu, and returns err joined with the store's error.
-func (m *Manager) restore(ctx context.Context, id string, u store.SpecUpdate, err error) error {
+// writeBack writes u, the spec that matches what is on disk after a failed
+// grow or restore, under createMu, and returns err joined with the store's
+// error.
+func (m *Manager) writeBack(ctx context.Context, id string, u store.SpecUpdate, err error) error {
 	m.createMu.Lock()
 	defer m.createMu.Unlock()
 	return errors.Join(err, m.st.UpdateSpec(ctx, id, u))

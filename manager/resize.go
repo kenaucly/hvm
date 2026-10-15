@@ -100,13 +100,13 @@ func (m *Manager) Resize(ctx context.Context, ownerUID int, name string, cs api.
 	kept := specUpdateOf(w)
 	if growRoot {
 		if err := storage.Grow(bg, r, root, int64(u.DiskGiB)<<30); err != nil {
-			return api.Workspace{}, m.restore(bg, w.ID, kept, err)
+			return api.Workspace{}, m.writeBack(bg, w.ID, kept, err)
 		}
 	}
 	kept.DiskGiB = u.DiskGiB
 	if growData {
 		if err := storage.Grow(bg, r, data, int64(u.DataGiB)<<30); err != nil {
-			return api.Workspace{}, m.restore(bg, w.ID, kept, err)
+			return api.Workspace{}, m.writeBack(bg, w.ID, kept, err)
 		}
 	}
 	w, err = m.st.GetByID(bg, w.ID)
