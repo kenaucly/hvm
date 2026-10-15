@@ -18,26 +18,29 @@ import (
 const instanceInfoTimeout = 2 * time.Second
 
 // Reconcile brings every workspace that is not stopped back in step with the
-// host; hvmd runs it once at startup, before it accepts requests. A
-// suspended row is left alone without a look at its unit, which it does not
-// have; this includes the rows found after a host reboot. A running or
-// stopping row whose unit is still active and whose VM reports Running is
-// adopted as running and nothing else is touched. A starting row with a
-// snapshot is an interrupted resume: if its unit is active and its VM
-// reports Not started, the guest never ran, so it is killed, cleaned up and
-// recorded suspended with last error "interrupted before restore", its
-// snapshot kept. Every other row is killed if its unit
-// is still active, cleaned up and recorded stopped with the reason as its
-// last error: "interrupted during suspend" for a suspending row, whatever
-// its VM reports, since the snapshot may be partial, and "interrupted during
+// host; hvmd runs it once at startup, before it accepts requests. A suspended
+// row is left alone without a look at its unit, which it does not have; this
+// includes the rows found after a host reboot. A running or stopping row
+// whose unit is still active and whose VM reports Running is adopted as
+// running and nothing else is touched. A suspending row whose two snapshot
+// columns are set and whose two snapshot files exist completed its suspend
+// up to the kill: its unit is killed if still active, it is cleaned up and
+// recorded suspended with an empty last error, its snapshot kept. A starting
+// row with a snapshot is an interrupted resume: if its unit is active and its
+// VM reports Not started, the guest never ran, so it is killed, cleaned up
+// and recorded suspended with last error "interrupted before restore", its
+// snapshot kept. Every other row is killed if its unit is still active,
+// cleaned up and recorded stopped with the reason as its last error:
+// "interrupted during suspend" for any other suspending row, whatever its VM
+// reports, since the snapshot may be partial, and "interrupted during
 // restore" for any other resume, since the guest may have written to its
 // disks; a suspending row without a unit records "unit not found after
 // restart". The snapshot of a suspending or resuming row recorded stopped is
-// removed and its columns cleared. A unit that outlives the kill is left
-// with its jail and tap, and its row is recorded stopped with last error
-// "still active after kill", its snapshot removed first. Reconcile returns
-// only the store's error listing the rows; a failure on one row is logged
-// and the next row is tried.
+// removed and its columns cleared. A unit that outlives the kill is left with
+// its jail and tap, and its row is recorded stopped with last error "still
+// active after kill", its snapshot removed first. Reconcile returns only the
+// store's error listing the rows; a failure on one row is logged and the next
+// row is tried.
 func (m *Manager) Reconcile(ctx context.Context) error {
 	rows, err := m.st.NotStopped(ctx)
 	if err != nil {
@@ -73,15 +76,20 @@ func (m *Manager) reconcile(ctx context.Context, w store.Workspace) {
 	// Reconcile exists to repair.
 	bg := context.WithoutCancel(ctx)
 	resume := w.State == store.StateStarting && hasSnapshot(w)
-	// A suspending row's snapshot may be partial and a resumed guest may
-	// have written to its disks, so either row's snapshot goes unless the
-	// row is recorded suspended again.
+	// A suspending row whose snapshot was recorded lacked only the kill and
+	// the cleanup: the files are whole and the guest has not run since.
+	suspended := w.State == store.StateSuspending && m.snapshotComplete(w)
+	// An incomplete suspending row's snapshot may be partial and a resumed
+	// guest may have written to its disks, so either row's snapshot goes
+	// unless the row is recorded suspended.
 	snapshot := resume || w.State == store.StateSuspending
 	next := store.StateStopped
 	var lastErr string
 	switch {
 	case status.Active:
 		switch {
+		case suspended:
+			next = store.StateSuspended
 		case w.State == store.StateSuspending:
 			lastErr = "interrupted during suspend"
 		case resume:
@@ -132,6 +140,8 @@ func (m *Manager) reconcile(ctx context.Context, w store.Workspace) {
 			slog.Info("reconcile workspace: recorded stopped", "workspace", w.ID, "name", w.Name, "owner", w.OwnerUID, "last_error", stuckLastError)
 			return
 		}
+	case suspended:
+		next = store.StateSuspended
 	case resume:
 		lastErr = "interrupted during restore"
 	case status.Loaded && w.State == store.StateSuspending:

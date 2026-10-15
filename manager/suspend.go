@@ -44,7 +44,10 @@ var snapshotTimeout = func(memoryMiB int) time.Duration {
 // workspace running with the error, prefixed by its stage, returned; if the
 // resume or the thaw fails, the VM is killed and cleaned up and the
 // workspace left stopped with the errors as its last error, and the error is
-// returned.
+// returned. A unit still active after the kill, or whose status cannot be
+// read by then, fails with ErrStuck as in Stop: the snapshot is removed and
+// its columns cleared, and the workspace is recorded stopped with last error
+// "still active after kill", its jail and tap left in place for the operator.
 func (m *Manager) Suspend(ctx context.Context, ownerUID int, name string) (api.Workspace, error) {
 	unlock, err := m.lock(ownerUID, name)
 	if err != nil {
@@ -101,7 +104,16 @@ func (m *Manager) Suspend(ctx context.Context, ownerUID int, name string) (api.W
 	}
 
 	// The snapshot is kept; Firecracker has no cleaner exit than the kill.
-	_, _ = killAndWait(bg, r, vmunit.UnitName(w.ID))
+	unit := vmunit.UnitName(w.ID)
+	if st, err := killAndWait(bg, r, unit); err != nil || st.Active {
+		stuck := fmt.Errorf("suspend: %s: %w", unit, ErrStuck)
+		if err != nil {
+			stuck = fmt.Errorf("suspend: %s: %w: unit status: %w", unit, ErrStuck, err)
+		}
+		slog.Warn("workspace unit outlived its kill; leaving its jail and tap", "workspace", w.ID, "err", stuck)
+		// A stopped row keeps no snapshot.
+		return api.Workspace{}, errors.Join(stuck, m.dropSnapshot(bg, w), m.keepStuck(bg, r, w))
+	}
 	m.cleanup(bg, w)
 	if err := m.st.SetState(bg, w.ID, store.StateSuspended, ""); err != nil {
 		return api.Workspace{}, err
@@ -153,13 +165,13 @@ func (m *Manager) keepSnapshot(ctx context.Context, jail *vmm.Jail, w store.Work
 
 // abandonSuspend undoes a suspend of w that failed with cause after the
 // freeze and before the kill, the snapshot columns being still empty. It
-// removes the partial snapshot files in the jail and in <dir>, resumes
-// the VM through client if paused is set, and thaws the guest. When both
-// succeed w is recorded running with an empty last error and cause is
-// returned. Otherwise the VM is killed and cleaned up, w is recorded stopped
-// with cause and the second error joined as its last error, and that joined
-// error is returned. The thaw is not sent after a failed resume: a paused
-// guest cannot answer it, and the VM is killed either way.
+// removes the partial snapshot files in the jail and in <dir>, resumes the VM
+// through client if paused is set, and thaws the guest. When both succeed w
+// is recorded running with an empty last error and cause is returned.
+// Otherwise the VM is killed and cleaned up, w is recorded stopped with cause
+// and the second error on one line, separated by "; ", as its last error, and
+// the two errors joined are returned. The thaw is not sent after a failed
+// resume: a paused guest cannot answer it, and the VM is killed either way.
 func (m *Manager) abandonSuspend(ctx context.Context, r run.Runner, w store.Workspace, jail *vmm.Jail, client *fcapi.Client, paused bool, cause error) error {
 	m.removeSnapshotFiles(w, jail)
 	var err error
@@ -180,10 +192,10 @@ func (m *Manager) abandonSuspend(ctx context.Context, r run.Runner, w store.Work
 		return errors.Join(cause, m.st.SetState(ctx, w.ID, store.StateRunning, ""))
 	}
 	slog.Warn("suspend could not resume the workspace; killing it", "workspace", w.ID, "err", err)
-	joined := errors.Join(cause, err)
 	_, _ = killAndWait(ctx, r, vmunit.UnitName(w.ID))
 	m.cleanup(ctx, w)
-	return errors.Join(joined, m.st.SetState(ctx, w.ID, store.StateStopped, joined.Error()))
+	lastErr := cause.Error() + "; " + err.Error()
+	return errors.Join(cause, err, m.st.SetState(ctx, w.ID, store.StateStopped, lastErr))
 }
 
 // removeSnapshotFiles removes whatever a suspend of w left in its jail's
@@ -231,6 +243,24 @@ func dataPaths(w store.Workspace) []string {
 
 // hasSnapshot reports whether w's row records a snapshot.
 func hasSnapshot(w store.Workspace) bool { return w.SnapshotFirecracker != "" }
+
+// snapshotComplete reports whether w's suspend got as far as recording its
+// snapshot: both snapshot columns are set and both files under
+// <dir>/snapshot are regular files. keepSnapshot sets the columns only after
+// both files left the jail, and the VM was paused before the create and
+// never resumed, so the snapshot is whole and the guest has not run since.
+func (m *Manager) snapshotComplete(w store.Workspace) bool {
+	if w.SnapshotFirecracker == "" || w.SnapshotKernel == "" {
+		return false
+	}
+	state, memory := vmm.SnapshotFiles(m.dir(w.ID))
+	for _, p := range []string{state, memory} {
+		if info, err := os.Lstat(p); err != nil || !info.Mode().IsRegular() {
+			return false
+		}
+	}
+	return true
+}
 
 // dropSnapshot removes w's <dir>/snapshot and clears its snapshot columns.
 // A removal error is logged and otherwise ignored, as cleanup does; the

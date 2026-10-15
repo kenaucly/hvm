@@ -181,7 +181,8 @@ func snapshotGiB(memoryMiB int) int {
 // checkSnapshotQuota fails with ErrQuota if a snapshot of w would take its
 // owner's snapshots past the Manager's Quota.SnapshotGiB. The usage counts
 // every other workspace of the owner that holds a snapshot or is being
-// suspended, w's own left out.
+// suspended, w's own left out. The caller holds createMu, so that the usage
+// does not change before w is recorded suspending.
 func (m *Manager) checkSnapshotQuota(ctx context.Context, w store.Workspace) error {
 	limit := m.cfg.Quota.SnapshotGiB
 	if limit == 0 {

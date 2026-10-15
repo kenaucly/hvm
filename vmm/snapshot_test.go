@@ -103,13 +103,14 @@ func TestTakeSnapshotCopyRefusesSymlinkAndFIFO(t *testing.T) {
 	// check and must refuse it on the open file.
 	target := filepath.Join(t.TempDir(), "target")
 	require.NoError(t, os.WriteFile(target, []byte("target"), 0o644))
+	orig := renameFile
+	t.Cleanup(func() { renameFile = orig })
 	for _, kind := range []string{"symlink", "fifo"} {
 		j := snapshotJail(t)
 		dir := t.TempDir()
 		writeJailSnapshot(t, j)
 		memory := filepath.Join(j.Root, SnapshotMemoryInJail)
 		var swapErr error
-		orig := renameFile
 		renameFile = func(oldpath, newpath string) error {
 			if oldpath == memory {
 				swapErr = os.Remove(memory)
@@ -122,7 +123,6 @@ func TestTakeSnapshotCopyRefusesSymlinkAndFIFO(t *testing.T) {
 			return &os.LinkError{Op: "rename", Old: oldpath, New: newpath, Err: syscall.EXDEV}
 		}
 		err := TakeSnapshot(j, dir)
-		renameFile = orig
 		if swapErr != nil {
 			t.Skipf("swap in %s: %v", kind, swapErr)
 		}
@@ -133,8 +133,10 @@ func TestTakeSnapshotCopyRefusesSymlinkAndFIFO(t *testing.T) {
 }
 
 func TestPlaceSnapshotLinksOrCopies(t *testing.T) {
+	orig := linkFile
+	t.Cleanup(func() { linkFile = orig })
 	for _, exdev := range []bool{false, true} {
-		orig := linkFile
+		linkFile = orig
 		if exdev {
 			linkFile = func(oldname, newname string) error {
 				return &os.LinkError{Op: "link", Old: oldname, New: newname, Err: syscall.EXDEV}
@@ -147,9 +149,7 @@ func TestPlaceSnapshotLinksOrCopies(t *testing.T) {
 		require.NoError(t, os.WriteFile(state, []byte("state"), 0o600))
 		require.NoError(t, os.WriteFile(memory, []byte("memory"), 0o600))
 
-		err := PlaceSnapshot(j, dir, 10007, 10007)
-		linkFile = orig
-		require.NoError(t, err, "exdev %v", exdev)
+		require.NoError(t, PlaceSnapshot(j, dir, 10007, 10007), "exdev %v", exdev)
 		info, err := os.Lstat(filepath.Join(j.Root, "snapshot"))
 		require.NoError(t, err)
 		assert.True(t, info.IsDir())

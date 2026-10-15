@@ -312,7 +312,8 @@ func (s *Store) List(ctx context.Context, ownerUID int, all bool) ([]Workspace, 
 }
 
 // NotStopped returns every workspace whose state is not stopped, ordered by
-// owner and name.
+// owner and name. Suspended and suspending rows are among them, so they reach
+// the manager's Reconcile.
 func (s *Store) NotStopped(ctx context.Context) ([]Workspace, error) {
 	return s.query(ctx, "SELECT "+columns+" FROM workspaces WHERE state != ? ORDER BY owner_uid, name", StateStopped)
 }

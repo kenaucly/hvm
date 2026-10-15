@@ -1014,7 +1014,7 @@ func TestServeFreezeRefusesBadPath(t *testing.T) {
 		z := &fakeFreezer{}
 		_, enc, dec, done := serveFreezer(t, context.Background(), nil, nil, nil, z)
 		// A good path first: nothing is frozen unless every path is good.
-		require.NoError(t, enc.WriteJSON(tc.typ, wire.Freeze{Paths: []string{"/work", tc.path}}))
+		require.NoError(t, enc.WriteJSON(tc.typ, freezePayload(tc.typ, []string{"/work", tc.path})))
 
 		expectError(t, dec, tc.want)
 		assert.NoError(t, waitDone(t, done))
@@ -1033,10 +1033,19 @@ func TestServeFreezeNilFreezer(t *testing.T) {
 		{wire.TypeThaw, nil},
 	} {
 		_, enc, dec, done := serveFreezer(t, context.Background(), nil, nil, nil, nil)
-		require.NoError(t, enc.WriteJSON(tc.typ, wire.Freeze{Paths: tc.paths}))
+		require.NoError(t, enc.WriteJSON(tc.typ, freezePayload(tc.typ, tc.paths)))
 		expectError(t, dec, "no freezer")
 		assert.NoError(t, waitDone(t, done))
 	}
+}
+
+// freezePayload returns the payload of a frame of type typ, TypeFreeze or
+// TypeThaw, for paths.
+func freezePayload(typ wire.Type, paths []string) any {
+	if typ == wire.TypeThaw {
+		return wire.Thaw{Paths: paths}
+	}
+	return wire.Freeze{Paths: paths}
 }
 
 func TestServeBadFreezePayloadIsError(t *testing.T) {

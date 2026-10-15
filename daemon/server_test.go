@@ -431,9 +431,9 @@ func TestSuspendErrorMapping(t *testing.T) {
 		}})
 		resp, err := c.Post("http://hvmd/v1/workspaces/demo/suspend", "", nil)
 		require.NoError(t, err)
+		defer resp.Body.Close()
 		assert.Equal(t, tc.status, resp.StatusCode, tc.err)
 		assert.Equal(t, tc.err.Error(), decodeError(t, resp))
-		resp.Body.Close()
 	}
 }
 

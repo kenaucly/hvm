@@ -30,9 +30,10 @@ const (
 	statusPoll = 200 * time.Millisecond
 )
 
-// configureTimeout bounds a boot's configure stage: five API calls to a
-// Firecracker that already answered /version. A VMM that accepts them and
-// never answers must not hold the workspace lock for good.
+// configureTimeout bounds a boot's configure stage, five API calls to a
+// Firecracker that already answered /version, and a resume's snapshot load,
+// as well as a suspend's pause and its resume in place. A VMM that accepts a
+// call and never answers must not hold the workspace lock for good.
 var configureTimeout = 10 * time.Second
 
 // agentReadyTimeout bounds the wait for a booted guest's agent to answer
@@ -472,9 +473,9 @@ const (
 	stageSSHD  = "sshd"
 )
 
-// probeError is probeLoop's, thawLoop's, setupLoop's or connectLoop's error when ctx
-// ends before the stage answered: ctx's error, which it wraps, the stage and
-// the last probe's error.
+// probeError is probeLoop's, thawLoop's, setupLoop's or connectLoop's error
+// when ctx ends before the stage answered: ctx's error, which it wraps, the
+// stage and the last probe's error.
 type probeError struct {
 	ctxErr error
 	stage  string

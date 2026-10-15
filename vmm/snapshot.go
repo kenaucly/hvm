@@ -117,9 +117,12 @@ func PlaceSnapshot(j *Jail, dir string, uid, gid int) error {
 		return err
 	}
 	state, memory := SnapshotFiles(dir)
-	for src, in := range map[string]string{state: SnapshotStateInJail, memory: SnapshotMemoryInJail} {
-		dst := filepath.Join(j.Root, in)
-		if err := linkOrCopy(src, dst); err != nil {
+	for _, f := range []struct{ src, in string }{
+		{state, SnapshotStateInJail},
+		{memory, SnapshotMemoryInJail},
+	} {
+		dst := filepath.Join(j.Root, f.in)
+		if err := linkOrCopy(f.src, dst); err != nil {
 			return fmt.Errorf("place snapshot in jail: %w", err)
 		}
 		if os.Geteuid() == 0 {

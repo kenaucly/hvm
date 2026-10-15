@@ -14,10 +14,10 @@ import (
 // record. A workspace in any other state fails with ErrState unless force is
 // set, in which case it is stopped first, as by Stop with the default grace
 // period; if that stop fails, for instance with ErrStuck, its error is
-// returned and nothing is removed. A stopped workspace
-// whose unit outlived its kill (see Stop) fails with ErrStuck while that
-// unit is still active, force or not, since its jail and tap are in use.
-// Failing to remove the image is logged and otherwise ignored.
+// returned and nothing is removed. A stopped workspace whose unit outlived
+// its kill (see Stop) fails with ErrStuck while that unit is still active,
+// force or not, since its jail and tap are in use. Failing to remove the
+// image is logged and otherwise ignored.
 func (m *Manager) Remove(ctx context.Context, ownerUID int, name string, force bool) error {
 	unlock, err := m.lock(ownerUID, name)
 	if err != nil {

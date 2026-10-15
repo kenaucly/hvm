@@ -234,6 +234,8 @@ func TestReconcileLeavesSuspendedAlone(t *testing.T) {
 func TestReconcileInterruptedSuspendStops(t *testing.T) {
 	f := newFixtureWithRecorder(t, fcapitest.NewRecorderBody(t, 200, instancePaused))
 	w := f.seedSuspended(t, "demo", store.StateSuspending)
+	// The files left the jail, the columns were never written.
+	require.NoError(t, f.st.SetSnapshot(ctx, w.ID, "", ""))
 	f.r.show = []string{showActive}
 	f.r.afterKill = showKilled
 	require.NoError(t, f.m.Reconcile(ctx))
@@ -251,6 +253,8 @@ func TestReconcileInterruptedSuspendStops(t *testing.T) {
 func TestReconcileInterruptedSuspendNoUnit(t *testing.T) {
 	f := newFixture(t)
 	w := f.seedSuspended(t, "demo", store.StateSuspending)
+	// The files left the jail, the columns were never written.
+	require.NoError(t, f.st.SetSnapshot(ctx, w.ID, "", ""))
 	f.r.show = []string{showExited0} // LoadState=not-found
 	require.NoError(t, f.m.Reconcile(ctx))
 	row := storeRow(t, f, w.ID)

@@ -16,6 +16,13 @@ const (
 	paused     = "Paused"
 )
 
+// The states PATCH /vm asks for, as fcapi.StatePaused and fcapi.StateResumed
+// name them; fcapitest cannot import fcapi, whose tests import fcapitest.
+const (
+	patchPaused  = "Paused"
+	patchResumed = "Resumed"
+)
+
 // NewMachine starts a Server that follows Firecracker's state model: a
 // microVM starts in "Not started", InstanceStart makes it Running, PATCH /vm
 // pauses and resumes it, a snapshot is taken only while it is Paused and
@@ -32,7 +39,8 @@ func NewMachine(t testing.TB) *Server {
 	return s
 }
 
-// State returns the machine's state: "Not started", "Running" or "Paused".
+// State returns the state of a Server from NewMachine: "Not started",
+// "Running" or "Paused".
 func (s *Server) State() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -40,7 +48,7 @@ func (s *Server) State() string {
 }
 
 // Configured reports whether a PUT to /machine-config, /boot-source,
-// /drives/, /network-interfaces/ or /vsock reached the machine.
+// /drives/, /network-interfaces/ or /vsock reached a Server from NewMachine.
 func (s *Server) Configured() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -90,9 +98,9 @@ func machine(s *Server, w http.ResponseWriter, r *http.Request, body string) {
 		}
 		_ = json.Unmarshal([]byte(body), &v)
 		switch {
-		case v.State == "Paused" && s.state == running:
+		case v.State == patchPaused && s.state == running:
 			s.state = paused
-		case v.State == "Resumed" && s.state == paused:
+		case v.State == patchResumed && s.state == paused:
 			s.state = running
 		default:
 			fault(w, fmt.Sprintf("cannot apply state %q to a microvm in state %q", v.State, s.state))

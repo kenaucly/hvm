@@ -61,7 +61,9 @@ func (f *fixture) suspend(t *testing.T, w api.Workspace) api.Workspace {
 	t.Helper()
 	f.writeSnapshotOnCreate(t, w)
 	defer f.rec.Hook("PUT /snapshot/create", nil)
+	prev := f.r.afterKill
 	f.r.afterKill = showKilled
+	defer func() { f.r.afterKill = prev }()
 	got, err := f.m.Suspend(ctx, w.OwnerUID, w.Name)
 	require.NoError(t, err)
 	require.Equal(t, "suspended", got.State)
@@ -264,7 +266,7 @@ func TestSuspendThawFailureAfterCreateErrorStops(t *testing.T) {
 
 	row := storeRow(t, f, w.ID)
 	assert.Equal(t, store.StateStopped, row.State)
-	assert.Equal(t, err.Error(), row.LastError)
+	assert.Equal(t, strings.ReplaceAll(err.Error(), "\n", "; "), row.LastError)
 	assert.Contains(t, f.r.calls(), "systemctl kill --signal=KILL hvm-vm-"+w.ID+".service")
 	assert.NoDirExists(t, f.jailDir(w))
 	assert.NoDirExists(t, vmm.SnapshotDir(filepath.Join(f.data, "vms", w.ID)))

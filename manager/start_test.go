@@ -746,6 +746,7 @@ func TestStartRefusesMissingSnapshotFiles(t *testing.T) {
 func TestStartResumeLoadErrorStaysSuspended(t *testing.T) {
 	f := newFixture(t)
 	w := f.suspended(t, 1000, "demo")
+	f.r.afterKill = showKilled
 	f.rec.Refuse("PUT /snapshot/load", 400, `{"fault_message":"bad snapshot"}`)
 	f.r.show = []string{showActive}
 
@@ -769,6 +770,7 @@ func TestStartResumeLoadErrorStaysSuspended(t *testing.T) {
 func TestStartResumeThawErrorStops(t *testing.T) {
 	f := newFixture(t)
 	w := f.suspended(t, 1000, "demo")
+	f.r.afterKill = showKilled
 	f.withAgent(t, guesttest.FailingThaw(t, testHello, "thaw /home: invalid argument"))
 	f.r.show = []string{showActive}
 
@@ -788,6 +790,7 @@ func TestStartResumeThawErrorStops(t *testing.T) {
 func TestStartResumeSSHDTimeoutStops(t *testing.T) {
 	f := newFixture(t)
 	w := f.suspended(t, 1000, "demo")
+	f.r.afterKill = showKilled
 	ShortenAgentTimeout(t, 500*time.Millisecond)
 	// Thaw and Setup are answered; sshd refuses every connect.
 	f.withAgent(t, guesttest.Listen(t, guesttest.Agent(testHello, func(c net.Conn) {
@@ -818,6 +821,7 @@ func TestStartResumeSSHDTimeoutStops(t *testing.T) {
 func TestStartResumeThawTimeoutNamesStage(t *testing.T) {
 	f := newFixture(t)
 	w := f.suspended(t, 1000, "demo")
+	f.r.afterKill = showKilled
 	ShortenAgentTimeout(t, 500*time.Millisecond)
 	// The probe's Hello is answered; a Thaw is read and never answered.
 	f.withAgent(t, guesttest.Listen(t, guesttest.Agent(testHello, func(c net.Conn) {
@@ -854,6 +858,7 @@ func (f *fixture) resumeOnMachine(t *testing.T) {
 func TestStartResumeLoadTimeoutSpendsSnapshot(t *testing.T) {
 	f := newFixture(t)
 	w := f.suspended(t, 1000, "demo")
+	f.r.afterKill = showKilled
 	f.resumeOnMachine(t)
 	ShortenConfigureTimeout(t, 200*time.Millisecond)
 	// The load runs the guest, but its answer comes too late.
@@ -878,6 +883,7 @@ func TestStartResumeLoadTimeoutSpendsSnapshot(t *testing.T) {
 func TestStartResumeLoadTimeoutNotStartedStaysSuspended(t *testing.T) {
 	f := newFixture(t)
 	w := f.suspended(t, 1000, "demo")
+	f.r.afterKill = showKilled
 	f.resumeOnMachine(t)
 	ShortenConfigureTimeout(t, 200*time.Millisecond)
 	// Firecracker never got as far as the load and answers too late.
