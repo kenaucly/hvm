@@ -10,6 +10,7 @@ import (
 	"github.com/kenaucly/hvm/agent/wire"
 	"github.com/kenaucly/hvm/api"
 	"github.com/kenaucly/hvm/guest"
+	"github.com/kenaucly/hvm/network"
 	"github.com/kenaucly/hvm/secrets"
 	"github.com/kenaucly/hvm/storage"
 	"github.com/kenaucly/hvm/store"
@@ -106,9 +107,10 @@ func (m *Manager) setupRequest(ctx context.Context, w store.Workspace) (wire.Set
 }
 
 // setupFromRows builds the Setup for workspace w with secret rows rows, in
-// their order: the data mount, the secrets and the default user.
+// their order: the data mount, the secrets, the default user and the
+// identity.
 func setupFromRows(w store.Workspace, rows []store.Secret) wire.Setup {
-	req := wire.Setup{User: w.DefaultUser}
+	req := wire.Setup{User: w.DefaultUser, Identity: identityOf(w)}
 	if hasData(w) {
 		req.Mounts = []wire.Mount{{Label: storage.DataLabel, Path: w.DataMount}}
 	}
@@ -116,6 +118,19 @@ func setupFromRows(w store.Workspace, rows []store.Secret) wire.Setup {
 		req.Secrets = append(req.Secrets, wire.Secret{Name: s.Name, Export: s.Export, Value: s.Value})
 	}
 	return req
+}
+
+// identityOf returns the identity workspace w's guest carries, the one
+// Finalize baked into its root disk: its name, the address and gateway of
+// its network plan and its DNS servers.
+func identityOf(w store.Workspace) wire.Identity {
+	id := wire.Identity{Hostname: w.Name, DNS: w.DNS}
+	// The store only hands out indexes PlanFor accepts.
+	if plan, err := network.PlanFor(w.Idx); err == nil {
+		id.Address = plan.GuestAddr.String()
+		id.Gateway = plan.Gateway.String()
+	}
+	return id
 }
 
 // secretRows checks list with secrets.Check, wrapping its error in

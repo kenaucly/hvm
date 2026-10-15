@@ -250,12 +250,24 @@ func TestStartDeliversSecrets(t *testing.T) {
 	f.r.output("docker image inspect", "dev\n")
 	f.createWithSecrets(t, 1000, "demo", []api.Secret{{Name: "TOKEN", Export: true, Value: []byte("t")}})
 	f.r.show = []string{showActive}
-	_, err := f.m.Start(ctx, 1000, "demo")
+	got, err := f.m.Start(ctx, 1000, "demo")
 	require.NoError(t, err)
 	assert.Equal(t, []wire.Setup{{
-		Secrets: []wire.Secret{{Name: "TOKEN", Export: true, Value: []byte("t")}},
-		User:    "dev",
+		Secrets:  []wire.Secret{{Name: "TOKEN", Export: true, Value: []byte("t")}},
+		User:     "dev",
+		Identity: IdentityOf(storeRow(t, f, got.ID)),
 	}}, f.agent.Setups())
+}
+
+func TestStartSendsIdentity(t *testing.T) {
+	f := newFixture(t)
+	w := f.running(t, 1000, "demo")
+	row := storeRow(t, f, w.ID)
+	setups := f.agent.Setups()
+	require.NotEmpty(t, setups)
+	assert.Equal(t, IdentityOf(row), setups[len(setups)-1].Identity)
+	assert.Equal(t, "demo", setups[len(setups)-1].Identity.Hostname)
+	assert.NotEmpty(t, setups[len(setups)-1].Identity.Address)
 }
 
 func TestStartRetriesSetupUntilDone(t *testing.T) {

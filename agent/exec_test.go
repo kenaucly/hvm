@@ -159,6 +159,17 @@ func TestExecRunnerEnvFileOrder(t *testing.T) {
 	assert.Equal(t, []string{"PATH", "HOME", "USER", "LANG", "HVM_WORKSPACE", "A", "B", "TERM"}, keys)
 }
 
+// TestExecRunnerHostnameFromIdentifier pins that HVM_WORKSPACE follows the
+// Identifier, so an exec after a rename sees the applied name.
+func TestExecRunnerHostnameFromIdentifier(t *testing.T) {
+	r := agent.ExecRunner{Hostname: "ws", Identity: &fakeIdentifier{name: "demo2"}, EnvFile: filepath.Join(t.TempDir(), "env")}
+	p, err := r.Start(context.Background(), wire.ExecRequest{Argv: []string{"sh", "-c", "echo $HVM_WORKSPACE"}, User: self(t)})
+	require.NoError(t, err)
+	res := collect(t, p)
+	require.NoError(t, res.err)
+	assert.Equal(t, "demo2\n", res.stdout)
+}
+
 func TestExecRunnerBadEnvFile(t *testing.T) {
 	_, err := agent.ExecRunner{EnvFile: t.TempDir()}.Start(context.Background(), wire.ExecRequest{Argv: []string{"true"}, User: self(t)})
 	assert.ErrorContains(t, err, "secrets env: ")

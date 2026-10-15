@@ -41,7 +41,7 @@ func Finalize(rootDir string, id GuestIdentity) error {
 	}
 	defer root.Close()
 	for _, f := range IdentityFiles(id) {
-		if err := replaceFile(root, f.Rel, f.Content, f.Mode); err != nil {
+		if err := WriteFile(root, f.Rel, f.Content, f.Mode); err != nil {
 			return fmt.Errorf("finalize %s: %w", f.Rel, err)
 		}
 	}
@@ -73,10 +73,10 @@ func IdentityFiles(id GuestIdentity) []IdentityFile {
 	}
 }
 
-// replaceFile removes whatever is at rel under root (without following a
+// WriteFile removes whatever is at rel under root (without following a
 // symlink there) and creates a fresh regular file with content and mode,
-// creating parent dirs.
-func replaceFile(root *os.Root, rel, content string, mode fs.FileMode) error {
+// creating parent dirs. Finalize and the guest agent share it.
+func WriteFile(root *os.Root, rel, content string, mode fs.FileMode) error {
 	if err := mkdirAll(root, filepath.Dir(rel)); err != nil {
 		return err
 	}

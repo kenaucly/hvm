@@ -4,8 +4,8 @@
 //
 // The agent sends Hello first. The host's next frame picks the session: Exec
 // runs a command, Connect opens a raw byte pipe to a guest TCP port once the
-// agent answers Connected, Setup mounts data disks, writes the secrets and
-// ends with Done, Freeze syncs and freezes filesystems and Thaw thaws them,
+// agent answers Connected, Setup applies the workspace's identity, mounts
+// data disks, writes the secrets and ends with Done, Freeze syncs and freezes filesystems and Thaw thaws them,
 // each ending with Done. During an exec the agent grants Stdin bytes with
 // Credit frames, StdinWindow on accepting the Exec and CreditStep each time
 // that many more bytes have reached the command; the host never has more
@@ -28,7 +28,7 @@ import (
 
 const (
 	// Protocol is the compatibility contract the agent announces in Hello.
-	Protocol = 5
+	Protocol = 6
 	// Port is the agent's vsock port.
 	Port uint32 = 1024
 	// MaxPayload is the longest payload a Decoder accepts or an Encoder
@@ -160,13 +160,24 @@ type Mount struct {
 	Path  string `json:"path"`
 }
 
-// Setup asks the agent to make the guest match it: mount Mounts in order,
-// then write exactly Secrets for User, the default login user ("" means
-// root), before the host goes on.
+// Setup asks the agent to make the guest match it: apply Identity, then
+// mount Mounts in order, then write exactly Secrets for User, the default
+// login user ("" means root), before the host goes on. A zero Identity is
+// not applied.
 type Setup struct {
-	Mounts  []Mount  `json:"mounts"`
-	Secrets []Secret `json:"secrets"`
-	User    string   `json:"user"`
+	Mounts   []Mount  `json:"mounts"`
+	Secrets  []Secret `json:"secrets"`
+	User     string   `json:"user"`
+	Identity Identity `json:"identity"`
+}
+
+// Identity is what Finalize bakes into /etc at build time, re-asserted at
+// every start so that a cloned disk takes its workspace's name and address.
+type Identity struct {
+	Hostname string   `json:"hostname"`
+	Address  string   `json:"address"` // guest address with prefix, 172.16.0.2/30
+	Gateway  string   `json:"gateway"`
+	DNS      []string `json:"dns"`
 }
 
 // Secret is one runtime secret: a file named Name under /run/hvm/secrets

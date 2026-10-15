@@ -58,9 +58,10 @@ func TestSetSecretsDeliversWhenRunning(t *testing.T) {
 	// The second Setup is built from the rows SetSecrets wrote, not read back:
 	// its mount, names and values, in name order as a start sends them.
 	mounts := []wire.Mount{{Label: "hvm-data", Path: "/home"}}
+	id := IdentityOf(storeRow(t, f, w.ID))
 	assert.Equal(t, []wire.Setup{
-		{Mounts: mounts, Secrets: []wire.Secret{{Name: "TOKEN", Export: true, Value: []byte("t")}}, User: "dev"},
-		{Mounts: mounts, Secrets: []wire.Secret{{Name: "NPMRC", Value: []byte("n")}, {Name: "TOKEN", Export: true, Value: []byte("t2")}}, User: "dev"},
+		{Mounts: mounts, Secrets: []wire.Secret{{Name: "TOKEN", Export: true, Value: []byte("t")}}, User: "dev", Identity: id},
+		{Mounts: mounts, Secrets: []wire.Secret{{Name: "NPMRC", Value: []byte("n")}, {Name: "TOKEN", Export: true, Value: []byte("t2")}}, User: "dev", Identity: id},
 	}, f.agent.Setups())
 	assert.Equal(t, []store.Secret{{Name: "NPMRC", Value: []byte("n")}, {Name: "TOKEN", Export: true, Value: []byte("t2")}}, secretRows(t, f, w.ID))
 }
@@ -99,12 +100,21 @@ func TestSetupFromRows(t *testing.T) {
 	w := store.Workspace{DefaultUser: "dev", DataMount: "/home", DataGiB: 20}
 	rows := []store.Secret{{Name: "NPMRC", Value: []byte("n")}, {Name: "TOKEN", Export: true, Value: []byte("t")}}
 	assert.Equal(t, wire.Setup{
-		Mounts:  []wire.Mount{{Label: "hvm-data", Path: "/home"}},
-		Secrets: []wire.Secret{{Name: "NPMRC", Value: []byte("n")}, {Name: "TOKEN", Export: true, Value: []byte("t")}},
-		User:    "dev",
+		Mounts:   []wire.Mount{{Label: "hvm-data", Path: "/home"}},
+		Secrets:  []wire.Secret{{Name: "NPMRC", Value: []byte("n")}, {Name: "TOKEN", Export: true, Value: []byte("t")}},
+		User:     "dev",
+		Identity: IdentityOf(w),
 	}, SetupFromRows(w, rows))
-	assert.Equal(t, wire.Setup{User: "dev"}, SetupFromRows(store.Workspace{DefaultUser: "dev"}, nil),
+	w = store.Workspace{DefaultUser: "dev"}
+	assert.Equal(t, wire.Setup{User: "dev", Identity: IdentityOf(w)}, SetupFromRows(w, nil),
 		"no data disk and no rows")
+}
+
+func TestSetupCarriesWorkspaceIdentity(t *testing.T) {
+	w := store.Workspace{Idx: 1, Name: "demo2", DNS: []string{"1.1.1.1"}}
+	want := wire.Identity{Hostname: "demo2", Address: "172.16.0.6/30", Gateway: "172.16.0.5", DNS: []string{"1.1.1.1"}}
+	assert.Equal(t, want, IdentityOf(w))
+	assert.Equal(t, want, SetupFromRows(w, nil).Identity)
 }
 
 func TestSetSecretsUnreachableGuestKeepsRows(t *testing.T) {

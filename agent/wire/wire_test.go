@@ -98,7 +98,20 @@ func TestTypeString(t *testing.T) {
 	assert.Equal(t, "type 42", Type(42).String())
 }
 
-func TestProtocolIsFive(t *testing.T) { assert.Equal(t, 5, Protocol) }
+// TestSetupCarriesIdentity pins protocol 6: a Setup carries the workspace's
+// identity under the spec's JSON names and round-trips whole.
+func TestSetupCarriesIdentity(t *testing.T) {
+	assert.Equal(t, 6, Protocol)
+	req := Setup{User: "dev", Identity: Identity{Hostname: "demo2", Address: "172.16.0.6/30", Gateway: "172.16.0.5", DNS: []string{"1.1.1.1"}}}
+	var buf bytes.Buffer
+	require.NoError(t, NewEncoder(&buf).WriteJSON(TypeSetup, req))
+	f, err := NewDecoder(&buf).Read()
+	require.NoError(t, err)
+	assert.Contains(t, string(f.Payload), `"identity":{"hostname":"demo2","address":"172.16.0.6/30","gateway":"172.16.0.5","dns":["1.1.1.1"]}`)
+	var got Setup
+	require.NoError(t, f.Unmarshal(&got))
+	assert.Equal(t, req, got)
+}
 
 func TestNewTypeNames(t *testing.T) {
 	assert.Equal(t, "connect", TypeConnect.String())

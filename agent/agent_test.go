@@ -163,9 +163,15 @@ func serveSession(t *testing.T, ctx context.Context, r agent.Runner, m agent.Mou
 // serveFreezer is serveSession with the Freezer fz, nil included.
 func serveFreezer(t *testing.T, ctx context.Context, r agent.Runner, m agent.Mounter, sw agent.SecretWriter, fz agent.Freezer) (net.Conn, *wire.Encoder, *wire.Decoder, <-chan error) {
 	t.Helper()
+	return serveIdentifier(t, ctx, r, m, sw, fz, nil)
+}
+
+// serveIdentifier is serveFreezer with the Identifier idf, nil included.
+func serveIdentifier(t *testing.T, ctx context.Context, r agent.Runner, m agent.Mounter, sw agent.SecretWriter, fz agent.Freezer, idf agent.Identifier) (net.Conn, *wire.Encoder, *wire.Decoder, <-chan error) {
+	t.Helper()
 	host, guest := net.Pipe()
 	done := make(chan error, 1)
-	go func() { done <- agent.Serve(ctx, guest, r, m, sw, fz, "test") }()
+	go func() { done <- agent.Serve(ctx, guest, r, m, sw, fz, idf, "test") }()
 	t.Cleanup(func() { host.Close() })
 
 	enc, dec := wire.NewEncoder(host), wire.NewDecoder(host)
@@ -175,7 +181,7 @@ func serveFreezer(t *testing.T, ctx context.Context, r agent.Runner, m agent.Mou
 	var hello wire.Hello
 	require.NoError(t, f.Unmarshal(&hello))
 	assert.Equal(t, wire.Protocol, hello.Protocol)
-	assert.Equal(t, 5, hello.Protocol)
+	assert.Equal(t, 6, hello.Protocol)
 	assert.Equal(t, "test", hello.Version)
 	return host, enc, dec, done
 }
@@ -941,6 +947,82 @@ func TestServeSetupNilMounter(t *testing.T) {
 	assert.Equal(t, wire.TypeDone, f.Type, "payload %q", f.Payload)
 	assert.NoError(t, waitDone(t, done))
 	assert.Len(t, sw.calls, 1)
+}
+
+// fakeIdentifier records each Apply as "identity <hostname>" in the call log
+// of mnt, so a test sees it beside the mounts, and fails them all with err
+// when it is set. Hostname returns name.
+type fakeIdentifier struct {
+	mnt  *fakeMounter
+	name string
+	err  error
+}
+
+func (i *fakeIdentifier) Apply(id wire.Identity) error {
+	i.mnt.calls = append(i.mnt.calls, "identity "+id.Hostname)
+	return i.err
+}
+
+func (i *fakeIdentifier) Hostname() string { return i.name }
+
+// demo2 is the identity of a workspace demo2 at index 1.
+var demo2 = wire.Identity{Hostname: "demo2", Address: "172.16.0.6/30", Gateway: "172.16.0.5", DNS: []string{"1.1.1.1"}}
+
+func TestServeSetupAppliesIdentityBeforeMounts(t *testing.T) {
+	m := &fakeMounter{}
+	sw := &fakeSecrets{mnt: m}
+	host, enc, dec, done := serveIdentifier(t, context.Background(), nil, m, sw, nil, &fakeIdentifier{mnt: m})
+	require.NoError(t, enc.WriteJSON(wire.TypeSetup, wire.Setup{
+		Mounts:   []wire.Mount{{Label: "hvm-data", Path: "/home"}},
+		User:     "dev",
+		Identity: demo2,
+	}))
+
+	f := readFrame(t, dec)
+	assert.Equal(t, wire.TypeDone, f.Type, "payload %q", f.Payload)
+	assert.Equal(t, []string{"identity demo2", "hvm-data /home"}, m.calls)
+	assert.Equal(t, []secretsCall{{user: "dev", mountsBefore: []string{"identity demo2", "hvm-data /home"}}}, sw.calls)
+	host.Close()
+	assert.NoError(t, waitDone(t, done))
+}
+
+func TestServeSetupIdentityErrorIsErrorFrame(t *testing.T) {
+	m := &fakeMounter{}
+	sw := &fakeSecrets{mnt: m}
+	idf := &fakeIdentifier{mnt: m, err: errors.New("identity: write /etc/hostname: read-only file system")}
+	_, enc, dec, done := serveIdentifier(t, context.Background(), nil, m, sw, nil, idf)
+	require.NoError(t, enc.WriteJSON(wire.TypeSetup, wire.Setup{
+		Mounts:   []wire.Mount{{Label: "hvm-data", Path: "/home"}},
+		Identity: demo2,
+	}))
+
+	expectError(t, dec, "identity: write /etc/hostname: read-only file system")
+	assert.NoError(t, waitDone(t, done))
+	assert.Equal(t, []string{"identity demo2"}, m.calls, "nothing is mounted after a failed identity")
+	assert.Empty(t, sw.calls, "no secret is written after a failed identity")
+}
+
+func TestServeSetupNilIdentifier(t *testing.T) {
+	m := &fakeMounter{}
+	sw := &fakeSecrets{}
+	_, enc, dec, done := serveIdentifier(t, context.Background(), nil, m, sw, nil, nil)
+	require.NoError(t, enc.WriteJSON(wire.TypeSetup, wire.Setup{
+		Mounts:   []wire.Mount{{Label: "hvm-data", Path: "/home"}},
+		Identity: demo2,
+	}))
+	expectError(t, dec, "no identifier")
+	assert.NoError(t, waitDone(t, done))
+	assert.Empty(t, m.calls)
+	assert.Empty(t, sw.calls)
+
+	// A zero identity is not applied, so no Identifier is needed.
+	host, enc, dec, done := serveIdentifier(t, context.Background(), nil, m, sw, nil, nil)
+	require.NoError(t, enc.WriteJSON(wire.TypeSetup, wire.Setup{Mounts: []wire.Mount{{Label: "hvm-data", Path: "/home"}}}))
+	f := readFrame(t, dec)
+	assert.Equal(t, wire.TypeDone, f.Type, "payload %q", f.Payload)
+	assert.Equal(t, []string{"hvm-data /home"}, m.calls)
+	host.Close()
+	assert.NoError(t, waitDone(t, done))
 }
 
 // fakeFreezer records each Freeze and Thaw as "freeze <paths>" or

@@ -66,7 +66,7 @@ func TestServeRetriesWhenOutOfDescriptors(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- serve(ctx, l, agent.ExecRunner{Hostname: "ws"}, agent.LabelMounter{}, agent.RunSecrets{}, agent.FSFreezer{}, log)
+		done <- serve(ctx, l, agent.ExecRunner{Hostname: "ws"}, agent.LabelMounter{}, agent.RunSecrets{}, agent.FSFreezer{}, &agent.OSIdentifier{}, log)
 	}()
 
 	dec := wire.NewDecoder(testEnd)
@@ -101,7 +101,7 @@ func TestServeStopsOnOtherAcceptErrors(t *testing.T) {
 	}}
 	done := make(chan error, 1)
 	go func() {
-		done <- serve(context.Background(), l, agent.ExecRunner{Hostname: "ws"}, agent.LabelMounter{}, agent.RunSecrets{}, agent.FSFreezer{}, log)
+		done <- serve(context.Background(), l, agent.ExecRunner{Hostname: "ws"}, agent.LabelMounter{}, agent.RunSecrets{}, agent.FSFreezer{}, &agent.OSIdentifier{}, log)
 	}()
 
 	select {
@@ -131,7 +131,7 @@ func TestShutdownLogsNoWarnPerSession(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- serve(ctx, l, agent.ExecRunner{Hostname: "ws"}, agent.LabelMounter{}, agent.RunSecrets{}, agent.FSFreezer{}, log)
+		done <- serve(ctx, l, agent.ExecRunner{Hostname: "ws"}, agent.LabelMounter{}, agent.RunSecrets{}, agent.FSFreezer{}, &agent.OSIdentifier{}, log)
 	}()
 
 	// Both sessions are open, waiting for their request.

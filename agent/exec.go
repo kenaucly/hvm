@@ -23,12 +23,14 @@ import (
 const commandPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 // ExecRunner runs commands with os/exec as the user of the request.
-// Hostname is what HVM_WORKSPACE carries; EnvFile is the exported secrets'
-// env file, read at every Start, "" meaning /run/hvm/env. Its variables
-// reach only a command running as root or as a user in the file's group,
-// mirroring the file's 0440 mode.
+// HVM_WORKSPACE carries Identity's Hostname at each Start when Identity is
+// set, else Hostname; EnvFile is the exported secrets' env file, read at
+// every Start, "" meaning /run/hvm/env. Its variables reach only a command
+// running as root or as a user in the file's group, mirroring the file's
+// 0440 mode.
 type ExecRunner struct {
 	Hostname string
+	Identity Identifier
 	EnvFile  string
 }
 
@@ -68,6 +70,11 @@ func (r ExecRunner) Start(_ context.Context, req wire.ExecRequest) (Process, err
 		return nil, fmt.Errorf("secrets env: %w", err)
 	}
 
+	hostname := r.Hostname
+	if r.Identity != nil {
+		hostname = r.Identity.Hostname()
+	}
+
 	// The command is built from the resolved path, which has a slash, so
 	// exec.Command does not search the agent's own PATH; Args keeps argv[0]
 	// as the request spelled it.
@@ -79,7 +86,7 @@ func (r ExecRunner) Start(_ context.Context, req wire.ExecRequest) (Process, err
 		"HOME=" + u.HomeDir,
 		"USER=" + u.Username,
 		"LANG=C.UTF-8",
-		"HVM_WORKSPACE=" + r.Hostname,
+		"HVM_WORKSPACE=" + hostname,
 	}
 	cmd.Env = append(cmd.Env, secrets...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{}
