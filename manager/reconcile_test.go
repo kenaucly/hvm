@@ -8,9 +8,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kenaucly/hvm/agent/wire"
+	"github.com/kenaucly/hvm/api"
 	. "github.com/kenaucly/hvm/manager"
 	"github.com/kenaucly/hvm/store"
 	"github.com/kenaucly/hvm/vmm"
+	"github.com/kenaucly/hvm/vmm/fcapi"
 	"github.com/kenaucly/hvm/vmm/fcapi/fcapitest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -436,4 +439,157 @@ func TestReconcileRecordedSuspendStuckUnitDropsSnapshot(t *testing.T) {
 	assert.Contains(t, calls, "systemctl kill --signal=KILL hvm-vm-"+w.ID+".service")
 	assert.NotContains(t, strings.Join(calls, "\n"), "ip link del")
 	assert.Contains(t, calls, "systemctl reset-failed hvm-vm-"+w.ID+".service")
+}
+
+// snapshotting pauses the VM of w, running on f's machine, and records w
+// snapshotting, as a take leaves it during the copy.
+func (f *fixture) snapshotting(t *testing.T, w api.Workspace) {
+	t.Helper()
+	require.NoError(t, fcapi.New(f.rec.Socket).PatchVMState(ctx, fcapi.StatePaused))
+	require.NoError(t, f.st.SetState(ctx, w.ID, store.StateSnapshotting, ""))
+}
+
+func TestReconcileSnapshottingPausedResumes(t *testing.T) {
+	f := newFixtureWithRecorder(t, fcapitest.NewMachine(t))
+	w := f.running(t, 1000, "demo")
+	f.snapshotting(t, w)
+	require.Equal(t, "Paused", f.rec.State())
+	lines, requests, calls := len(f.rec.Lines()), len(f.agent.Requests()), len(f.r.calls())
+	require.NoError(t, f.m.Reconcile(ctx))
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, store.StateRunning, row.State)
+	assert.Empty(t, row.LastError)
+	assert.Equal(t, []string{"GET /", "PATCH /vm"}, f.rec.Lines()[lines:])
+	assert.JSONEq(t, `{"state":"Resumed"}`, f.rec.Last().Body)
+	assert.Equal(t, "Running", f.rec.State())
+	assert.Equal(t, []wire.Type{wire.TypeThaw}, f.agent.Requests()[requests:])
+	after := strings.Join(f.r.calls()[calls:], "\n")
+	assert.NotContains(t, after, "systemctl kill")
+	assert.NotContains(t, after, "ip link del")
+	assert.Contains(t, after, `nft add element ip hvm owners { "hvm0" . 1000 }`, "the policy is re-applied")
+	assert.DirExists(t, filepath.Join(f.chroot, "firecracker", w.ID))
+}
+
+func TestReconcileSnapshottingRunningAdopts(t *testing.T) {
+	f := newFixtureWithRecorder(t, fcapitest.NewMachine(t))
+	w := f.running(t, 1000, "demo")
+	require.NoError(t, f.st.SetState(ctx, w.ID, store.StateSnapshotting, ""))
+	lines, calls := len(f.rec.Lines()), len(f.r.calls())
+	require.NoError(t, f.m.Reconcile(ctx))
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, store.StateRunning, row.State, "the pause never happened")
+	assert.Empty(t, row.LastError)
+	assert.Equal(t, []string{"GET /"}, f.rec.Lines()[lines:], "no PATCH")
+	assert.Equal(t, "Running", f.rec.State())
+	after := strings.Join(f.r.calls()[calls:], "\n")
+	assert.NotContains(t, after, "systemctl kill")
+	assert.NotContains(t, after, "ip link del")
+	assert.DirExists(t, filepath.Join(f.chroot, "firecracker", w.ID))
+}
+
+func TestReconcileSnapshottingUnreachableStops(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T) (*fixture, string)
+	}{
+		{"error answer", func(t *testing.T) (*fixture, string) {
+			f := newFixtureWithRecorder(t, fcapitest.NewRecorder(t, 500))
+			return f, f.seed(t, "demo", store.StateSnapshotting).ID
+		}},
+		{"not started", func(t *testing.T) (*fixture, string) {
+			f := newFixtureWithRecorder(t, fcapitest.NewRecorderBody(t, 200, instanceNotStarted))
+			return f, f.seed(t, "demo", store.StateSnapshotting).ID
+		}},
+		{"resume refused", func(t *testing.T) (*fixture, string) {
+			f := newFixtureWithRecorder(t, fcapitest.NewMachine(t))
+			w := f.running(t, 1000, "demo")
+			f.snapshotting(t, w)
+			f.rec.Refuse("PATCH /vm", 400, `{"fault_message":"vm is busy"}`)
+			return f, w.ID
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, id := tc.setup(t)
+			f.r.show = []string{showActive}
+			f.r.afterKill = showKilled
+			require.NoError(t, f.m.Reconcile(ctx))
+			row := storeRow(t, f, id)
+			assert.Equal(t, store.StateStopped, row.State)
+			assert.Equal(t, "interrupted during snapshot", row.LastError)
+			calls := f.r.calls()
+			assert.Contains(t, calls, "systemctl kill --signal=KILL hvm-vm-"+id+".service")
+			assert.Contains(t, calls, "ip link del hvm0")
+			assert.NoDirExists(t, filepath.Join(f.chroot, "firecracker", id))
+		})
+	}
+}
+
+func TestReconcileSnapshottingDeadUnit(t *testing.T) {
+	for _, tc := range []struct {
+		name, show, lastErr string
+	}{
+		{"loaded inactive", showKilled, "interrupted during snapshot"},
+		{"no unit", showExited0, "unit not found after restart"}, // LoadState=not-found
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			w := f.seed(t, "demo", store.StateSnapshotting)
+			f.r.show = []string{tc.show}
+			require.NoError(t, f.m.Reconcile(ctx))
+			row := storeRow(t, f, w.ID)
+			assert.Equal(t, store.StateStopped, row.State)
+			assert.Equal(t, tc.lastErr, row.LastError)
+			assert.Empty(t, f.rec.Lines(), "a dead unit has no VM to ask")
+			calls := f.r.calls()
+			assert.NotContains(t, strings.Join(calls, "\n"), "systemctl kill")
+			assert.Contains(t, calls, "ip link del hvm0")
+			assert.NoDirExists(t, filepath.Join(f.chroot, "firecracker", w.ID))
+		})
+	}
+}
+
+func TestReconcileSweepsCreatingSnapshots(t *testing.T) {
+	f := newFixture(t)
+	logs := captureLog(t)
+	plant := func(dir, name string) string {
+		t.Helper()
+		require.NoError(t, os.MkdirAll(dir, 0o700))
+		path := filepath.Join(dir, name)
+		require.NoError(t, os.WriteFile(path, []byte("disk"), 0o600))
+		return path
+	}
+	partial, err := f.st.CreateSnapshot(ctx, store.Snapshot{OwnerUID: 1000, Label: "partial", Source: "demo", VCPUs: 1, MemoryMiB: 512, DiskGiB: 1}, nil)
+	require.NoError(t, err)
+	plant(filepath.Join(f.data, "snapshots", partial.ID), "rootfs.ext4")
+	clean, err := f.st.CreateSnapshot(ctx, store.Snapshot{OwnerUID: 1001, Label: "clean", Source: "demo", VCPUs: 1, MemoryMiB: 512, DiskGiB: 1}, nil)
+	require.NoError(t, err)
+	require.NoError(t, f.st.SetSnapshotState(ctx, clean.ID, store.SnapshotStateReady))
+	kept := plant(filepath.Join(f.data, "snapshots", clean.ID), "rootfs.ext4")
+	orphan := filepath.Join(f.data, "snapshots", "0123456789abcdef")
+	plant(orphan, "rootfs.ext4")
+	w := f.create(t, 1000, "demo")
+	dir := filepath.Join(f.data, "vms", w.ID)
+	var leftovers []string
+	for _, name := range []string{"rootfs.ext4.new", "rootfs.ext4.new.tmp", "data.ext4.new", "data.ext4.new.tmp"} {
+		leftovers = append(leftovers, plant(dir, name))
+	}
+
+	require.NoError(t, f.m.Reconcile(ctx))
+	rows, err := f.st.ListSnapshots(ctx, 0, true)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, clean.ID, rows[0].ID)
+	entries, err := os.ReadDir(filepath.Join(f.data, "snapshots"))
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	assert.Equal(t, clean.ID, entries[0].Name())
+	assert.FileExists(t, kept)
+	for _, path := range leftovers {
+		assert.NoFileExists(t, path)
+	}
+	assert.FileExists(t, filepath.Join(dir, "rootfs.ext4"), "only the copies go")
+	out := logs.String()
+	assert.Contains(t, out, `msg="dropping interrupted snapshot" snapshot=`+partial.ID+` label=partial owner=1000`)
+	assert.Contains(t, out, `msg="dropping interrupted snapshot" snapshot=0123456789abcdef`)
+	assert.NotContains(t, out, "snapshot="+clean.ID)
 }

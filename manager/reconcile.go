@@ -2,10 +2,15 @@ package manager
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"time"
 
+	"github.com/kenaucly/hvm/guest"
 	"github.com/kenaucly/hvm/internal/run"
 	"github.com/kenaucly/hvm/network"
 	"github.com/kenaucly/hvm/store"
@@ -29,18 +34,27 @@ const instanceInfoTimeout = 2 * time.Second
 // row with a snapshot is an interrupted resume: if its unit is active and its
 // VM reports Not started, the guest never ran, so it is killed, cleaned up
 // and recorded suspended with last error "interrupted before restore", its
-// snapshot kept. Every other row is killed if its unit is still active,
-// cleaned up and recorded stopped with the reason as its last error:
-// "interrupted during suspend" for any other suspending row, whatever its VM
-// reports, since the snapshot may be partial, and "interrupted during
-// restore" for any other resume, since the guest may have written to its
-// disks; a suspending row without a unit records "unit not found after
-// restart". The snapshot of a suspending or resuming row recorded stopped is
-// removed and its columns cleared. A unit that outlives the kill is left with
-// its jail and tap, and its row is recorded stopped with last error "still
-// active after kill", its snapshot removed first. Reconcile returns only the
-// store's error listing the rows; a failure on one row is logged and the next
-// row is tried.
+// snapshot kept. A snapshotting row whose unit is active is an interrupted
+// take: if its VM reports Paused, it is resumed in place, its guest thawed
+// best effort, and adopted as running; if it reports Running, the pause
+// never happened and it is adopted as running. Every other row is killed if
+// its unit is still active, cleaned up and recorded stopped with the reason
+// as its last error: "interrupted during suspend" for any other suspending
+// row, whatever its VM reports, since the snapshot may be partial,
+// "interrupted during restore" for any other resume, since the guest may
+// have written to its disks, and "interrupted during snapshot" for any
+// other snapshotting row; a suspending or snapshotting row without a unit
+// records "unit not found after restart". The snapshot of a suspending or
+// resuming row recorded stopped is removed and its columns cleared. A unit
+// that outlives the kill is left with its jail and tap, and its row is
+// recorded stopped with last error "still active after kill", its snapshot
+// removed first. Once the rows are done, every creating labelled snapshot,
+// which an interrupted take left, is deleted with its directory, and every
+// directory under <DataDir>/snapshots without a row is removed, each logged
+// as "dropping interrupted snapshot"; the copies an interrupted restore left
+// beside the disks of a stopped workspace are removed. Reconcile returns
+// only the store's error listing the rows; a failure on one row, or in the
+// sweep, is logged and the rest is tried.
 func (m *Manager) Reconcile(ctx context.Context) error {
 	rows, err := m.st.NotStopped(ctx)
 	if err != nil {
@@ -49,7 +63,65 @@ func (m *Manager) Reconcile(ctx context.Context) error {
 	for _, w := range rows {
 		m.reconcile(ctx, w)
 	}
+	m.sweepSnapshots(ctx)
 	return nil
+}
+
+// restoreLeftovers are the names under vms/<id>/ that a restore, or the
+// fscopy.Clone under it, writes before renaming its copies into place.
+var restoreLeftovers = []string{"rootfs.ext4.new", "rootfs.ext4.new.tmp", "data.ext4.new", "data.ext4.new.tmp"}
+
+// sweepSnapshots removes what an interrupted take or restore left: the
+// restoreLeftovers of every stopped workspace, every creating snapshot row
+// with its directory and every directory under <DataDir>/snapshots without
+// a row. It logs every failure and goes on.
+func (m *Manager) sweepSnapshots(ctx context.Context) {
+	rows, err := m.st.List(ctx, 0, true)
+	if err != nil {
+		slog.Warn("reconcile snapshots: list workspaces", "err", err)
+	}
+	for _, w := range rows {
+		if w.State != store.StateStopped {
+			continue
+		}
+		for _, name := range restoreLeftovers {
+			path := filepath.Join(m.dir(w.ID), name)
+			if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				slog.Warn("reconcile workspace: remove restore leftover", "workspace", w.ID, "path", path, "err", err)
+			}
+		}
+	}
+
+	snapshots, err := m.st.ListSnapshots(ctx, 0, true)
+	if err != nil {
+		slog.Warn("reconcile snapshots: list", "err", err)
+		return
+	}
+	known := make(map[string]bool, len(snapshots))
+	for _, sn := range snapshots {
+		if sn.State != store.SnapshotStateCreating {
+			known[sn.ID] = true
+			continue
+		}
+		slog.Info("dropping interrupted snapshot", "snapshot", sn.ID, "label", sn.Label, "owner", sn.OwnerUID)
+		if err := m.discardSnapshot(ctx, sn); err != nil {
+			slog.Warn("reconcile snapshots: delete", "snapshot", sn.ID, "err", err)
+		}
+	}
+	root := filepath.Join(m.cfg.DataDir, "snapshots")
+	entries, err := os.ReadDir(root)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		slog.Warn("reconcile snapshots: read directory", "path", root, "err", err)
+	}
+	for _, e := range entries {
+		if known[e.Name()] {
+			continue
+		}
+		slog.Info("dropping interrupted snapshot", "snapshot", e.Name())
+		if err := os.RemoveAll(filepath.Join(root, e.Name())); err != nil {
+			slog.Warn("reconcile snapshots: remove", "snapshot", e.Name(), "err", err)
+		}
+	}
 }
 
 // reconcile is Reconcile for one row, logging every failure.
@@ -98,21 +170,17 @@ func (m *Manager) reconcile(ctx context.Context, w store.Workspace) {
 			} else {
 				lastErr = "interrupted during restore"
 			}
+		case w.State == store.StateSnapshotting:
+			if m.reconcileSnapshotting(ctx, bg, r, w) {
+				return
+			}
+			lastErr = "interrupted during snapshot"
 		default:
 			state, err := m.instanceState(ctx, w)
 			switch {
 			case err == nil && state == "Running" &&
 				(w.State == store.StateRunning || w.State == store.StateStopping):
-				if err := m.st.SetState(bg, w.ID, store.StateRunning, ""); err != nil {
-					slog.Warn("reconcile workspace: adopt", "workspace", w.ID, "err", err)
-					return
-				}
-				// The policy outlives hvmd, but not a host upgraded from an
-				// hvmd without it; re-applying it is idempotent.
-				if err := m.allowOwner(bg, r, w); err != nil {
-					slog.Warn("reconcile workspace: network policy", "workspace", w.ID, "err", err)
-				}
-				slog.Info("reconcile workspace: adopted running", "workspace", w.ID, "name", w.Name, "owner", w.OwnerUID)
+				m.adopt(bg, r, w)
 				return
 			case w.State == store.StateStarting:
 				lastErr = "interrupted before configure"
@@ -146,6 +214,8 @@ func (m *Manager) reconcile(ctx context.Context, w store.Workspace) {
 		lastErr = "interrupted during restore"
 	case status.Loaded && w.State == store.StateSuspending:
 		lastErr = "interrupted during suspend"
+	case status.Loaded && w.State == store.StateSnapshotting:
+		lastErr = "interrupted during snapshot"
 	case status.Loaded:
 		lastErr = lastError(status)
 	default:
@@ -160,6 +230,69 @@ func (m *Manager) reconcile(ctx context.Context, w store.Workspace) {
 		return
 	}
 	slog.Info("reconcile workspace: recorded "+next, "workspace", w.ID, "name", w.Name, "owner", w.OwnerUID, "last_error", lastErr)
+}
+
+// adopt records w, whose VM was found running, running with an empty last
+// error and makes sure the network policy admits its owner.
+func (m *Manager) adopt(ctx context.Context, r run.Runner, w store.Workspace) {
+	if err := m.st.SetState(ctx, w.ID, store.StateRunning, ""); err != nil {
+		slog.Warn("reconcile workspace: adopt", "workspace", w.ID, "err", err)
+		return
+	}
+	// The policy outlives hvmd, but not a host upgraded from an hvmd
+	// without it; re-applying it is idempotent.
+	if err := m.allowOwner(ctx, r, w); err != nil {
+		slog.Warn("reconcile workspace: network policy", "workspace", w.ID, "err", err)
+	}
+	slog.Info("reconcile workspace: adopted running", "workspace", w.ID, "name", w.Name, "owner", w.OwnerUID)
+}
+
+// reconcileSnapshotting handles a snapshotting row w whose unit is active:
+// a VM that reports Running never got its pause and is adopted, one that
+// reports Paused is resumed in place and adopted, and true is returned. Any
+// other answer, none or a failed resume is logged and false is returned,
+// for the caller to kill the unit. bg is ctx without its cancellation.
+func (m *Manager) reconcileSnapshotting(ctx, bg context.Context, r run.Runner, w store.Workspace) bool {
+	state, err := m.instanceState(ctx, w)
+	switch {
+	case err == nil && state == "Paused":
+		if err := m.resumeInPlace(bg, w); err != nil {
+			slog.Warn("reconcile workspace: resume after snapshot", "workspace", w.ID, "err", err)
+			return false
+		}
+	case err == nil && state == "Running":
+	default:
+		if err == nil {
+			err = fmt.Errorf("unexpected instance state %q", state)
+		}
+		slog.Warn("reconcile workspace: instance info", "workspace", w.ID, "err", err)
+		return false
+	}
+	m.adopt(bg, r, w)
+	return true
+}
+
+// resumeInPlace resumes w's VM, paused for a take's copy, waiting at most
+// configureTimeout, then thaws its guest. Only the resume's error is
+// returned, as "resume: <error>": a failed thaw is logged, the guest
+// running anyway with a data mount a reboot thaws.
+func (m *Manager) resumeInPlace(ctx context.Context, w store.Workspace) error {
+	jc := m.jailConfig(w)
+	jail, err := vmm.JailFor(jc)
+	if err != nil {
+		return fmt.Errorf("resume: %w", err)
+	}
+	resumeCtx, cancel := context.WithTimeout(ctx, configureTimeout)
+	err = fcapi.New(m.cfg.APISocket(jail)).PatchVMState(resumeCtx, fcapi.StateResumed)
+	cancel()
+	if err != nil {
+		return fmt.Errorf("resume: %w", err)
+	}
+	path, owner := m.cfg.VsockSocket(jail, jc.UID)
+	if err := guest.Thaw(ctx, path, owner, thawRequest(w)); err != nil {
+		slog.Warn("reconcile workspace: thaw after snapshot", "workspace", w.ID, "err", err)
+	}
+	return nil
 }
 
 // reconcileDropSnapshot is dropSnapshot for reconcile, which logs the
