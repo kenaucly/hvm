@@ -4,9 +4,11 @@
 package scripts_test
 
 import (
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -37,9 +39,42 @@ func runScript(t *testing.T, name string) {
 
 func TestInstallReleasePreflight(t *testing.T) { runScript(t, "install_release_test.sh") }
 
+// statSources stats every file release.sh packs or builds from: each *.go
+// file in the repository, go.mod, go.sum, contrib/hvmd.service and
+// docs/INSTALL.md. go test's cache then reruns TestRelease when a source
+// changes. It skips dist/ and .git/.
+func statSources(t *testing.T) {
+	t.Helper()
+	for _, name := range []string{"go.mod", "go.sum", "contrib/hvmd.service", "docs/INSTALL.md"} {
+		if _, err := os.Stat(filepath.Join("..", name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err := filepath.WalkDir("..", func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if path == filepath.Join("..", "dist") || path == filepath.Join("..", ".git") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if strings.HasSuffix(path, ".go") {
+			_, err := os.Stat(path)
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRelease(t *testing.T) {
 	if testing.Short() {
 		t.Skip("cross-builds seven binaries")
 	}
+	statSources(t)
 	runScript(t, "release_test.sh")
 }

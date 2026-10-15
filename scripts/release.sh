@@ -15,7 +15,7 @@ case $version in
 	exit 1
 	;;
 esac
-[ -f go.mod ] || { echo 'release: run from the repository root' >&2; exit 1; }
+grep -qx 'module github.com/kenaucly/hvm' go.mod 2>/dev/null || { echo 'release: run from the repository root' >&2; exit 1; }
 dist=${DIST:-dist}
 mkdir -p "$dist"
 stage=$dist/hvm-$version

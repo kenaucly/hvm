@@ -1,8 +1,8 @@
 #!/bin/sh
 # Tests release.sh: it refuses a bad version or a run from outside the
-# repository root before building anything, then packs a vtest release into a
-# temporary DIST and checks the archive names, their contents, modes and
-# owners, SHA256SUMS and the built binaries.
+# repository root, another module's root included, before building anything,
+# then packs a vtest release into a temporary DIST and checks the archive
+# names, their contents, modes and owners, SHA256SUMS and the built binaries.
 set -eu
 LC_ALL=C
 export LC_ALL
@@ -55,6 +55,22 @@ want:
 $(cat "$tmp/want")"
 [ -z "$(ls -A "$away")" ] || fail "outside the repository root: created $(ls -A "$away")"
 [ ! -e "$DIST" ] || fail "outside the repository root: created $DIST"
+
+# 2b. Run from another module's root, release.sh refuses the same way.
+other=$tmp/other
+mkdir "$other"
+echo 'module example.com/other' >"$other/go.mod"
+rc=0
+(cd "$other" && sh "$repo/scripts/release.sh" vtest) >"$tmp/out" 2>"$tmp/err" || rc=$?
+[ "$rc" = 1 ] || fail "another module's root: exit $rc, want 1"
+[ ! -s "$tmp/out" ] || fail "another module's root: unexpected stdout:
+$(cat "$tmp/out")"
+cmp -s "$tmp/err" "$tmp/want" || fail "another module's root: stderr:
+$(cat "$tmp/err")
+want:
+$(cat "$tmp/want")"
+[ "$(ls -A "$other")" = go.mod ] || fail "another module's root: created $(ls -A "$other")"
+[ ! -e "$DIST" ] || fail "another module's root: created $DIST"
 
 # 3. A good version prints the five archive paths in release order.
 sh scripts/release.sh vtest >"$tmp/out" 2>"$tmp/err" || fail "release.sh vtest failed:
