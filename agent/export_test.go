@@ -38,8 +38,8 @@ func NewFSFreezer(sync func(), ioctl func(path string, req uint) error) FSFreeze
 	return FSFreezer{sync: sync, ioctl: ioctl}
 }
 
-// NewOSIdentifier returns an OSIdentifier over root using sethostname and
-// reload in place of the real ones.
-func NewOSIdentifier(root string, sethostname func(name string) error, reload func() error) *OSIdentifier {
-	return &OSIdentifier{root: root, sethostname: sethostname, reload: reload}
+// NewOSIdentifier returns an OSIdentifier over root using kernelHostname,
+// sethostname and reload in place of the real ones.
+func NewOSIdentifier(root string, kernelHostname func() (string, error), sethostname func(name string) error, reload func() error) *OSIdentifier {
+	return &OSIdentifier{root: root, kernelHostname: kernelHostname, sethostname: sethostname, reload: reload}
 }

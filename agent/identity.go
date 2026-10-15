@@ -41,6 +41,8 @@ type Identifier interface {
 type OSIdentifier struct {
 	// root is the tree holding etc, "" meaning /.
 	root string
+	// kernelHostname reads the kernel hostname.
+	kernelHostname func() (string, error)
 	// sethostname sets the kernel hostname.
 	sethostname func(name string) error
 	// reload has networkd reload its configuration.
@@ -48,13 +50,19 @@ type OSIdentifier struct {
 	// hostname is the hostname last applied, else the boot hostname once
 	// Hostname has read it.
 	hostname atomic.Pointer[string]
+	// reloadOwed is set when the network file was written and cleared once
+	// a reload succeeded, so a resent Setup that finds the files equal
+	// still reloads after a failure its host never heard of. setupMu
+	// guards it.
+	reloadOwed bool
 }
 
 // Apply renders id with storage.IdentityFiles and writes each file but
 // etc/machine-id whose current content differs, replacing whatever is
 // there with a regular file as Finalize does. It then calls sethostname
-// when etc/hostname changed and reload when the network file changed. It
-// holds setupMu, as Mount and WriteSecrets do.
+// when etc/hostname changed or the kernel hostname differs from id's, and
+// reload when the network file changed or an earlier reload after its
+// write failed. It holds setupMu, as Mount and WriteSecrets do.
 func (o *OSIdentifier) Apply(id wire.Identity) error {
 	setupMu.Lock()
 	defer setupMu.Unlock()
@@ -66,7 +74,10 @@ func (o *OSIdentifier) Apply(id wire.Identity) error {
 	if err != nil {
 		return fmt.Errorf("identity: bad gateway %q", id.Gateway)
 	}
-	sethostname, reload := o.sethostname, o.reload
+	kernelHostname, sethostname, reload := o.kernelHostname, o.sethostname, o.reload
+	if kernelHostname == nil {
+		kernelHostname = os.Hostname
+	}
 	if sethostname == nil {
 		sethostname = setHostname
 	}
@@ -83,7 +94,7 @@ func (o *OSIdentifier) Apply(id wire.Identity) error {
 	}
 	defer root.Close()
 
-	var hostnameChanged, networkChanged bool
+	var hostnameChanged bool
 	files := storage.IdentityFiles(storage.GuestIdentity{Hostname: id.Hostname, Addr: addr, Gateway: gw, DNS: id.DNS})
 	for _, f := range files {
 		if f.Rel == machineIDFile {
@@ -101,20 +112,24 @@ func (o *OSIdentifier) Apply(id wire.Identity) error {
 		case hostnameFile:
 			hostnameChanged = true
 		case networkFile:
-			networkChanged = true
+			o.reloadOwed = true
 		}
 	}
-	if hostnameChanged {
+	// The kernel hostname is checked too: an earlier Apply may have written
+	// etc/hostname and failed before setting it, and a resumed snapshot
+	// keeps the kernel's name whatever the disk says.
+	if kernel, err := kernelHostname(); hostnameChanged || err != nil || kernel != id.Hostname {
 		if err := sethostname(id.Hostname); err != nil {
 			return fmt.Errorf("identity: sethostname: %w", err)
 		}
 	}
 	name := id.Hostname
 	o.hostname.Store(&name)
-	if networkChanged {
+	if o.reloadOwed {
 		if err := reload(); err != nil {
 			return fmt.Errorf("identity: networkctl reload: %w", err)
 		}
+		o.reloadOwed = false
 	}
 	return nil
 }
@@ -125,7 +140,11 @@ func (o *OSIdentifier) Hostname() string {
 	if p := o.hostname.Load(); p != nil {
 		return *p
 	}
-	name, _ := os.Hostname()
+	kernelHostname := o.kernelHostname
+	if kernelHostname == nil {
+		kernelHostname = os.Hostname
+	}
+	name, _ := kernelHostname()
 	o.hostname.CompareAndSwap(nil, &name)
 	return *o.hostname.Load()
 }

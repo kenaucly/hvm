@@ -57,27 +57,45 @@ func rewritten(t *testing.T, root string) []string {
 	return out
 }
 
-// identitySeams counts the calls of an OSIdentifier's sethostname and
-// reload, failing reload with reloadErr when it is set.
+// identitySeams stands in for the kernel hostname, "demo" unless kernel is
+// set, which sethostname changes, and counts the calls of an OSIdentifier's
+// sethostname and reload, failing the next reloadFails reloads with
+// reloadErr, or all of them when reloadFails is 0.
 type identitySeams struct {
-	hostnames []string
-	reloads   int
-	reloadErr error
+	kernel      string
+	hostnames   []string
+	reloads     int
+	reloadErr   error
+	reloadFails int
 }
 
 func (s *identitySeams) identifier(root string) *agent.OSIdentifier {
+	if s.kernel == "" {
+		s.kernel = "demo"
+	}
 	return agent.NewOSIdentifier(root,
-		func(name string) error { s.hostnames = append(s.hostnames, name); return nil },
-		func() error { s.reloads++; return s.reloadErr })
+		func() (string, error) { return s.kernel, nil },
+		func(name string) error { s.hostnames = append(s.hostnames, name); s.kernel = name; return nil },
+		func() error {
+			s.reloads++
+			if s.reloadErr == nil {
+				return nil
+			}
+			if s.reloadFails > 0 {
+				s.reloadFails--
+				if s.reloadFails == 0 {
+					defer func() { s.reloadErr = nil }()
+				}
+			}
+			return s.reloadErr
+		})
 }
 
 func TestOSIdentifierWritesOnlyChangedFiles(t *testing.T) {
 	root := identityRoot(t)
 	seams := &identitySeams{}
 	idf := seams.identifier(root)
-	boot, err := os.Hostname()
-	require.NoError(t, err)
-	assert.Equal(t, boot, idf.Hostname(), "before any Apply, the boot hostname")
+	assert.Equal(t, "demo", idf.Hostname(), "before any Apply, the boot hostname")
 
 	demo := wire.Identity{Hostname: "demo", Address: "172.16.0.2/30", Gateway: "172.16.0.1", DNS: []string{"1.1.1.1"}}
 	require.NoError(t, idf.Apply(demo))
@@ -109,6 +127,32 @@ func TestOSIdentifierWritesOnlyChangedFiles(t *testing.T) {
 	machineID, err := os.ReadFile(filepath.Join(root, "etc", "machine-id"))
 	require.NoError(t, err)
 	assert.Equal(t, "0123456789abcdef0123456789abcdef\n", string(machineID), "machine-id is never touched, though it differs")
+}
+
+// TestOSIdentifierRetriesOwedWork pins that a resent Setup redoes what an
+// earlier Apply wrote the files for but did not finish: a failed reload is
+// owed until one succeeds, and a kernel hostname that differs is set even
+// when etc/hostname already matches, as after a failure past its write or
+// on a resumed snapshot.
+func TestOSIdentifierRetriesOwedWork(t *testing.T) {
+	root := identityRoot(t)
+	seams := &identitySeams{reloadErr: errors.New("boom"), reloadFails: 1}
+	idf := seams.identifier(root)
+	moved := wire.Identity{Hostname: "demo", Address: "172.16.0.6/30", Gateway: "172.16.0.5", DNS: []string{"1.1.1.1"}}
+	assert.EqualError(t, idf.Apply(moved), "identity: networkctl reload: boom")
+	assert.Equal(t, []string{"etc/systemd/network/10-eth0.network"}, rewritten(t, root))
+	require.NoError(t, idf.Apply(moved))
+	assert.Empty(t, rewritten(t, root), "the files already match")
+	assert.Equal(t, 2, seams.reloads, "the failed reload is retried")
+	require.NoError(t, idf.Apply(moved))
+	assert.Equal(t, 2, seams.reloads, "a reload that succeeded is not owed")
+
+	seams.kernel = "stale"
+	require.NoError(t, idf.Apply(moved))
+	assert.Empty(t, rewritten(t, root))
+	assert.Equal(t, []string{"demo"}, seams.hostnames, "a kernel hostname that differs is set")
+	require.NoError(t, idf.Apply(moved))
+	assert.Equal(t, []string{"demo"}, seams.hostnames, "not again once it matches")
 }
 
 func TestOSIdentifierReplacesSymlink(t *testing.T) {
