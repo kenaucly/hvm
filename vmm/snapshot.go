@@ -3,7 +3,6 @@ package vmm
 import (
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -62,9 +61,11 @@ func PrepareSnapshotDir(j *Jail, uid, gid int) error {
 // SnapshotDir(dir), replacing any previous one, making the directory 0700 and
 // each file 0600, all owned by root when running as root. Each file is
 // renamed, or copied when the rename crosses filesystems. Anything but a
-// regular file at either jail path fails with "<name>: not a regular file";
-// a symlink is never followed. On any failure SnapshotDir(dir) is removed. On
-// success the emptied root/snapshot is removed too, best effort: a failure
+// regular file at either jail path fails with "<name>: not a regular file",
+// and a file with more than one link with "<name>: hard linked"; a symlink is
+// never followed. The files and the directory are fsynced before it returns.
+// On any failure SnapshotDir(dir) is removed. On success the emptied
+// root/snapshot is removed too, best effort: a failure
 // there is ignored, since the snapshot is complete by then and removing the
 // jail removes the directory anyway. It returns ErrInvalidJail, touching
 // nothing, for a Jail RemoveJail would refuse.
@@ -98,6 +99,9 @@ func TakeSnapshot(j *Jail, dir string) (err error) {
 			return err
 		}
 	}
+	if err := syncDir(out); err != nil {
+		return fmt.Errorf("sync snapshot dir: %w", err)
+	}
 	_ = removeAll(jailSnapshotDir(j))
 	return nil
 }
@@ -105,6 +109,20 @@ func TakeSnapshot(j *Jail, dir string) (err error) {
 // removeAll is os.RemoveAll for TakeSnapshot's final removal, a variable so
 // that tests can make it fail.
 var removeAll = os.RemoveAll
+
+// syncDir fsyncs the directory at path so that the entries in it are
+// durable; a variable so that tests can make it fail.
+var syncDir = func(path string) error {
+	d, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	if err := d.Sync(); err != nil {
+		d.Close()
+		return err
+	}
+	return d.Close()
+}
 
 // PlaceSnapshot links, or copies across filesystems, SnapshotFiles(dir) into
 // j's root/snapshot, made afresh as PrepareSnapshotDir does, and hands the
@@ -144,6 +162,9 @@ func moveOut(src, dst, name string) error {
 	if !info.Mode().IsRegular() {
 		return notRegular(name)
 	}
+	if err := oneLink(info, name); err != nil {
+		return err
+	}
 	err = renameFile(src, dst)
 	if errors.Is(err, syscall.EXDEV) {
 		if err := copyRegular(src, dst, name); err != nil {
@@ -169,7 +190,11 @@ func copyRegular(src, dst, name string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(out, in); err != nil {
+	if err := copySparse(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	if err := out.Sync(); err != nil {
 		out.Close()
 		return err
 	}
@@ -178,7 +203,8 @@ func copyRegular(src, dst, name string) error {
 
 // settle makes path, which must be a regular file, mode 0600 and, when
 // running as root, owned by root, through the open file so that nothing
-// swapped in at path is followed.
+// swapped in at path is followed, and fsyncs it so that the new mode and
+// owner, and a copy's data, are durable.
 func settle(path, name string) error {
 	f, err := openRegular(path, name)
 	if err != nil {
@@ -193,12 +219,12 @@ func settle(path, name string) error {
 			return err
 		}
 	}
-	return nil
+	return f.Sync()
 }
 
 // openRegular opens path for reading with O_NOFOLLOW and O_NONBLOCK and
 // returns "<name>: not a regular file" for a symlink or anything else but a
-// regular file.
+// regular file, and "<name>: hard linked" for one with more than one link.
 func openRegular(path, name string) (*os.File, error) {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if errors.Is(err, syscall.ELOOP) {
@@ -216,9 +242,29 @@ func openRegular(path, name string) (*os.File, error) {
 		f.Close()
 		return nil, notRegular(name)
 	}
+	if err := oneLink(info, name); err != nil {
+		f.Close()
+		return nil, err
+	}
 	return f, nil
 }
 
 func notRegular(name string) error {
 	return fmt.Errorf("%s: not a regular file", name)
+}
+
+// oneLink returns "<name>: hard linked" when info is a file with more than
+// one link, so that a move never takes one name of a file still reachable at
+// another path. The files TakeSnapshot moves always have one link:
+// PlaceSnapshot hard-links <dir>/snapshot/* into the jail at a resume, but
+// PrepareSnapshotDir makes the jail's snapshot/ afresh before the next create
+// and TakeSnapshot removes the old <dir>/snapshot before the move; a renamed
+// file keeps its single link and a copy is a new file. When info carries no
+// Stat_t it returns nil.
+func oneLink(info os.FileInfo, name string) error {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || st.Nlink == 1 {
+		return nil
+	}
+	return fmt.Errorf("%s: hard linked", name)
 }

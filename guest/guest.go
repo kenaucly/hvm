@@ -294,9 +294,9 @@ func (e *SetupError) Error() string { return e.Message }
 // <type>" on anything else. ctx's cancellation ends the wait with ctx's
 // error.
 func Setup(ctx context.Context, socketPath string, uid int, req wire.Setup) error {
-	msg, err := dialRequest(ctx, socketPath, uid, wire.TypeSetup, req, "setup", replyTimeout)
-	if msg != nil {
-		return &SetupError{Message: *msg}
+	msg, refused, err := dialRequest(ctx, socketPath, uid, wire.TypeSetup, req, "setup", replyTimeout)
+	if refused {
+		return &SetupError{Message: msg}
 	}
 	return err
 }
@@ -315,9 +315,9 @@ func (e *FreezeError) Error() string { return e.Message }
 // cancellation ends the wait with ctx's error. The Dial and the Hello keep
 // their 5 s.
 func Freeze(ctx context.Context, socketPath string, uid int, req wire.Freeze) error {
-	msg, err := dialRequest(ctx, socketPath, uid, wire.TypeFreeze, req, "freeze", freezeTimeout)
-	if msg != nil {
-		return &FreezeError{Message: *msg}
+	msg, refused, err := dialRequest(ctx, socketPath, uid, wire.TypeFreeze, req, "freeze", freezeTimeout)
+	if refused {
+		return &FreezeError{Message: msg}
 	}
 	return err
 }
@@ -334,35 +334,35 @@ func (e *ThawError) Error() string { return e.Message }
 // Error, "thaw: expected done, got <type>" on anything else. ctx's
 // cancellation ends the wait with ctx's error.
 func Thaw(ctx context.Context, socketPath string, uid int, req wire.Thaw) error {
-	msg, err := dialRequest(ctx, socketPath, uid, wire.TypeThaw, req, "thaw", replyTimeout)
-	if msg != nil {
-		return &ThawError{Message: *msg}
+	msg, refused, err := dialRequest(ctx, socketPath, uid, wire.TypeThaw, req, "thaw", replyTimeout)
+	if refused {
+		return &ThawError{Message: msg}
 	}
 	return err
 }
 
-// dialRequest is Dial, Hello, oneRequest under budget, Close. It returns the
-// agent's message when the answer is Error, nil and nil when it is Done, and
-// an error otherwise: Dial's and Hello's as they are, the others prefixed
-// with what.
-func dialRequest(ctx context.Context, socketPath string, uid int, typ wire.Type, req any, what string, budget time.Duration) (*string, error) {
+// dialRequest is Dial, Hello, oneRequest under budget, Close. refused
+// reports an Error answer, which carries msg; Done is "", false and nil; any
+// other outcome is an error: Dial's and Hello's as they are, the others
+// prefixed with what.
+func dialRequest(ctx context.Context, socketPath string, uid int, typ wire.Type, req any, what string, budget time.Duration) (msg string, refused bool, err error) {
 	conn, err := Dial(ctx, socketPath, uid, wire.Port)
 	if err != nil {
-		return nil, err
+		return "", false, err
 	}
 	defer conn.Close()
 	if _, err := Hello(ctx, conn); err != nil {
-		return nil, err
+		return "", false, err
 	}
 	f, err := oneRequest(ctx, conn, typ, req, what, budget)
 	if err != nil || f.Type == wire.TypeDone {
-		return nil, err
+		return "", false, err
 	}
 	var e wire.Error
 	if err := f.Unmarshal(&e); err != nil {
-		return nil, fmt.Errorf("%s: %w", what, err)
+		return "", false, fmt.Errorf("%s: %w", what, err)
 	}
-	return &e.Message, nil
+	return e.Message, true, nil
 }
 
 // oneRequest sends req as a frame of type typ on conn, past its Hello, and

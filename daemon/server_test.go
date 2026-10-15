@@ -426,14 +426,16 @@ func TestSuspendErrorMapping(t *testing.T) {
 		{fmt.Errorf("%w: demo", manager.ErrBusy), 409},
 		{store.ErrNotFound, 404},
 	} {
-		c := serve(t, &fakeManager{suspend: func(int, string) (api.Workspace, error) {
-			return api.Workspace{}, tc.err
-		}})
-		resp, err := c.Post("http://hvmd/v1/workspaces/demo/suspend", "", nil)
-		require.NoError(t, err)
-		defer resp.Body.Close()
-		assert.Equal(t, tc.status, resp.StatusCode, tc.err)
-		assert.Equal(t, tc.err.Error(), decodeError(t, resp))
+		t.Run(fmt.Sprint(tc.status), func(t *testing.T) {
+			c := serve(t, &fakeManager{suspend: func(int, string) (api.Workspace, error) {
+				return api.Workspace{}, tc.err
+			}})
+			resp, err := c.Post("http://hvmd/v1/workspaces/demo/suspend", "", nil)
+			require.NoError(t, err)
+			defer resp.Body.Close()
+			assert.Equal(t, tc.status, resp.StatusCode, tc.err)
+			assert.Equal(t, tc.err.Error(), decodeError(t, resp))
+		})
 	}
 }
 

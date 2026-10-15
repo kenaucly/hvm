@@ -132,6 +132,78 @@ func TestTakeSnapshotCopyRefusesSymlinkAndFIFO(t *testing.T) {
 	assertUntouched(t, target)
 }
 
+func TestTakeSnapshotDirSyncFailureRemovesSnapshot(t *testing.T) {
+	orig := syncDir
+	t.Cleanup(func() { syncDir = orig })
+	var synced string
+	syncDir = func(path string) error {
+		synced = path
+		return syscall.EIO
+	}
+	j := snapshotJail(t)
+	dir := t.TempDir()
+	writeJailSnapshot(t, j)
+
+	assert.EqualError(t, TakeSnapshot(j, dir), "sync snapshot dir: input/output error")
+	assert.Equal(t, SnapshotDir(dir), synced)
+	assert.NoDirExists(t, SnapshotDir(dir))
+}
+
+func TestTakeSnapshotRefusesHardLink(t *testing.T) {
+	orig := renameFile
+	t.Cleanup(func() { renameFile = orig })
+	for _, exdev := range []bool{false, true} {
+		renameFile = orig
+		if exdev {
+			renameFile = func(oldpath, newpath string) error {
+				return &os.LinkError{Op: "rename", Old: oldpath, New: newpath, Err: syscall.EXDEV}
+			}
+		}
+		j := snapshotJail(t)
+		dir := t.TempDir()
+		writeJailSnapshot(t, j)
+		state := filepath.Join(j.Root, SnapshotStateInJail)
+		if err := os.Link(state, filepath.Join(j.Root, "other")); err != nil {
+			t.Skipf("link: %v", err)
+		}
+
+		assert.EqualError(t, TakeSnapshot(j, dir), "vmstate: hard linked", "exdev %v", exdev)
+		assert.NoDirExists(t, SnapshotDir(dir), "exdev %v", exdev)
+		for in, want := range map[string]string{SnapshotStateInJail: "state", SnapshotMemoryInJail: "memory"} {
+			got, err := os.ReadFile(filepath.Join(j.Root, in))
+			require.NoError(t, err, "exdev %v", exdev)
+			assert.Equal(t, want, string(got), "exdev %v", exdev)
+		}
+		got, err := os.ReadFile(filepath.Join(j.Root, "other"))
+		require.NoError(t, err)
+		assert.Equal(t, "state", string(got))
+	}
+}
+
+func TestTakeSnapshotCopyRefusesHardLinkAfterCheck(t *testing.T) {
+	// The copy fallback meets a hard link made after the Lstat check and
+	// must refuse it on the open file.
+	orig := renameFile
+	t.Cleanup(func() { renameFile = orig })
+	j := snapshotJail(t)
+	dir := t.TempDir()
+	writeJailSnapshot(t, j)
+	memory := filepath.Join(j.Root, SnapshotMemoryInJail)
+	var linkErr error
+	renameFile = func(oldpath, newpath string) error {
+		if oldpath == memory {
+			linkErr = os.Link(memory, filepath.Join(j.Root, "other"))
+		}
+		return &os.LinkError{Op: "rename", Old: oldpath, New: newpath, Err: syscall.EXDEV}
+	}
+	err := TakeSnapshot(j, dir)
+	if linkErr != nil {
+		t.Skipf("link: %v", linkErr)
+	}
+	assert.EqualError(t, err, "memory: hard linked")
+	assert.NoDirExists(t, SnapshotDir(dir))
+}
+
 func TestPlaceSnapshotLinksOrCopies(t *testing.T) {
 	orig := linkFile
 	t.Cleanup(func() { linkFile = orig })

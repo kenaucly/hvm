@@ -32,11 +32,7 @@ const (
 // test ends.
 func NewMachine(t testing.TB) *Server {
 	t.Helper()
-	s := start(t, machine)
-	s.mu.Lock()
-	s.state = notStarted
-	s.mu.Unlock()
-	return s
+	return start(t, machine, notStarted)
 }
 
 // State returns the state of a Server from NewMachine: "Not started",

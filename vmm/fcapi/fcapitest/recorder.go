@@ -70,15 +70,15 @@ func NewRecorderBody(t testing.TB, status int, body string) *Server {
 // the test ends.
 func NewRecorderFunc(t testing.TB, h http.HandlerFunc) *Server {
 	t.Helper()
-	return start(t, func(_ *Server, w http.ResponseWriter, r *http.Request, _ string) { h(w, r) })
+	return start(t, func(_ *Server, w http.ResponseWriter, r *http.Request, _ string) { h(w, r) }, "")
 }
 
-// start starts a Server that records each request and answers it as Refuse
-// says or, for any other request, through h, which receives the request
-// body already read.
-func start(t testing.TB, h func(s *Server, w http.ResponseWriter, r *http.Request, body string)) *Server {
+// start starts a Server in the given state that records each request and
+// answers it as Refuse says or, for any other request, through h, which
+// receives the request body already read.
+func start(t testing.TB, h func(s *Server, w http.ResponseWriter, r *http.Request, body string), state string) *Server {
 	t.Helper()
-	s := &Server{Socket: filepath.Join(t.TempDir(), "fc.sock"), t: t}
+	s := &Server{Socket: filepath.Join(t.TempDir(), "fc.sock"), t: t, state: state}
 	ln, err := net.Listen("unix", s.Socket)
 	if err != nil {
 		t.Fatalf("fcapitest: listen on %s: %v", s.Socket, err)
