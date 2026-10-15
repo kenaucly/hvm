@@ -267,7 +267,7 @@ and point the editor's remote-SSH feature at `demo.default.hvm`.
 | --- | --- | --- |
 | `--socket` | `/run/hvm/hvmd.sock` | the API socket |
 | `--data-dir` | `/var/lib/hvm` | database, keys, root disks, logs |
-| `--jailer-dir` | `/srv/jailer` | the jailer's chroot base; must be on the same filesystem as `--data-dir` |
+| `--jailer-dir` | `/srv/jailer` | the jailer's chroot base; must be on the same filesystem and mount as `--data-dir`, not mounted `nodev` |
 | `--kernel` | `/opt/hvm/vmlinux` | guest kernel |
 | `--firecracker`, `--jailer` | under `/opt/hvm/bin` | the binaries fetched in step 3 or by the release installer |
 | `--agent` | `/opt/hvm/bin/hvm-agent` | the guest agent baked into every image |
@@ -279,12 +279,21 @@ and point the editor's remote-SSH feature at `demo.default.hvm`.
 
 Each workspace's root and data disks are hard-linked from `--data-dir` into
 its jail under `--jailer-dir`, never copied, so the two directories must be
-on one filesystem. On a host where they are not, `/var` on its own partition
-for instance, `hvm start` fails with
+on one filesystem, and on the same mount of it: a bind mount does not do.
+That filesystem must not be mounted `nodev`, since the jailer creates
+`/dev/kvm` and `/dev/net/tun` in each jail. On a host where the two differ,
+`/var` on its own partition for instance, `hvm start` fails with
 `prepare jail: rootfs.ext4: jail and disks on different filesystems; put --jailer-dir on the filesystem of --data-dir`
 and the workspace is left as it was; set `--jailer-dir` to a directory on the
 data directory's filesystem, such as `/var/lib/hvm-jailer`, which hvmd
 creates when it next starts a workspace.
+
+Change `--jailer-dir` only with no workspace running: stop them first;
+suspended ones are fine, their jail is already gone. hvmd looks for a
+running workspace's jail under the new base, so a restart with a changed
+`--jailer-dir` kills every running workspace, recording it stopped with
+`api socket unreachable`, and leaves its old jail under the previous base,
+to be removed by hand.
 
 To change them, override the unit's command line with a drop-in rather than
 editing the installed unit file, which the next `install.sh` replaces:
@@ -301,7 +310,8 @@ ExecStart=/opt/hvm/bin/hvmd --max-workspaces 4 --max-memory-mib 8192
 
 then `sudo systemctl restart hvmd`. Restarting hvmd does not touch running
 workspaces; they are separate systemd units (`hvm-vm-<id>.service`) and are
-re-adopted when hvmd comes back.
+re-adopted when hvmd comes back. A changed `--jailer-dir` is the exception:
+stop the workspaces first, as above.
 
 Resource defaults per workspace (2 vCPUs, 2048 MiB, 10 GiB disk) are set in
 each workspace's `hvm.yaml` under `resources`, not on the daemon.
@@ -396,6 +406,15 @@ cases run `hvm rebuild -f hvm.yaml` on the stopped workspace, with the YAML it
 was created from; the rebuild bakes the current agent and gives it a host key
 when it has none.
 
+A host whose `/srv/jailer` is on another filesystem than `/var/lib/hvm`
+refuses every start after upgrading past v0.2.0, with
+`jail and disks on different filesystems`. Such a host copied the disks into
+the jail before, so the writes made since each start were lost at the stop;
+a workspace running at the upgrade holds its writes since its start in that
+copy only, and loses them at its stop too, so have its owner save what
+matters out of it first. Stop its workspaces, set `--jailer-dir` on the data
+directory's filesystem as in Daemon configuration, then restart hvmd.
+
 Firecracker and the kernel are upgraded by re-running the two fetch scripts,
 from the release directory or from the repository:
 
@@ -450,8 +469,9 @@ are theirs to delete.
   that masks or removes `ssh.service` cannot be used with `hvm ssh`.
 - **`hvm start` fails with `jail and disks on different filesystems`.**
   `--jailer-dir`, `/srv/jailer` by default, is on another filesystem than
-  `--data-dir`; set `--jailer-dir` on the data directory's filesystem as in
-  Daemon configuration and restart hvmd.
+  `--data-dir`, or on another mount of it, a bind mount included. Stop the
+  running workspaces, set `--jailer-dir` on the data directory's filesystem,
+  not mounted `nodev`, as in Daemon configuration and restart hvmd.
 - **`hvm start` fails with `workspace has no host key; run hvm rebuild`.** The
   workspace predates phase 4a-2; `hvm rebuild -f hvm.yaml` gives it one. See
   Upgrading.

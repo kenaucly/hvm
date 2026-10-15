@@ -716,14 +716,18 @@ Measured in phase 1 on the development KVM host (Firecracker v1.17.0, kernel
   snapshot only on `tsc`; check
   `/sys/devices/system/clocksource/clocksource0/current_clocksource`.
 - A resumed workspace's jail keeps its snapshot's memory file, up to the
-  VM's memory size of disk under `/srv/jailer`, until the next stop.
+  VM's memory size of disk under `--jailer-dir`, until the next stop.
 - `--jailer-dir`, `/srv/jailer` by default, must be on the filesystem of
-  `--data-dir`, since the root and data disks are hard-linked into the jail,
-  never copied. On a host where the two differ, `/var` on its own partition
-  for instance, `hvm start` refuses with
+  `--data-dir`, and on the same mount of it, not a bind mount, since the
+  root and data disks are hard-linked into the jail, never copied. On a host
+  where the two differ, `/var` on its own partition for instance,
+  `hvm start` refuses with
   `prepare jail: rootfs.ext4: jail and disks on different filesystems; put --jailer-dir on the filesystem of --data-dir`,
-  leaving the workspace as it was; restart hvmd with a `--jailer-dir` on that
-  filesystem, such as `/var/lib/hvm-jailer`.
+  leaving the workspace as it was. Stop every running workspace, suspended
+  ones may stay, then restart hvmd with a `--jailer-dir` on that filesystem,
+  such as `/var/lib/hvm-jailer`. A workspace still running at that restart
+  is killed, recorded stopped with `api socket unreachable`, and its old jail
+  under the previous base must be removed by hand.
 - The data mount is frozen while a workspace is suspended. A suspend whose
   freeze does not answer within 60 s, the guest's `sync` included, is
   abandoned with the workspace running, and hvmd thaws the mount, but a thaw

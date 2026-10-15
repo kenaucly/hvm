@@ -153,7 +153,7 @@ All without root, KVM or Docker, with `-race`:
 - `client`: Credit after a non-nil stdin hit EOF; cancel while `sendStdin` waits for credit; `writeBuildBody`'s doc comment reflowed.
 - `daemon`: an over-limit secrets body is 400; exact messages with `Equal`.
 - `store`: `UpdateSpec` leaves name, state, idx and image tag untouched; `TestSecretsRoundTrip` split into subtests.
-- `vmm`: the data disk copy fallback when the link fails; a missing data path gives `place data disk in jail:`; the no-data-disk assertion on a fresh chroot base.
+- `vmm`: the data disk copy fallback when the link fails; a missing data path gives `place data disk in jail:`; the no-data-disk assertion on a fresh chroot base. Amended in 5a: the disks are only ever hard-linked into the jail and a jail on another filesystem is refused at start, so the copy fallback test became the refusal tests.
 - Flakes: `TestExecLostConnectionExits125`'s stub reads to `StdinEOF` before closing, so Linux never resets the socket with unread data; `expectEOF` in `agent/connect_test.go` treats `io.ErrClosedPipe` from `SetReadDeadline` as the end it waits for. Each passes `-count=500 -race`.
 - `scripts`: the module-line guard refuses a `go.mod` naming another module.
 
