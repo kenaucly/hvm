@@ -218,6 +218,10 @@ Decided during implementation:
   than failing with `workspace is suspended`.
 - `hvm rm` removes a suspended workspace without `--force`, as a stopped
   one.
+- The root and data disks are only ever hard-linked into the jail, never
+  copied, since a copy lost the guest's writes when the jail was removed; a
+  jail on another filesystem than `--data-dir` is refused at start, and
+  hvmd's new `--jailer-dir` names the chroot base.
 
 ### 5: later
 

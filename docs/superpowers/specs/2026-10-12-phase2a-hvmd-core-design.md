@@ -71,7 +71,7 @@ Filesystem, under `--data-dir` (default `/var/lib/hvm`):
 - `hvm.db`
 - `vms/<id>/rootfs.ext4` (0600), `console.log` (0600, written by the unit), `firecracker.log` (copied out of the jail at stop), `build/` (exists only during create)
 - `--socket` default `/run/hvm/hvmd.sock`, mode 0666, directory `/run/hvm` 0755
-- Jails under `vmm.DefaultChrootBase` (`/srv/jailer/firecracker/<id>/root/`) while running
+- Jails under `vmm.DefaultChrootBase` (`/srv/jailer/firecracker/<id>/root/`) while running. Amended in 5a: the root and data disks are only ever hard-linked into the jail; a jail on another filesystem than the data directory is refused at start with `prepare jail: rootfs.ext4: jail and disks on different filesystems; put --jailer-dir on the filesystem of --data-dir`, and hvmd's `--jailer-dir` names the chroot base.
 
 ## Lifecycle
 

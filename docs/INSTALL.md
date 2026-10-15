@@ -267,6 +267,7 @@ and point the editor's remote-SSH feature at `demo.default.hvm`.
 | --- | --- | --- |
 | `--socket` | `/run/hvm/hvmd.sock` | the API socket |
 | `--data-dir` | `/var/lib/hvm` | database, keys, root disks, logs |
+| `--jailer-dir` | `/srv/jailer` | the jailer's chroot base; must be on the same filesystem as `--data-dir` |
 | `--kernel` | `/opt/hvm/vmlinux` | guest kernel |
 | `--firecracker`, `--jailer` | under `/opt/hvm/bin` | the binaries fetched in step 3 or by the release installer |
 | `--agent` | `/opt/hvm/bin/hvm-agent` | the guest agent baked into every image |
@@ -275,6 +276,15 @@ and point the editor's remote-SSH feature at `demo.default.hvm`.
 | `--max-workspaces`, `--max-vcpus`, `--max-memory-mib`, `--max-disk-gib` | unlimited | per-user quotas, counting stopped workspaces too |
 | `--max-snapshot-gib` | the value of `--max-disk-gib` | GiB of memory one user's suspended workspaces may hold on disk; 0 for unlimited |
 | `--max-sessions` | 32 | open exec, ssh and forward sessions per user; 0 for unlimited |
+
+Each workspace's root and data disks are hard-linked from `--data-dir` into
+its jail under `--jailer-dir`, never copied, so the two directories must be
+on one filesystem. On a host where they are not, `/var` on its own partition
+for instance, `hvm start` fails with
+`prepare jail: rootfs.ext4: jail and disks on different filesystems; put --jailer-dir on the filesystem of --data-dir`
+and the workspace is left as it was; set `--jailer-dir` to a directory on the
+data directory's filesystem, such as `/var/lib/hvm-jailer`, which hvmd
+creates when it next starts a workspace.
 
 To change them, override the unit's command line with a drop-in rather than
 editing the installed unit file, which the next `install.sh` replaces:
@@ -413,7 +423,7 @@ hvm ls                                             # root sees every user's work
 hvm rm --force --owner UID NAME                    # for each one; --force stops it first
 systemctl disable --now hvmd
 rm /etc/systemd/system/hvmd.service && systemctl daemon-reload
-rm -rf /opt/hvm /usr/local/bin/hvm /var/lib/hvm /srv/jailer/firecracker
+rm -rf /opt/hvm /usr/local/bin/hvm /var/lib/hvm /srv/jailer/firecracker   # or your --data-dir and --jailer-dir
 nft delete table ip hvm
 iptables -D DOCKER-USER -i hvm+ -j ACCEPT
 iptables -D DOCKER-USER -o hvm+ -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
@@ -438,6 +448,10 @@ are theirs to delete.
 - **`hvm start` fails with `agent: sshd did not answer within 30s`.** The
   image's sshd never came up. `hvm logs demo` shows the boot; a custom image
   that masks or removes `ssh.service` cannot be used with `hvm ssh`.
+- **`hvm start` fails with `jail and disks on different filesystems`.**
+  `--jailer-dir`, `/srv/jailer` by default, is on another filesystem than
+  `--data-dir`; set `--jailer-dir` on the data directory's filesystem as in
+  Daemon configuration and restart hvmd.
 - **`hvm start` fails with `workspace has no host key; run hvm rebuild`.** The
   workspace predates phase 4a-2; `hvm rebuild -f hvm.yaml` gives it one. See
   Upgrading.

@@ -46,10 +46,11 @@ enables and restarts the unit. Re-run it to upgrade. `hvmd`'s log is in the
 journal: `journalctl -u hvmd`.
 
 `hvmd` flags, all optional: `--socket` (`/run/hvm/hvmd.sock`), `--data-dir`
-(`/var/lib/hvm`), `--kernel` (`/opt/hvm/vmlinux`), `--firecracker` and
-`--jailer` (under `/opt/hvm/bin`), `--agent` (`/opt/hvm/bin/hvm-agent`, the
-guest agent baked into every image at create; hvmd refuses to start without
-it), `--poll-interval` (`2s`, how often running
+(`/var/lib/hvm`), `--jailer-dir` (`/srv/jailer`, the jailer's chroot base, on
+the filesystem of `--data-dir`), `--kernel` (`/opt/hvm/vmlinux`),
+`--firecracker` and `--jailer` (under `/opt/hvm/bin`), `--agent`
+(`/opt/hvm/bin/hvm-agent`, the guest agent baked into every image at create;
+hvmd refuses to start without it), `--poll-interval` (`2s`, how often running
 VMs are checked), `--max-context` (1 GiB, the build context limit) and the
 per-user quotas `--max-workspaces`, `--max-vcpus`, `--max-memory-mib` and
 `--max-disk-gib` (all unlimited by default). A workspace quota counts every
@@ -452,10 +453,11 @@ sshd's PATH gives `hvm: hvm is not installed on box`.
   memory file as large as the VM's memory and holding the guest's RAM.
 - `/run/hvm/hvmd.sock` (0666; every request is authorised by the caller's uid).
 - One transient unit per running VM, `hvm-vm-<id>.service`, outside hvmd's
-  cgroup, with its jail under `/srv/jailer/firecracker/<id>/` and its vsock
-  socket `root/run/vsock.socket`, and a tap device `hvm<index>`. The jail of
-  a resumed VM also holds the snapshot it came from, `root/snapshot/vmstate`
-  and `memory`, until the workspace stops.
+  cgroup, with its jail under `/srv/jailer/firecracker/<id>/`, `/srv/jailer`
+  being `--jailer-dir`, the workspace's disks hard-linked into its `root/`
+  and its vsock socket `root/run/vsock.socket`, and a tap device
+  `hvm<index>`. The jail of a resumed VM also holds the snapshot it came
+  from, `root/snapshot/vmstate` and `memory`, until the workspace stops.
 - `net.ipv4.ip_forward=1` and the nftables table `ip hvm`: a `postrouting`
   chain masquerading `172.16.0.0/16`, a `forward` chain dropping traffic
   between guests and anything new forwarded into a guest, an `input` chain
@@ -715,6 +717,13 @@ Measured in phase 1 on the development KVM host (Firecracker v1.17.0, kernel
   `/sys/devices/system/clocksource/clocksource0/current_clocksource`.
 - A resumed workspace's jail keeps its snapshot's memory file, up to the
   VM's memory size of disk under `/srv/jailer`, until the next stop.
+- `--jailer-dir`, `/srv/jailer` by default, must be on the filesystem of
+  `--data-dir`, since the root and data disks are hard-linked into the jail,
+  never copied. On a host where the two differ, `/var` on its own partition
+  for instance, `hvm start` refuses with
+  `prepare jail: rootfs.ext4: jail and disks on different filesystems; put --jailer-dir on the filesystem of --data-dir`,
+  leaving the workspace as it was; restart hvmd with a `--jailer-dir` on that
+  filesystem, such as `/var/lib/hvm-jailer`.
 - The data mount is frozen while a workspace is suspended. A suspend whose
   freeze does not answer within 60 s, the guest's `sync` included, is
   abandoned with the workspace running, and hvmd thaws the mount, but a thaw
