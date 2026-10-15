@@ -257,7 +257,7 @@ func (m *Manager) build(ctx context.Context, w store.Workspace, dockerfile strin
 		}
 		res.Data = data
 	}
-	if err := storage.MakeExt4(ctx, r, root, res.Rootfs, int64(w.DiskGiB)<<30, storage.RootOptions); err != nil {
+	if err := storage.MakeExt4(ctx, r, root, res.Rootfs, int64(w.DiskGiB)<<30, storage.RootExt4Options()); err != nil {
 		return buildResult{}, true, err
 	}
 	return res, true, nil
@@ -266,11 +266,15 @@ func (m *Manager) build(ctx context.Context, w store.Workspace, dockerfile strin
 // makeDataDisk moves the directory at w.DataMount out of the extracted tree
 // root into work/seed and makes the data disk work/data.ext4 from it,
 // returning its path. A mount path absent from the image gives an empty
-// disk owned by defaultUser.
+// disk owned by defaultUser, looked up only then; a defaultUser missing
+// from the image's passwd is ErrInvalid.
 func (m *Manager) makeDataDisk(ctx context.Context, r run.Runner, w store.Workspace, root, work, defaultUser string) (string, error) {
-	owner, err := storage.LookupUser(root, defaultUser)
-	if err != nil {
-		return "", err
+	owner := func() (string, error) {
+		o, err := storage.LookupUser(root, defaultUser)
+		if errors.Is(err, storage.ErrNoUser) {
+			return "", fmt.Errorf("%w: %w", ErrInvalid, err)
+		}
+		return o, err
 	}
 	seed, err := storage.PrepareSeed(root, filepath.Join(work, "seed"), w.DataMount, owner)
 	if errors.Is(err, storage.ErrSeed) {

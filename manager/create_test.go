@@ -106,6 +106,37 @@ func TestCreateDataSeedsOwnerFromDefaultUser(t *testing.T) {
 		"an absent mount path is owned by the default user")
 }
 
+// passwdWithoutDev is an image tree whose etc/passwd has no dev user.
+func passwdWithoutDev(t *testing.T) string {
+	t.Helper()
+	tree := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(tree, "etc"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(tree, "etc", "passwd"), []byte("root:x:0:0::/root:/bin/sh\n"), 0o644))
+	return tree
+}
+
+func TestCreateMissingUserIsInvalid(t *testing.T) {
+	f := newFixture(t)
+	f.r.tree = passwdWithoutDev(t)
+	f.r.output("docker image inspect", "dev\n")
+	_, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo", Data: &api.DataSpec{Mount: "/srv/data"}}, contextTar(t), io.Discard)
+	assert.ErrorIs(t, err, ErrInvalid)
+	assert.ErrorIs(t, err, storage.ErrNoUser)
+	assert.ErrorContains(t, err, `default user "dev" not found in the image`)
+	_, err = f.st.Get(ctx, 1000, "demo")
+	assert.ErrorIs(t, err, store.ErrNotFound)
+}
+
+func TestCreatePresentMountNeedsNoUser(t *testing.T) {
+	tree := passwdWithoutDev(t)
+	require.NoError(t, os.Mkdir(filepath.Join(tree, "home"), 0o755))
+	f := newFixture(t)
+	f.r.tree = tree
+	f.r.output("docker image inspect", "dev\n")
+	_, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo", Data: &api.DataSpec{Mount: "/home"}}, contextTar(t), io.Discard)
+	require.NoError(t, err, "the mount point's own owner is used, so the user is never looked up")
+}
+
 func TestCreateDataSeedRefusesFile(t *testing.T) {
 	tree := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(tree, "data"), []byte("x"), 0o644))

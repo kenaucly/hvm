@@ -24,8 +24,12 @@ type Ext4Options struct {
 	Owner string // "uid:gid" for -E root_owner
 }
 
-// RootOptions makes a root disk: label hvm-root owned by root.
-var RootOptions = Ext4Options{Label: "hvm-root", Owner: "0:0"}
+// rootOptions is what RootExt4Options returns; unexported so that no
+// caller can change it.
+var rootOptions = Ext4Options{Label: "hvm-root", Owner: "0:0"}
+
+// RootExt4Options makes a root disk: label hvm-root owned by root.
+func RootExt4Options() Ext4Options { return rootOptions }
 
 // DataLabel is the label of every data disk.
 const DataLabel = "hvm-data"

@@ -211,10 +211,13 @@ func RemoveJail(j *Jail) error {
 	return nil
 }
 
+// linkFile is os.Link; tests replace it to take the copy path.
+var linkFile = os.Link
+
 // linkOrCopy hard-links src to dst, falling back to a copy when they are on
 // different filesystems.
 func linkOrCopy(src, dst string) error {
-	err := os.Link(src, dst)
+	err := linkFile(src, dst)
 	if errors.Is(err, syscall.EXDEV) {
 		return copyFile(src, dst)
 	}

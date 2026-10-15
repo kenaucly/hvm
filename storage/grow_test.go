@@ -83,6 +83,14 @@ func TestGrowAcceptsFsckRepairs(t *testing.T) {
 	}
 	f := &run.Fake{Fail: map[string]error{"e2fsck": exitErr(t, 4)}}
 	err := storage.Grow(ctx, f, path, 1<<30)
-	assert.ErrorContains(t, err, "e2fsck "+path+": ")
+	assert.ErrorContains(t, err, "exit status 4")
 	assert.Len(t, f.Calls, 2, "resize2fs is not run")
+}
+
+func TestGrowFsckErrorNamesCommandOnce(t *testing.T) {
+	path := image(t, 1<<29)
+	f := &run.Fake{Fail: map[string]error{"e2fsck": errors.New("boom")}}
+	err := storage.Grow(ctx, f, path, 1<<30)
+	require.Error(t, err)
+	assert.Equal(t, "boom", err.Error(), "run already names the command")
 }

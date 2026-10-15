@@ -102,7 +102,7 @@ func TestResizeFsckFailureKeepsRow(t *testing.T) {
 	n := len(f.r.calls())
 	f.r.fail("e2fsck", exitErr(t, 4))
 	_, err := f.m.Resize(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Resources: res(2, 2048, 12), Data: &api.DataSpec{SizeGiB: api.Int(20)}})
-	assert.ErrorContains(t, err, "e2fsck")
+	assert.EqualError(t, err, "exit status 4")
 	assert.Equal(t, 10, storeRow(t, f, w.ID).DiskGiB)
 	assert.Equal(t, -1, indexOf(f.r.calls()[n:], "resize2fs"))
 }
@@ -116,7 +116,7 @@ func TestResizeRootGrownThenDataFails(t *testing.T) {
 	cs := api.CreateSpec{Name: "demo", Resources: res(2, 2048, 12), Data: &api.DataSpec{SizeGiB: api.Int(30)}}
 	f.r.fail("e2fsck -f -p "+data, exitErr(t, 4))
 	_, err := f.m.Resize(ctx, 1000, "demo", cs)
-	assert.ErrorContains(t, err, "e2fsck "+data+": ")
+	assert.EqualError(t, err, "exit status 4", "run.Exec, not Grow, names the command")
 	assert.Equal(t, before, storeRow(t, f, w.ID), "the row is unchanged")
 	info, err := os.Stat(root)
 	require.NoError(t, err)

@@ -3,6 +3,7 @@ package vmm
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -119,9 +120,42 @@ func TestPrepareJailPlacesDataDisk(t *testing.T) {
 		assertOwner(t, inJail, 10000, 10000)
 	}
 
-	j, err = PrepareJail(JailConfig{ID: "demo", FirecrackerBin: "/x/firecracker", ChrootBase: base, KernelPath: kernel, RootfsPath: rootfs})
+	j, err = PrepareJail(JailConfig{ID: "demo", FirecrackerBin: "/x/firecracker", ChrootBase: t.TempDir(), KernelPath: kernel, RootfsPath: rootfs})
 	require.NoError(t, err)
 	assert.NoFileExists(t, filepath.Join(j.Root, "data.ext4"), "no data disk without DataPath")
+}
+
+func TestPrepareJailCopiesDataDiskWhenLinkFails(t *testing.T) {
+	orig := linkFile
+	t.Cleanup(func() { linkFile = orig })
+	linkFile = func(oldname, newname string) error {
+		return &os.LinkError{Op: "link", Old: oldname, New: newname, Err: syscall.EXDEV}
+	}
+	kernel, rootfs := writeSources(t)
+	data := filepath.Join(filepath.Dir(rootfs), "data.ext4")
+	require.NoError(t, os.WriteFile(data, []byte("data bytes"), 0o600))
+
+	j, err := PrepareJail(JailConfig{ID: "demo", FirecrackerBin: "/x/firecracker", ChrootBase: t.TempDir(), KernelPath: kernel, RootfsPath: rootfs, DataPath: data})
+	require.NoError(t, err)
+	inJail := filepath.Join(j.Root, DataInJail)
+	jailInfo, err := os.Lstat(inJail)
+	require.NoError(t, err)
+	assert.True(t, jailInfo.Mode().IsRegular(), "the copy is a regular file")
+	srcInfo, err := os.Stat(data)
+	require.NoError(t, err)
+	assert.False(t, os.SameFile(srcInfo, jailInfo), "a copy, not a link")
+	got, err := os.ReadFile(inJail)
+	require.NoError(t, err)
+	assert.Equal(t, "data bytes", string(got))
+}
+
+func TestPrepareJailMissingDataDisk(t *testing.T) {
+	kernel, rootfs := writeSources(t)
+	missing := filepath.Join(t.TempDir(), "data.ext4")
+	_, err := PrepareJail(JailConfig{ID: "demo", FirecrackerBin: "/x/firecracker", ChrootBase: t.TempDir(), KernelPath: kernel, RootfsPath: rootfs, DataPath: missing})
+	require.Error(t, err)
+	assert.True(t, strings.HasPrefix(err.Error(), "place data disk in jail:"), err.Error())
+	assert.ErrorIs(t, err, os.ErrNotExist)
 }
 
 func TestPrepareJailLeavesKernelOwnerAlone(t *testing.T) {
