@@ -22,22 +22,19 @@ import (
 func TestPlanUpdate(t *testing.T) {
 	w := store.Workspace{Name: "demo", VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10, DataMount: "/home", DataGiB: 20, DefaultUser: "dev"}
 	sp := specWith(t, "demo", 4, 4096, 12, "/home", 30)
-	u, seed, grow, err := PlanUpdate(w, sp)
+	u, seed, err := PlanUpdate(w, sp)
 	require.NoError(t, err)
 	assert.Equal(t, store.SpecUpdate{VCPUs: 4, MemoryMiB: 4096, DiskGiB: 12, DNS: []string{"1.1.1.1"}, DataMount: "/home", DataGiB: 30, DefaultUser: "dev"}, u)
 	assert.False(t, seed)
-	assert.True(t, grow)
 
-	_, seed, grow, err = PlanUpdate(store.Workspace{Name: "demo", VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10}, sp)
+	_, seed, err = PlanUpdate(store.Workspace{Name: "demo", VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10}, sp)
 	require.NoError(t, err)
 	assert.True(t, seed)
-	assert.False(t, grow)
 
-	u, seed, grow, err = PlanUpdate(w, specWith(t, "demo", 2, 2048, 10, "/work", 20))
+	u, seed, err = PlanUpdate(w, specWith(t, "demo", 2, 2048, 10, "/work", 20))
 	require.NoError(t, err)
 	assert.Equal(t, "/work", u.DataMount, "a new mount is taken as it is")
 	assert.False(t, seed)
-	assert.False(t, grow, "an equal size is no grow")
 
 	for _, c := range []struct {
 		sp  spec.Workspace
@@ -48,7 +45,7 @@ func TestPlanUpdate(t *testing.T) {
 		{specWith(t, "demo", 2, 2048, 10, "", 0), "hvm.yaml has no data disk but the workspace has one; remove the workspace instead"},
 		{specWith(t, "demo2", 2, 2048, 10, "/home", 20), "spec name demo2 does not match workspace demo"},
 	} {
-		_, _, _, err := PlanUpdate(w, c.sp)
+		_, _, err := PlanUpdate(w, c.sp)
 		assert.ErrorIs(t, err, ErrInvalid)
 		assert.ErrorContains(t, err, c.msg)
 	}
@@ -510,12 +507,35 @@ func TestRebuildCommitFailureRemovesBuild(t *testing.T) {
 func TestRebuildGrowFailureAfterCommit(t *testing.T) {
 	f := newFixture(t)
 	w := f.createWithData(t, 1000, "demo", "/home", 20)
-	rowBefore := storeRow(t, f, w.ID)
-	f.r.fail("e2fsck", errors.New("fsck boom"))
-	_, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Resources: res(4, 4096, 12), Data: &api.DataSpec{Mount: "/home", SizeGiB: api.Int(30)}}, contextTar(t), io.Discard)
+	data := filepath.Join(f.data, "vms", w.ID, "data.ext4")
+	f.r.fail("e2fsck -f -p "+data, errors.New("fsck boom"))
+	_, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Resources: res(4, 4096, 12), Data: &api.DataSpec{Mount: "/home", SizeGiB: api.Int(30)}, Secrets: []api.Secret{{Name: "TOKEN", Value: []byte("t")}}}, contextTar(t), io.Discard)
 	require.ErrorContains(t, err, "fsck boom")
 	row := storeRow(t, f, w.ID)
-	assert.Equal(t, [4]int{rowBefore.VCPUs, rowBefore.MemoryMiB, rowBefore.DiskGiB, rowBefore.DataGiB}, [4]int{row.VCPUs, row.MemoryMiB, row.DiskGiB, row.DataGiB}, "the row's sizes are unchanged")
+	assert.Equal(t, [4]int{4, 4096, 12, 20}, [4]int{row.VCPUs, row.MemoryMiB, row.DiskGiB, row.DataGiB},
+		"the row records the new root disk and the data disk's old size")
+	rows, err := f.st.Secrets(ctx, w.ID)
+	require.NoError(t, err)
+	require.Len(t, rows, 1, "the secrets went with the new root disk")
+	assert.Equal(t, "TOKEN", rows[0].Name)
+}
+
+func TestRebuildGrowsDataOutsideCreateMu(t *testing.T) {
+	f := newFixture(t)
+	w := f.createWithData(t, 1000, "demo", "/home", 20)
+	data := filepath.Join(f.data, "vms", w.ID, "data.ext4")
+	var free []bool
+	var reserved []int
+	f.r.onRun = func(_ context.Context, call string) {
+		if strings.HasPrefix(call, "e2fsck -f -p "+data) {
+			free = append(free, CreateMuFree(f.m))
+			reserved = append(reserved, storeRow(t, f, w.ID).DataGiB)
+		}
+	}
+	_, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Data: &api.DataSpec{Mount: "/home", SizeGiB: api.Int(30)}}, contextTar(t), io.Discard)
+	require.NoError(t, err)
+	assert.Equal(t, []bool{true}, free, "a create need not wait for the grow")
+	assert.Equal(t, []int{30}, reserved, "the row reserves the new size before the grow")
 }
 
 func TestRebuildLateBuildFailureKeepsOldImage(t *testing.T) {

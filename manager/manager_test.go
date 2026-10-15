@@ -23,6 +23,7 @@ import (
 	"github.com/kenaucly/hvm/guest/guesttest"
 	"github.com/kenaucly/hvm/internal/run"
 	. "github.com/kenaucly/hvm/manager"
+	"github.com/kenaucly/hvm/storage/storagetest"
 	"github.com/kenaucly/hvm/store"
 	"github.com/kenaucly/hvm/vmm"
 	"github.com/kenaucly/hvm/vmm/fcapi/fcapitest"
@@ -37,7 +38,9 @@ var ctx = context.Background()
 // call replaces the script with afterKill. A "tar" call copies tree, when
 // set, into the directory after its -C, standing in for the extracted image;
 // files are hard-linked, so a large sparse file in tree costs nothing.
-// A "truncate -s" call that succeeds resizes its file, as the real one does.
+// A "truncate -s" call that succeeds resizes its file, as the real one does,
+// and an "mkfs.ext4" or "resize2fs" call that succeeds leaves a superblock
+// describing a filesystem as large as its file.
 // A Run call is passed to onRun, when set, before it is recorded; onRun runs
 // under the runner's lock and must not call the runner. All methods are
 // goroutine-safe.
@@ -69,6 +72,10 @@ func (r *seqRunner) Run(ctx context.Context, name string, args ...string) error 
 		}
 		return os.Truncate(args[2], n)
 	}
+	if (name == "mkfs.ext4" || name == "resize2fs") && len(args) > 0 {
+		// The filesystem fills its file, as after the real tools.
+		return fillFS(args[len(args)-1])
+	}
 	if name == "tar" && r.tree != "" {
 		if i := slices.Index(args, "-C"); i >= 0 && i+1 < len(args) {
 			return linkTree(args[i+1], r.tree)
@@ -89,6 +96,16 @@ func (r *seqRunner) Output(ctx context.Context, name string, args ...string) ([]
 		r.show = r.show[1:]
 	}
 	return []byte(next), nil
+}
+
+// fillFS writes a superblock into the image at path describing a filesystem
+// as large as the file.
+func fillFS(path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	return storagetest.WriteSuperblock(path, info.Size())
 }
 
 // calls returns a copy of every call recorded so far.

@@ -167,11 +167,11 @@ Closed without a change:
 - A failure after `PrepareSeed`'s rename leaving the work tree without its
   mount directory: callers discard the tree.
 
-Follow-up:
-
-- Rebuild and Resize hold `createMu` across e2fsck and resize2fs; reserve
-  the new sizes with `UpdateSpec` under the lock, grow outside it, and
-  restore the old sizes under the lock if a grow fails.
+Follow-up, done 2026-10-15: Rebuild and Resize no longer hold `createMu`
+across e2fsck and resize2fs. They reserve the new sizes with `UpdateSpec`
+under the lock, grow outside it, and on a failed grow write back what is on
+disk. Whether a disk must grow is read from its ext4 superblock
+(`storage.NeedsGrow`), so rerunning a resize cut off halfway completes it.
 
 ### 5: later
 

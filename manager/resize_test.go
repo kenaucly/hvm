@@ -12,6 +12,7 @@ import (
 
 	"github.com/kenaucly/hvm/api"
 	. "github.com/kenaucly/hvm/manager"
+	"github.com/kenaucly/hvm/storage"
 	"github.com/kenaucly/hvm/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -107,21 +108,18 @@ func TestResizeFsckFailureKeepsRow(t *testing.T) {
 	assert.Equal(t, -1, indexOf(f.r.calls()[n:], "resize2fs"))
 }
 
-func TestResizeRootGrownThenDataFails(t *testing.T) {
+func TestResizeDataFailureKeepsGrownRoot(t *testing.T) {
 	f := newFixture(t)
 	w := f.createWithData(t, 1000, "demo", "/home", 20)
-	dir := filepath.Join(f.data, "vms", w.ID)
-	root, data := filepath.Join(dir, "rootfs.ext4"), filepath.Join(dir, "data.ext4")
-	before := storeRow(t, f, w.ID)
-	cs := api.CreateSpec{Name: "demo", Resources: res(2, 2048, 12), Data: &api.DataSpec{SizeGiB: api.Int(30)}}
+	data := filepath.Join(f.data, "vms", w.ID, "data.ext4")
+	cs := api.CreateSpec{Name: "demo", Resources: res(4, 4096, 12), Data: &api.DataSpec{SizeGiB: api.Int(30)}}
 	f.r.fail("e2fsck -f -p "+data, exitErr(t, 4))
 	_, err := f.m.Resize(ctx, 1000, "demo", cs)
 	assert.EqualError(t, err, "exit status 4", "run.Exec, not Grow, names the command")
-	assert.Equal(t, before, storeRow(t, f, w.ID), "the row is unchanged")
-	info, err := os.Stat(root)
-	require.NoError(t, err)
-	assert.Equal(t, int64(12)<<30, info.Size(), "the root disk did grow")
-	info, err = os.Stat(data)
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, [4]int{2, 2048, 12, 20}, [4]int{row.VCPUs, row.MemoryMiB, row.DiskGiB, row.DataGiB},
+		"the row records the grown root disk; everything else is as before")
+	info, err := os.Stat(data)
 	require.NoError(t, err)
 	assert.Equal(t, int64(30)<<30, info.Size(), "the data disk was truncated before its check failed")
 
@@ -129,13 +127,45 @@ func TestResizeRootGrownThenDataFails(t *testing.T) {
 	n := len(f.r.calls())
 	got, err := f.m.Resize(ctx, 1000, "demo", cs)
 	require.NoError(t, err)
-	assert.Equal(t, [2]int{12, 30}, [2]int{got.DiskGiB, got.DataGiB})
-	assert.Equal(t, []string{
-		"e2fsck -f -p " + root, "resize2fs " + root,
-		"e2fsck -f -p " + data, "resize2fs " + data,
-	}, f.r.calls()[n:], "both files are already at size; the half-done grows complete")
+	assert.Equal(t, [4]int{4, 4096, 12, 30}, [4]int{got.VCPUs, got.MemoryMiB, got.DiskGiB, got.DataGiB})
+	assert.Equal(t, []string{"e2fsck -f -p " + data, "resize2fs " + data}, f.r.calls()[n:],
+		"the root filesystem is at size; the data disk's half-done grow completes")
+}
+
+func TestResizeCompletesGrowCutOffAfterTruncate(t *testing.T) {
+	// hvmd stopped after the reserving UpdateSpec and the truncate, before
+	// resize2fs: row and file say 30 GiB, the filesystem still 20.
+	f := newFixture(t)
+	w := f.createWithData(t, 1000, "demo", "/home", 20)
+	data := filepath.Join(f.data, "vms", w.ID, "data.ext4")
+	require.NoError(t, os.Truncate(data, 30<<30))
 	row := storeRow(t, f, w.ID)
-	assert.Equal(t, [2]int{12, 30}, [2]int{row.DiskGiB, row.DataGiB})
+	require.NoError(t, f.st.UpdateSpec(ctx, w.ID, store.SpecUpdate{VCPUs: row.VCPUs, MemoryMiB: row.MemoryMiB, DiskGiB: row.DiskGiB, DNS: row.DNS, DataMount: row.DataMount, DataGiB: 30, DefaultUser: row.DefaultUser}))
+	n := len(f.r.calls())
+	_, err := f.m.Resize(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Data: &api.DataSpec{SizeGiB: api.Int(30)}})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"e2fsck -f -p " + data, "resize2fs " + data}, f.r.calls()[n:], "not a no-op: the grow completes")
+	got, err := storage.FSSize(data)
+	require.NoError(t, err)
+	assert.Equal(t, int64(30)<<30, got)
+}
+
+func TestResizeGrowsOutsideCreateMu(t *testing.T) {
+	f := newFixture(t)
+	w := f.createWithData(t, 1000, "demo", "/home", 20)
+	var free []bool
+	var reserved [][2]int
+	f.r.onRun = func(_ context.Context, call string) {
+		if strings.HasPrefix(call, "e2fsck") {
+			free = append(free, CreateMuFree(f.m))
+			row := storeRow(t, f, w.ID)
+			reserved = append(reserved, [2]int{row.DiskGiB, row.DataGiB})
+		}
+	}
+	_, err := f.m.Resize(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Resources: res(2, 2048, 12), Data: &api.DataSpec{SizeGiB: api.Int(30)}})
+	require.NoError(t, err)
+	assert.Equal(t, []bool{true, true}, free, "a create need not wait for either grow")
+	assert.Equal(t, [][2]int{{12, 30}, {12, 30}}, reserved, "the row reserves the new sizes before the grows")
 }
 
 func TestResizeAddsDataDiskIsRefused(t *testing.T) {
@@ -257,4 +287,23 @@ func TestResizeNameMismatchAndBusy(t *testing.T) {
 	_, err = f.m.Resize(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Resources: res(4, 4096, 12)})
 	assert.ErrorIs(t, err, ErrBusy)
 	assert.Len(t, f.r.calls(), n, "nothing ran")
+}
+
+func TestResizeFileAheadOfRowNamesRemedy(t *testing.T) {
+	// A failed data grow writes the old size back but leaves the file
+	// truncated to the new one.
+	f := newFixture(t)
+	w := f.createWithData(t, 1000, "demo", "/home", 20)
+	dir := filepath.Join(f.data, "vms", w.ID)
+	require.NoError(t, os.Truncate(filepath.Join(dir, "data.ext4"), 30<<30))
+	n := len(f.r.calls())
+	_, err := f.m.Resize(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Resources: api.Resources{VCPUs: api.Int(4)}, Data: &api.DataSpec{SizeGiB: api.Int(20)}})
+	require.ErrorIs(t, err, ErrInvalid)
+	assert.EqualError(t, err, "invalid request: data.ext4 is 30 GiB on disk; refusing to shrink it to 20 GiB; set size_gib to at least 30")
+	assert.Len(t, f.r.calls(), n, "nothing ran")
+	assert.Equal(t, 2, storeRow(t, f, w.ID).VCPUs, "nothing was applied")
+
+	require.NoError(t, os.Truncate(filepath.Join(dir, "rootfs.ext4"), 15<<30))
+	_, err = f.m.Resize(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Data: &api.DataSpec{SizeGiB: api.Int(30)}})
+	assert.EqualError(t, err, "invalid request: rootfs.ext4 is 15 GiB on disk; refusing to shrink it to 10 GiB; set disk_gib to at least 15")
 }

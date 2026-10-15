@@ -583,11 +583,10 @@ Measured in phase 1 on the development KVM host (Firecracker v1.17.0, kernel
 - Workspaces created before phase 4a-2 have no ssh host key; `hvm rebuild`
   gives them one, after which they start.
 - Disks only grow: `hvm rebuild` and `hvm resize` refuse a smaller `disk_gib`
-  or `size_gib`, a `size_gib` below what `data.ext4` has on disk after an
-  interrupted resize, as in
-  `data.ext4 is 25 GiB on disk; refusing to shrink it to 22 GiB`, and a YAML
-  that drops `data`. A rebuild refuses a `size_gib` below the data file's
-  size before its build and names the remedy, as in
+  or `size_gib`, and a YAML that drops `data`. After a grow cut off or
+  failed halfway, a disk's file can be larger than its row; both then
+  refuse a `disk_gib` or `size_gib` below the file's size, before any build
+  or grow, and name the remedy, as in
   `data.ext4 is 25 GiB on disk; refusing to shrink it to 22 GiB; set size_gib to at least 25`.
 - A successful `hvm rebuild` leaves the previous image on the host, untagged,
   until `docker image prune` removes it; HVM does not.
@@ -599,12 +598,13 @@ Measured in phase 1 on the development KVM host (Firecracker v1.17.0, kernel
 - Guests reach the host only through `hvm forward -R`, which lets a guest
   port reach a laptop port; nothing else on the host is reachable from a
   guest.
-- Quotas are host-wide per user; there is no per-user override. Every quota
-  check takes one host-wide lock, and `hvm rebuild` and `hvm resize` hold it
-  across the `e2fsck -f` and `resize2fs` of each data or root disk they
-  grow, which can take minutes for a large disk; every create's quota check,
-  any user's, waits for them. A rebuild checks the quota twice: before its
-  build, outside the lock, and after it, under the lock.
+- Quotas are host-wide per user; there is no per-user override.
+  `hvm rebuild` and `hvm resize` reserve the new sizes before they grow a
+  disk, so a grow that takes minutes holds no other user's create back. A
+  rebuild checks the quota twice: before its build and after it.
+- A grow cut off halfway, as when hvmd restarts during `hvm resize`, leaves
+  the new sizes reserved; running the same `hvm resize` again completes it,
+  since what must grow is read from each disk's filesystem.
 - `hvm secrets` resolves again from the YAML and the secrets file on the
   machine it runs on; hvmd stores values, not sources, so there is no
   re-resolve from stored sources.

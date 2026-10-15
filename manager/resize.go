@@ -15,7 +15,9 @@ import (
 )
 
 // Resize applies cs's resources, dns and disk sizes to ownerUID's stopped
-// workspace name without a build, growing each disk that grew. A workspace in
+// workspace name without a build, growing each disk whose filesystem is
+// smaller than the request, so a resize cut off halfway completes when run
+// again. A workspace in
 // any other state fails with ErrState; one whose previous unit outlived its
 // kill and is still active with ErrStuck, and one whose unit is gone by now
 // is released first; one whose row has a data disk but whose data.ext4 is
@@ -23,8 +25,10 @@ import (
 // shrink of either disk, a spec without the workspace's data disk or one
 // adding a data disk, which needs a build to seed, with an error wrapping
 // ErrInvalid; a spec past the owner's quota, the workspace's own current
-// sizes left out, with ErrQuota. A spec matching the workspace changes
-// nothing. A failed grow leaves the record as it was. cs.Secrets is ignored:
+// sizes left out, with ErrQuota. A spec matching the workspace, its
+// filesystems at size, changes nothing. A failed grow writes back what is on
+// disk: a root disk grown before it keeps its new size, the rest of the
+// record is as it was. cs.Secrets is ignored:
 // secrets change through SetSecrets and Rebuild.
 func (m *Manager) Resize(ctx context.Context, ownerUID int, name string, cs api.CreateSpec) (api.Workspace, error) {
 	unlock, err := m.lock(ownerUID, name)
@@ -55,14 +59,27 @@ func (m *Manager) Resize(ctx context.Context, ownerUID int, name string, cs api.
 	if err != nil {
 		return api.Workspace{}, err
 	}
-	u, seed, grow, err := planUpdate(w, sp)
+	u, seed, err := planUpdate(w, sp)
 	if err != nil {
 		return api.Workspace{}, err
 	}
 	if seed {
 		return api.Workspace{}, fmt.Errorf("%w: hvm.yaml adds a data disk; run hvm rebuild", ErrInvalid)
 	}
-	if u.VCPUs == w.VCPUs && u.MemoryMiB == w.MemoryMiB && u.DiskGiB == w.DiskGiB &&
+	// The filesystems, not the row, say what must grow: a grow cut off by an
+	// hvmd restart leaves a row that already reserves the new size.
+	root, data := filepath.Join(dir, "rootfs.ext4"), filepath.Join(dir, "data.ext4")
+	growRoot, err := needsGrow(root, u.DiskGiB, "disk_gib")
+	if err != nil {
+		return api.Workspace{}, err
+	}
+	growData := false
+	if hasData(w) {
+		if growData, err = needsGrow(data, u.DataGiB, "size_gib"); err != nil {
+			return api.Workspace{}, err
+		}
+	}
+	if !growRoot && !growData && u.VCPUs == w.VCPUs && u.MemoryMiB == w.MemoryMiB && u.DiskGiB == w.DiskGiB &&
 		slices.Equal(u.DNS, w.DNS) && u.DataMount == w.DataMount && u.DataGiB == w.DataGiB {
 		return m.toAPI(ctx, w), nil
 	}
@@ -70,29 +87,24 @@ func (m *Manager) Resize(ctx context.Context, ownerUID int, name string, cs api.
 	// or resize2fs halfway through a disk.
 	bg := context.WithoutCancel(ctx)
 	u.DefaultUser = w.DefaultUser
-	err = func() error {
-		// The quota check and the UpdateSpec that reserves it are not split
-		// by another reservation.
-		m.createMu.Lock()
-		defer m.createMu.Unlock()
-		if err := m.checkQuota(ctx, applyUpdate(w, u), w.ID); err != nil {
-			return err
-		}
-		r := m.cfg.NewRunner(nil)
-		if u.DiskGiB > w.DiskGiB {
-			if err := storage.Grow(bg, r, filepath.Join(dir, "rootfs.ext4"), int64(u.DiskGiB)<<30); err != nil {
-				return err
-			}
-		}
-		if grow {
-			if err := storage.Grow(bg, r, filepath.Join(dir, "data.ext4"), int64(u.DataGiB)<<30); err != nil {
-				return err
-			}
-		}
-		return m.st.UpdateSpec(bg, w.ID, u)
-	}()
-	if err != nil {
+	if err := m.reserve(ctx, bg, w, u); err != nil {
 		return api.Workspace{}, err
+	}
+	// The grows run outside createMu: they take minutes on a large disk, and
+	// the row already holds the reservation. A failed grow writes back what
+	// is on disk: a root disk at its new size keeps it, the rest goes back.
+	r := m.cfg.NewRunner(nil)
+	kept := specUpdateOf(w)
+	if growRoot {
+		if err := storage.Grow(bg, r, root, int64(u.DiskGiB)<<30); err != nil {
+			return api.Workspace{}, m.restore(bg, w.ID, kept, err)
+		}
+	}
+	kept.DiskGiB = u.DiskGiB
+	if growData {
+		if err := storage.Grow(bg, r, data, int64(u.DataGiB)<<30); err != nil {
+			return api.Workspace{}, m.restore(bg, w.ID, kept, err)
+		}
 	}
 	w, err = m.st.GetByID(bg, w.ID)
 	if err != nil {

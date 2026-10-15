@@ -106,12 +106,11 @@ type Manager struct {
 	busy map[string]bool // "<uid>/<name>" of each workspace an action holds
 
 	// createMu serialises each quota check with the write that reserves it:
-	// Create's insert, and Rebuild's commit and Resize's grows through
-	// their UpdateSpec. Two actions by one owner cannot both pass a limit
-	// with one place left. It is taken after the workspace lock, never
-	// across a build, but across Rebuild's and Resize's e2fsck and resize2fs,
-	// which can take minutes for a large disk; docs/ROADMAP.md records the
-	// follow-up.
+	// Create's insert, Rebuild's commit and UpdateSpec, Resize's UpdateSpec.
+	// Two actions by one owner cannot both pass a limit with one place left.
+	// It is taken after the workspace lock and never held across a build or
+	// a disk's e2fsck and resize2fs: the row reserves the new sizes first,
+	// and a failed grow writes back what is on disk.
 	createMu sync.Mutex
 
 	sessionMu sync.Mutex

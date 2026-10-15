@@ -33,7 +33,9 @@ import (
 // image fails with an error wrapping ErrInvalid; a spec past the owner's
 // quota, the workspace's own current sizes left out, with ErrQuota. The
 // quota is checked before the build and again after it, under createMu held
-// through UpdateSpec, so a reservation made during the build is counted.
+// through UpdateSpec, so a reservation made during the build is counted. The
+// data disk grows after that, outside createMu, when its filesystem is
+// smaller than the request; a failed grow writes the old size back.
 //
 // A failed build removes <dir>/build and leaves the record, both disks and
 // the image the workspace runs from as they were. UpdateSpec and
@@ -63,24 +65,26 @@ func (m *Manager) Rebuild(ctx context.Context, ownerUID int, name string, cs api
 	if err != nil {
 		return api.Workspace{}, err
 	}
-	u, seed, grow, err := planUpdate(w, sp)
+	u, seed, err := planUpdate(w, sp)
 	if err != nil {
 		return api.Workspace{}, err
 	}
 	dir := m.dir(w.ID)
+	data := filepath.Join(dir, "data.ext4")
+	growData := false
 	if hasData(w) && !seed {
-		info, err := os.Stat(filepath.Join(dir, "data.ext4"))
+		_, err := os.Stat(data)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
-			seed, grow = true, false
+			seed = true
 		case err != nil:
 			return api.Workspace{}, err
-		case int64(u.DataGiB)<<30 < info.Size():
-			// A row lagging the file, as an interrupted resize leaves it,
-			// would otherwise fail the grow after the commit. The remedy
-			// rounds up, so a file not on a GiB boundary is covered.
-			return api.Workspace{}, fmt.Errorf("%w: data.ext4 is %d GiB on disk; refusing to shrink it to %d GiB; set size_gib to at least %d",
-				ErrInvalid, info.Size()>>30, u.DataGiB, (info.Size()+(1<<30)-1)>>30)
+		default:
+			// Before the build: a row lagging the file, as an interrupted
+			// resize leaves it, would otherwise fail after the commit.
+			if growData, err = needsGrow(data, u.DataGiB, "size_gib"); err != nil {
+				return api.Workspace{}, err
+			}
 		}
 	}
 	next := applyUpdate(w, u)
@@ -107,18 +111,24 @@ func (m *Manager) Rebuild(ctx context.Context, ownerUID int, name string, cs api
 		if err := m.commit(dir, res); err != nil {
 			return err
 		}
-		if grow {
-			if err := storage.Grow(bg, m.cfg.NewRunner(log), filepath.Join(dir, "data.ext4"), int64(u.DataGiB)<<30); err != nil {
-				return err
-			}
-		}
 		return m.st.UpdateSpec(bg, w.ID, u)
 	}()
 	if err != nil {
 		return api.Workspace{}, err
 	}
+	// A store failure here leaves the new data size reserved and the disk
+	// at its old size, as a crash does; a rerun completes the grow.
 	if err := m.st.ReplaceSecrets(bg, w.ID, secretList); err != nil {
 		return api.Workspace{}, err
+	}
+	// The data disk grows outside createMu, as in Resize; a failed grow
+	// writes the old size back, since the rest of the row is on disk.
+	if growData {
+		if err := storage.Grow(bg, m.cfg.NewRunner(log), data, int64(u.DataGiB)<<30); err != nil {
+			kept := u
+			kept.DataGiB = w.DataGiB
+			return api.Workspace{}, m.restore(bg, w.ID, kept, err)
+		}
 	}
 	w, err = m.st.GetByID(bg, w.ID)
 	if err != nil {
@@ -127,16 +137,17 @@ func (m *Manager) Rebuild(ctx context.Context, ownerUID int, name string, cs api
 	return m.toAPI(bg, w), nil
 }
 
-// planUpdate diffs sp against w: the SpecUpdate to write, whether the data
-// disk must be seeded (sp has one, w has none) and grown (both have one and
-// sp's is bigger). Errors wrap ErrInvalid with the shrink, dropped-disk and
+// planUpdate diffs sp against w: the SpecUpdate to write and whether the
+// data disk must be seeded (sp has one, w has none). Whether a disk must
+// grow is the filesystem's to say, not the row's: see storage.NeedsGrow.
+// Errors wrap ErrInvalid with the shrink, dropped-disk and
 // name-mismatch messages of the global constraints.
-func planUpdate(w store.Workspace, sp spec.Workspace) (u store.SpecUpdate, seed, grow bool, err error) {
+func planUpdate(w store.Workspace, sp spec.Workspace) (u store.SpecUpdate, seed bool, err error) {
 	if sp.Name != w.Name {
-		return store.SpecUpdate{}, false, false, fmt.Errorf("%w: spec name %s does not match workspace %s", ErrInvalid, sp.Name, w.Name)
+		return store.SpecUpdate{}, false, fmt.Errorf("%w: spec name %s does not match workspace %s", ErrInvalid, sp.Name, w.Name)
 	}
 	if sp.Resources.DiskGiB < w.DiskGiB {
-		return store.SpecUpdate{}, false, false, fmt.Errorf("%w: root disk is %d GiB; %d GiB would shrink it", ErrInvalid, w.DiskGiB, sp.Resources.DiskGiB)
+		return store.SpecUpdate{}, false, fmt.Errorf("%w: root disk is %d GiB; %d GiB would shrink it", ErrInvalid, w.DiskGiB, sp.Resources.DiskGiB)
 	}
 	u = store.SpecUpdate{
 		VCPUs:       sp.Resources.VCPUs,
@@ -147,14 +158,54 @@ func planUpdate(w store.Workspace, sp spec.Workspace) (u store.SpecUpdate, seed,
 	}
 	switch {
 	case sp.Data == nil && hasData(w):
-		return store.SpecUpdate{}, false, false, fmt.Errorf("%w: hvm.yaml has no data disk but the workspace has one; remove the workspace instead", ErrInvalid)
+		return store.SpecUpdate{}, false, fmt.Errorf("%w: hvm.yaml has no data disk but the workspace has one; remove the workspace instead", ErrInvalid)
 	case sp.Data == nil:
-		return u, false, false, nil
+		return u, false, nil
 	case hasData(w) && sp.Data.SizeGiB < w.DataGiB:
-		return store.SpecUpdate{}, false, false, fmt.Errorf("%w: data disk is %d GiB; %d GiB would shrink it", ErrInvalid, w.DataGiB, sp.Data.SizeGiB)
+		return store.SpecUpdate{}, false, fmt.Errorf("%w: data disk is %d GiB; %d GiB would shrink it", ErrInvalid, w.DataGiB, sp.Data.SizeGiB)
 	}
 	u.DataMount, u.DataGiB = sp.Data.Mount, sp.Data.SizeGiB
-	return u, !hasData(w), hasData(w) && sp.Data.SizeGiB > w.DataGiB, nil
+	return u, !hasData(w), nil
+}
+
+// needsGrow is storage.NeedsGrow for the disk at path asked to be gib GiB by
+// the hvm.yaml key key. A file already larger is refused as invalid with the
+// smallest size that keeps it, rounded up to a whole GiB; any other error is
+// returned wrapped with the disk's file name.
+func needsGrow(path string, gib int, key string) (bool, error) {
+	need, err := storage.NeedsGrow(path, int64(gib)<<30)
+	var se *storage.ShrinkError
+	if errors.As(err, &se) {
+		return false, fmt.Errorf("%w: %w; set %s to at least %d", ErrInvalid, err, key, (se.Size+(1<<30)-1)>>30)
+	}
+	return need, err
+}
+
+// specUpdateOf is the SpecUpdate that writes w's own spec back.
+func specUpdateOf(w store.Workspace) store.SpecUpdate {
+	return store.SpecUpdate{VCPUs: w.VCPUs, MemoryMiB: w.MemoryMiB, DiskGiB: w.DiskGiB, DNS: w.DNS,
+		DataMount: w.DataMount, DataGiB: w.DataGiB, DefaultUser: w.DefaultUser}
+}
+
+// reserve checks w updated by u against the owner's quota and writes u, both
+// under createMu, so no other reservation lands between them. The check
+// takes ctx, the request's, and the write bg, so a client that goes away
+// after the check cannot leave it half done.
+func (m *Manager) reserve(ctx, bg context.Context, w store.Workspace, u store.SpecUpdate) error {
+	m.createMu.Lock()
+	defer m.createMu.Unlock()
+	if err := m.checkQuota(ctx, applyUpdate(w, u), w.ID); err != nil {
+		return err
+	}
+	return m.st.UpdateSpec(bg, w.ID, u)
+}
+
+// restore writes u, the spec that matches what is on disk after a failed
+// grow, under createMu, and returns err joined with the store's error.
+func (m *Manager) restore(ctx context.Context, id string, u store.SpecUpdate, err error) error {
+	m.createMu.Lock()
+	defer m.createMu.Unlock()
+	return errors.Join(err, m.st.UpdateSpec(ctx, id, u))
 }
 
 // applyUpdate returns w with u's resources, DNS and data disk fields.

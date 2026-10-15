@@ -39,7 +39,7 @@ func Lock(m *Manager, ownerUID int, name string) (unlock func(), err error) {
 }
 
 // PlanUpdate is planUpdate, the diff rebuild and resize share.
-func PlanUpdate(w store.Workspace, sp spec.Workspace) (u store.SpecUpdate, seed, grow bool, err error) {
+func PlanUpdate(w store.Workspace, sp spec.Workspace) (u store.SpecUpdate, seed bool, err error) {
 	return planUpdate(w, sp)
 }
 
@@ -51,4 +51,14 @@ func ApplyUpdate(w store.Workspace, u store.SpecUpdate) store.Workspace {
 // SetupFromRows is setupFromRows.
 func SetupFromRows(w store.Workspace, rows []store.Secret) wire.Setup {
 	return setupFromRows(w, rows)
+}
+
+// CreateMuFree reports whether no action holds m's create lock, the lock
+// every quota check takes.
+func CreateMuFree(m *Manager) bool {
+	if !m.createMu.TryLock() {
+		return false
+	}
+	m.createMu.Unlock()
+	return true
 }
