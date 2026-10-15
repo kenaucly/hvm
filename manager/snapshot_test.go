@@ -91,6 +91,7 @@ func TestTakeSnapshotOfRunningWorkspace(t *testing.T) {
 	require.NoError(t, err)
 	row := storeRow(t, f, w.ID)
 	assert.Equal(t, "clean", got.Label)
+	assert.Equal(t, 1000, got.OwnerUID)
 	assert.Equal(t, "ready", got.State)
 	assert.Equal(t, "demo", got.Source)
 	assert.Equal(t, 10, got.SizeGiB)

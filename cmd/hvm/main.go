@@ -38,6 +38,11 @@ commands:
   inspect NAME            show one workspace as JSON
   start NAME              boot a workspace
   suspend NAME            snapshot a running workspace to disk and free its memory; hvm start resumes it
+  snapshot take NAME LABEL  copy a workspace's disks to a labelled snapshot on the host; a running one pauses for the copy
+  snapshot ls             list snapshots as LABEL SOURCE SIZE CREATED STATE
+  snapshot rm LABEL       delete a snapshot
+  clone LABEL NAME        make a stopped workspace from a snapshot, with its spec and secrets
+  restore NAME LABEL      replace a stopped workspace's disks with a snapshot's
   stop NAME [--grace 10s] shut a workspace down
   rm NAME [--force]       remove a workspace
   logs NAME [-f]          print the console log
@@ -86,6 +91,9 @@ var commands = map[string]command{
 	"inspect":    inspect,
 	"start":      start,
 	"suspend":    suspend,
+	"snapshot":   snapshot,
+	"clone":      clone,
+	"restore":    restore,
 	"stop":       stop,
 	"rm":         rm,
 	"logs":       logs,

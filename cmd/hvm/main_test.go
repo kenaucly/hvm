@@ -340,7 +340,14 @@ func TestUsage(t *testing.T) {
 		assert.Empty(t, out.String(), "%q", args)
 	}
 	assert.Contains(t, usage, "\n  exec [-t] [--user NAME] [--workdir DIR] [--stdin] NAME -- CMD [ARGS]  run a command in a workspace; -t gives it a terminal\n")
-	assert.Contains(t, usage, "\n  start NAME              boot a workspace\n  suspend NAME            snapshot a running workspace to disk and free its memory; hvm start resumes it\n  stop NAME [--grace 10s] shut a workspace down\n")
+	assert.Contains(t, usage, "\n  start NAME              boot a workspace\n  suspend NAME            snapshot a running workspace to disk and free its memory; hvm start resumes it\n")
+	assert.Contains(t, usage, "\n  suspend NAME            snapshot a running workspace to disk and free its memory; hvm start resumes it\n"+
+		"  snapshot take NAME LABEL  copy a workspace's disks to a labelled snapshot on the host; a running one pauses for the copy\n"+
+		"  snapshot ls             list snapshots as LABEL SOURCE SIZE CREATED STATE\n"+
+		"  snapshot rm LABEL       delete a snapshot\n"+
+		"  clone LABEL NAME        make a stopped workspace from a snapshot, with its spec and secrets\n"+
+		"  restore NAME LABEL      replace a stopped workspace's disks with a snapshot's\n"+
+		"  stop NAME [--grace 10s] shut a workspace down\n")
 	assert.Contains(t, usage, "\n       hvm --version\n")
 	assert.Contains(t, usage, "\n  create -f hvm.yaml [--secrets FILE]   build and register a workspace; secrets come from hvm.secrets.yaml next to it\n"+
 		"  rebuild -f hvm.yaml [--secrets FILE]  rebuild a stopped workspace from a fresh build; its data disk is kept\n"+

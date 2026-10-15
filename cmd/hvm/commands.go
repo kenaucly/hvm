@@ -201,8 +201,15 @@ func createSpec(ws *spec.Workspace) api.CreateSpec {
 // getuid returns the caller's uid; tests replace it.
 var getuid = os.Getuid
 
-// ls prints the workspaces as a table, with their owners when run as root or
-// through a context, where the local uid says nothing about the login user.
+// showOwner reports whether a listing through ep shows an OWNER column:
+// when run as root, or through a context, where the local uid says nothing
+// about the login user.
+func showOwner(ep *endpoint) bool {
+	return ep.client.Remote || getuid() == 0
+}
+
+// ls prints the workspaces as a table, with their owners as showOwner
+// decides.
 func ls(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.Writer) error {
 	if _, err := parseArgs(newFlagSet("ls", stderr), args, 0, stderr); err != nil {
 		return err
@@ -211,7 +218,7 @@ func ls(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.Writ
 	if err != nil {
 		return err
 	}
-	return writeTable(stdout, ws, ep.client.Remote || getuid() == 0)
+	return writeTable(stdout, ws, showOwner(ep))
 }
 
 // inspect prints one workspace as indented JSON.

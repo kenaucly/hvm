@@ -284,6 +284,53 @@ func (c *Client) Logs(ctx context.Context, name string, follow bool, w io.Writer
 	return err
 }
 
+// TakeSnapshot copies the disks of the workspace to a snapshot labelled
+// label and returns it; a running workspace pauses for the copy.
+func (c *Client) TakeSnapshot(ctx context.Context, workspace, label string) (api.Snapshot, error) {
+	var sn api.Snapshot
+	err := c.post(ctx, api.PathSnapshots, api.SnapshotRequest{Workspace: workspace, Label: label}, &sn)
+	return sn, err
+}
+
+// ListSnapshots returns the snapshots the caller may see: its own, or
+// Owner's, or for root without Owner every owner's.
+func (c *Client) ListSnapshots(ctx context.Context) ([]api.Snapshot, error) {
+	var list []api.Snapshot
+	err := c.call(ctx, http.MethodGet, api.PathSnapshots, nil, &list)
+	return list, err
+}
+
+// RemoveSnapshot deletes the snapshot label.
+func (c *Client) RemoveSnapshot(ctx context.Context, label string) error {
+	return c.call(ctx, http.MethodDelete, snapshotPath(label, ""), nil, nil)
+}
+
+// Clone makes the stopped workspace name from the snapshot label, with the
+// spec and secrets the snapshot kept, and returns it.
+func (c *Client) Clone(ctx context.Context, label, name string) (api.Workspace, error) {
+	var w api.Workspace
+	err := c.post(ctx, snapshotPath(label, "clone"), api.CloneRequest{Name: name}, &w)
+	return w, err
+}
+
+// Restore replaces the disks of the stopped workspace name with those of the
+// snapshot label and returns the workspace.
+func (c *Client) Restore(ctx context.Context, name, label string) (api.Workspace, error) {
+	var w api.Workspace
+	err := c.post(ctx, workspacePath(name, "restore"), api.RestoreRequest{Label: label}, &w)
+	return w, err
+}
+
+// snapshotPath returns the path of the snapshot label, followed by
+// "/"+action when action is not empty.
+func snapshotPath(label, action string) string {
+	p := api.PathSnapshots + "/" + url.PathEscape(label)
+	if action != "" {
+		p += "/" + action
+	}
+	return p
+}
+
 // workspacePath returns the path of the workspace name, followed by
 // "/"+action when action is not empty.
 func workspacePath(name, action string) string {
@@ -307,6 +354,24 @@ func (c *Client) call(ctx context.Context, method, path string, q url.Values, ou
 	}
 	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
 		return fmt.Errorf("%s %s: decode response: %w", method, path, err)
+	}
+	return nil
+}
+
+// post sends in as a JSON body to path and decodes the JSON answer into
+// out.
+func (c *Client) post(ctx context.Context, path string, in, out any) error {
+	body, err := json.Marshal(in)
+	if err != nil {
+		return err
+	}
+	resp, err := c.do(ctx, http.MethodPost, path, nil, bytes.NewReader(body), "application/json")
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+		return fmt.Errorf("%s %s: decode response: %w", http.MethodPost, path, err)
 	}
 	return nil
 }

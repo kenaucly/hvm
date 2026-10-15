@@ -48,6 +48,11 @@ type fakeManager struct {
 	rebuild   func(owner int, name string, cs api.CreateSpec, ctxTar []byte, log io.Writer) (api.Workspace, error)
 	resize    func(owner int, name string, cs api.CreateSpec) (api.Workspace, error)
 	secrets   func(owner int, name string, list []api.Secret) (api.Workspace, error)
+	takeSnap  func(owner int, name, label string) (api.Snapshot, error)
+	listSnaps func(owner int, all bool) ([]api.Snapshot, error)
+	rmSnap    func(owner int, label string) error
+	clone     func(owner int, label, name string) (api.Workspace, error)
+	restore   func(owner int, name, label string) (api.Workspace, error)
 }
 
 func (f *fakeManager) unexpected(method string) {
@@ -161,6 +166,41 @@ func (f *fakeManager) SetSecrets(_ context.Context, owner int, name string, list
 		f.unexpected("SetSecrets")
 	}
 	return f.secrets(owner, name, list)
+}
+
+func (f *fakeManager) TakeSnapshot(_ context.Context, owner int, name, label string) (api.Snapshot, error) {
+	if f.takeSnap == nil {
+		f.unexpected("TakeSnapshot")
+	}
+	return f.takeSnap(owner, name, label)
+}
+
+func (f *fakeManager) ListSnapshots(_ context.Context, owner int, all bool) ([]api.Snapshot, error) {
+	if f.listSnaps == nil {
+		f.unexpected("ListSnapshots")
+	}
+	return f.listSnaps(owner, all)
+}
+
+func (f *fakeManager) RemoveSnapshot(_ context.Context, owner int, label string) error {
+	if f.rmSnap == nil {
+		f.unexpected("RemoveSnapshot")
+	}
+	return f.rmSnap(owner, label)
+}
+
+func (f *fakeManager) Clone(_ context.Context, owner int, label, name string) (api.Workspace, error) {
+	if f.clone == nil {
+		f.unexpected("Clone")
+	}
+	return f.clone(owner, label, name)
+}
+
+func (f *fakeManager) Restore(_ context.Context, owner int, name, label string) (api.Workspace, error) {
+	if f.restore == nil {
+		f.unexpected("Restore")
+	}
+	return f.restore(owner, name, label)
 }
 
 // *manager.Manager is the Manager hvmd serves.
@@ -302,10 +342,33 @@ func TestVersion(t *testing.T) {
 
 func TestPeerUIDReachesManager(t *testing.T) {
 	var gotOwner, gotName = -1, ""
-	c := serve(t, &fakeManager{get: func(owner int, name string) (api.Workspace, error) {
-		gotOwner, gotName = owner, name
-		return api.Workspace{Name: name}, nil
-	}})
+	var owners []int
+	c := serve(t, &fakeManager{
+		get: func(owner int, name string) (api.Workspace, error) {
+			gotOwner, gotName = owner, name
+			return api.Workspace{Name: name}, nil
+		},
+		takeSnap: func(owner int, _, _ string) (api.Snapshot, error) {
+			owners = append(owners, owner)
+			return api.Snapshot{}, nil
+		},
+		listSnaps: func(owner int, _ bool) ([]api.Snapshot, error) {
+			owners = append(owners, owner)
+			return nil, nil
+		},
+		rmSnap: func(owner int, _ string) error {
+			owners = append(owners, owner)
+			return nil
+		},
+		clone: func(owner int, _, _ string) (api.Workspace, error) {
+			owners = append(owners, owner)
+			return api.Workspace{}, nil
+		},
+		restore: func(owner int, _, _ string) (api.Workspace, error) {
+			owners = append(owners, owner)
+			return api.Workspace{}, nil
+		},
+	})
 	resp, err := c.Get("http://hvmd/v1/workspaces/demo")
 	require.NoError(t, err)
 	defer resp.Body.Close()
@@ -315,6 +378,34 @@ func TestPeerUIDReachesManager(t *testing.T) {
 	var w api.Workspace
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&w))
 	assert.Equal(t, "demo", w.Name)
+
+	for _, r := range []struct{ method, path, body string }{
+		{http.MethodPost, "/v1/snapshots", `{"workspace":"demo","label":"clean"}`},
+		{http.MethodGet, "/v1/snapshots", ""},
+		{http.MethodDelete, "/v1/snapshots/clean", ""},
+		{http.MethodPost, "/v1/snapshots/clean/clone", `{"name":"demo2"}`},
+		{http.MethodPost, "/v1/workspaces/demo/restore", `{"label":"clean"}`},
+	} {
+		resp := request(t, c, r.method, r.path, r.body)
+		assert.Less(t, resp.StatusCode, 300, r.method+" "+r.path)
+	}
+	uid := os.Getuid()
+	assert.Equal(t, []int{uid, uid, uid, uid, uid}, owners)
+}
+
+// request sends body, as JSON unless it is empty, to path with method and
+// returns the response, which the test's cleanup closes.
+func request(t *testing.T, c *http.Client, method, path, body string) *http.Response {
+	t.Helper()
+	req, err := http.NewRequest(method, "http://hvmd"+path, strings.NewReader(body))
+	require.NoError(t, err)
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := c.Do(req)
+	require.NoError(t, err)
+	t.Cleanup(func() { resp.Body.Close() })
+	return resp
 }
 
 func TestMissingPeerCredIsForbidden(t *testing.T) {
@@ -330,6 +421,11 @@ func TestMissingPeerCredIsForbidden(t *testing.T) {
 		httptest.NewRequest(http.MethodDelete, "/v1/workspaces/demo", nil),
 		httptest.NewRequest(http.MethodGet, "/v1/workspaces/demo/logs", nil),
 		httptest.NewRequest(http.MethodPost, "/v1/workspaces/demo/exec", nil),
+		httptest.NewRequest(http.MethodPost, "/v1/workspaces/demo/restore", nil),
+		httptest.NewRequest(http.MethodPost, "/v1/snapshots", nil),
+		httptest.NewRequest(http.MethodGet, "/v1/snapshots", nil),
+		httptest.NewRequest(http.MethodDelete, "/v1/snapshots/clean", nil),
+		httptest.NewRequest(http.MethodPost, "/v1/snapshots/clean/clone", nil),
 	} {
 		rec := httptest.NewRecorder()
 		s.ServeHTTP(rec, r)
@@ -963,4 +1059,141 @@ func TestCreateSpecCarriesAFullSecretSet(t *testing.T) {
 	defer resp.Body.Close()
 	assert.Equal(t, 200, resp.StatusCode)
 	assert.Equal(t, list, got.Secrets)
+}
+
+func TestSnapshotRoutes(t *testing.T) {
+	uid := os.Getuid()
+	snap := api.Snapshot{Label: "clean", Source: "demo", State: "ready", SizeGiB: 13, DiskGiB: 10, DataGiB: 3}
+	var removed string
+	c := serve(t, &fakeManager{
+		takeSnap: func(owner int, name, label string) (api.Snapshot, error) {
+			assert.Equal(t, uid, owner)
+			assert.Equal(t, "demo", name)
+			assert.Equal(t, "clean", label)
+			return snap, nil
+		},
+		listSnaps: func(owner int, all bool) ([]api.Snapshot, error) {
+			assert.Equal(t, uid, owner)
+			assert.Equal(t, uid == 0, all)
+			return nil, nil
+		},
+		rmSnap: func(owner int, label string) error {
+			assert.Equal(t, uid, owner)
+			removed = label
+			return nil
+		},
+		clone: func(owner int, label, name string) (api.Workspace, error) {
+			assert.Equal(t, uid, owner)
+			assert.Equal(t, "clean", label)
+			assert.Equal(t, "demo2", name)
+			return api.Workspace{Name: "demo2", State: "stopped"}, nil
+		},
+		restore: func(owner int, name, label string) (api.Workspace, error) {
+			assert.Equal(t, uid, owner)
+			assert.Equal(t, "demo", name)
+			assert.Equal(t, "clean", label)
+			return api.Workspace{Name: "demo", State: "stopped", DiskGiB: 10}, nil
+		},
+	})
+
+	resp := request(t, c, http.MethodPost, "/v1/snapshots", `{"workspace":"demo","label":"clean"}`)
+	assert.Equal(t, 200, resp.StatusCode)
+	assert.Equal(t, "application/json", resp.Header.Get("Content-Type"))
+	var gotSnap api.Snapshot
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&gotSnap))
+	assert.Equal(t, snap, gotSnap)
+
+	resp = request(t, c, http.MethodGet, "/v1/snapshots", "")
+	assert.Equal(t, 200, resp.StatusCode)
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	assert.Equal(t, "[]", strings.TrimSpace(string(body)))
+
+	resp = request(t, c, http.MethodDelete, "/v1/snapshots/clean", "")
+	assert.Equal(t, 204, resp.StatusCode)
+	body, err = io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	assert.Empty(t, body)
+	assert.Equal(t, "clean", removed)
+
+	resp = request(t, c, http.MethodPost, "/v1/snapshots/clean/clone", `{"name":"demo2"}`)
+	assert.Equal(t, 200, resp.StatusCode)
+	var ws api.Workspace
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&ws))
+	assert.Equal(t, api.Workspace{Name: "demo2", State: "stopped"}, ws)
+
+	resp = request(t, c, http.MethodPost, "/v1/workspaces/demo/restore", `{"label":"clean"}`)
+	assert.Equal(t, 200, resp.StatusCode)
+	ws = api.Workspace{}
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&ws))
+	assert.Equal(t, api.Workspace{Name: "demo", State: "stopped", DiskGiB: 10}, ws)
+}
+
+func TestListSnapshotsOwnerQuery(t *testing.T) {
+	var gotOwner int
+	var gotAll bool
+	c := serve(t, &fakeManager{listSnaps: func(owner int, all bool) ([]api.Snapshot, error) {
+		gotOwner, gotAll = owner, all
+		return []api.Snapshot{{Label: "clean"}}, nil
+	}})
+	resp := request(t, c, http.MethodGet, "/v1/snapshots?owner=1000", "")
+	if os.Getuid() != 0 {
+		assert.Equal(t, 403, resp.StatusCode)
+		return
+	}
+	assert.Equal(t, 200, resp.StatusCode)
+	assert.Equal(t, 1000, gotOwner)
+	assert.False(t, gotAll)
+	var list []api.Snapshot
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&list))
+	assert.Equal(t, []api.Snapshot{{Label: "clean"}}, list)
+}
+
+func TestSnapshotErrorMapping(t *testing.T) {
+	for _, tc := range []struct {
+		err    error
+		status int
+	}{
+		{fmt.Errorf("%w: clean", store.ErrSnapshotNotFound), 404},
+		{fmt.Errorf("%w: clean", store.ErrSnapshotExists), 409},
+		{store.ErrNotFound, 404},
+		{store.ErrExists, 409},
+		{fmt.Errorf("%w: demo", manager.ErrBusy), 409},
+		{fmt.Errorf("%w: snapshot_gib: 0 in use, 13 requested, limit 5", manager.ErrQuota), 403},
+		{fmt.Errorf("%w: label: must match a name", manager.ErrInvalid), 400},
+		{fmt.Errorf("%w: workspace is running; run hvm stop first", manager.ErrState), 409},
+	} {
+		fail := func() error { return tc.err }
+		c := serve(t, &fakeManager{
+			takeSnap:  func(int, string, string) (api.Snapshot, error) { return api.Snapshot{}, fail() },
+			listSnaps: func(int, bool) ([]api.Snapshot, error) { return nil, fail() },
+			rmSnap:    func(int, string) error { return fail() },
+			clone:     func(int, string, string) (api.Workspace, error) { return api.Workspace{}, fail() },
+			restore:   func(int, string, string) (api.Workspace, error) { return api.Workspace{}, fail() },
+		})
+		for _, r := range []struct{ method, path, body string }{
+			{http.MethodPost, "/v1/snapshots", `{"workspace":"demo","label":"clean"}`},
+			{http.MethodGet, "/v1/snapshots", ""},
+			{http.MethodDelete, "/v1/snapshots/clean", ""},
+			{http.MethodPost, "/v1/snapshots/clean/clone", `{"name":"demo2"}`},
+			{http.MethodPost, "/v1/workspaces/demo/restore", `{"label":"clean"}`},
+		} {
+			resp := request(t, c, r.method, r.path, r.body)
+			assert.Equal(t, tc.status, resp.StatusCode, "%s %s: %v", r.method, r.path, tc.err)
+			assert.Equal(t, tc.err.Error(), decodeError(t, resp))
+		}
+	}
+}
+
+func TestSnapshotRoutesRejectANonJSONBody(t *testing.T) {
+	c := serve(t, &fakeManager{})
+	for _, r := range []struct{ path, what string }{
+		{"/v1/snapshots", "snapshot request"},
+		{"/v1/snapshots/clean/clone", "clone request"},
+		{"/v1/workspaces/demo/restore", "restore request"},
+	} {
+		resp := request(t, c, http.MethodPost, r.path, "not json")
+		assert.Equal(t, 400, resp.StatusCode, r.path)
+		assert.True(t, strings.HasPrefix(decodeError(t, resp), "bad request: "+r.what+": "), r.path)
+	}
 }

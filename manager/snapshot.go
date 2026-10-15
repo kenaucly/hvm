@@ -246,7 +246,7 @@ func (m *Manager) snapshotDir(id string) string {
 // root and data disks' together.
 func snapshotToAPI(sn store.Snapshot) api.Snapshot {
 	return api.Snapshot{
-		Label: sn.Label, Source: sn.Source, State: sn.State,
+		Label: sn.Label, OwnerUID: sn.OwnerUID, Source: sn.Source, State: sn.State,
 		SizeGiB: sn.DiskGiB + sn.DataGiB, CreatedAt: sn.CreatedAt,
 		VCPUs: sn.VCPUs, MemoryMiB: sn.MemoryMiB, DiskGiB: sn.DiskGiB, DNS: sn.DNS,
 		DataMount: sn.DataMount, DataGiB: sn.DataGiB, DefaultUser: sn.DefaultUser,

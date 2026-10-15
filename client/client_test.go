@@ -449,3 +449,108 @@ func TestLogsError(t *testing.T) {
 	assert.EqualError(t, err, "workspace not found")
 	assert.Empty(t, buf.String())
 }
+
+func TestTakeSnapshotPostsAndDecodes(t *testing.T) {
+	mux := http.NewServeMux()
+	var gotOwner string
+	mux.HandleFunc("POST /v1/snapshots", func(w http.ResponseWriter, r *http.Request) {
+		gotOwner = r.URL.Query().Get("owner")
+		assert.Equal(t, "application/json", r.Header.Get("Content-Type"))
+		body, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		assert.JSONEq(t, `{"workspace":"demo","label":"clean"}`, string(body))
+		json.NewEncoder(w).Encode(api.Snapshot{Label: "clean", Source: "demo", State: "ready", SizeGiB: 13})
+	})
+	c := stub(t, mux)
+	c.Owner = "1000"
+	sn, err := c.TakeSnapshot(ctx, "demo", "clean")
+	require.NoError(t, err)
+	assert.Equal(t, api.Snapshot{Label: "clean", Source: "demo", State: "ready", SizeGiB: 13}, sn)
+	assert.Equal(t, "1000", gotOwner)
+}
+
+func TestTakeSnapshotError(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/snapshots", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(409)
+		json.NewEncoder(w).Encode(api.ErrorResponse{Error: "snapshot already exists: clean"})
+	})
+	_, err := stub(t, mux).TakeSnapshot(ctx, "demo", "clean")
+	var e *Error
+	require.ErrorAs(t, err, &e)
+	assert.Equal(t, 409, e.Status)
+	assert.EqualError(t, err, "snapshot already exists: clean")
+}
+
+func TestListSnapshotsDecodes(t *testing.T) {
+	mux := http.NewServeMux()
+	var gotOwner string
+	mux.HandleFunc("GET /v1/snapshots", func(w http.ResponseWriter, r *http.Request) {
+		gotOwner = r.URL.Query().Get("owner")
+		json.NewEncoder(w).Encode([]api.Snapshot{{Label: "clean", Source: "demo"}, {Label: "next", Source: "demo"}})
+	})
+	c := stub(t, mux)
+	c.Owner = "1000"
+	list, err := c.ListSnapshots(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, []api.Snapshot{{Label: "clean", Source: "demo"}, {Label: "next", Source: "demo"}}, list)
+	assert.Equal(t, "1000", gotOwner)
+}
+
+func TestRemoveSnapshotDeletes(t *testing.T) {
+	mux := http.NewServeMux()
+	var gotLabel, gotOwner string
+	mux.HandleFunc("DELETE /v1/snapshots/{label}", func(w http.ResponseWriter, r *http.Request) {
+		gotLabel = r.PathValue("label")
+		gotOwner = r.URL.Query().Get("owner")
+		w.WriteHeader(204)
+	})
+	c := stub(t, mux)
+	c.Owner = "1000"
+	require.NoError(t, c.RemoveSnapshot(ctx, "clean"))
+	assert.Equal(t, "clean", gotLabel)
+	assert.Equal(t, "1000", gotOwner)
+}
+
+func TestClonePostsAndDecodes(t *testing.T) {
+	mux := http.NewServeMux()
+	var gotLabel, gotOwner string
+	mux.HandleFunc("POST /v1/snapshots/{label}/clone", func(w http.ResponseWriter, r *http.Request) {
+		gotLabel = r.PathValue("label")
+		gotOwner = r.URL.Query().Get("owner")
+		assert.Equal(t, "application/json", r.Header.Get("Content-Type"))
+		body, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		assert.JSONEq(t, `{"name":"demo2"}`, string(body))
+		json.NewEncoder(w).Encode(api.Workspace{Name: "demo2", State: "stopped"})
+	})
+	c := stub(t, mux)
+	c.Owner = "1000"
+	w, err := c.Clone(ctx, "clean", "demo2")
+	require.NoError(t, err)
+	assert.Equal(t, api.Workspace{Name: "demo2", State: "stopped"}, w)
+	assert.Equal(t, "clean", gotLabel)
+	assert.Equal(t, "1000", gotOwner)
+}
+
+func TestRestorePostsAndDecodes(t *testing.T) {
+	mux := http.NewServeMux()
+	var gotName, gotOwner string
+	mux.HandleFunc("POST /v1/workspaces/{name}/restore", func(w http.ResponseWriter, r *http.Request) {
+		gotName = r.PathValue("name")
+		gotOwner = r.URL.Query().Get("owner")
+		assert.Equal(t, "application/json", r.Header.Get("Content-Type"))
+		body, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		assert.JSONEq(t, `{"label":"clean"}`, string(body))
+		json.NewEncoder(w).Encode(api.Workspace{Name: "demo", State: "stopped"})
+	})
+	c := stub(t, mux)
+	c.Owner = "1000"
+	w, err := c.Restore(ctx, "demo", "clean")
+	require.NoError(t, err)
+	assert.Equal(t, api.Workspace{Name: "demo", State: "stopped"}, w)
+	assert.Equal(t, "demo", gotName)
+	assert.Equal(t, "1000", gotOwner)
+}

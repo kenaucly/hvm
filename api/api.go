@@ -126,6 +126,7 @@ type Workspace struct {
 // had when the snapshot was taken.
 type Snapshot struct {
 	Label       string    `json:"label"`
+	OwnerUID    int       `json:"owner_uid"`
 	Source      string    `json:"source"`   // the workspace's name when it was taken
 	State       string    `json:"state"`    // "creating" or "ready"
 	SizeGiB     int       `json:"size_gib"` // DiskGiB plus DataGiB
@@ -137,6 +138,25 @@ type Snapshot struct {
 	DataMount   string    `json:"data_mount,omitempty"`
 	DataGiB     int       `json:"data_gib,omitempty"`
 	DefaultUser string    `json:"default_user,omitempty"`
+}
+
+// SnapshotRequest is the body of POST /v1/snapshots: the workspace to copy
+// and the label to keep the copy under.
+type SnapshotRequest struct {
+	Workspace string `json:"workspace"`
+	Label     string `json:"label"`
+}
+
+// CloneRequest is the body of POST /v1/snapshots/{label}/clone: the name of
+// the workspace to make.
+type CloneRequest struct {
+	Name string `json:"name"`
+}
+
+// RestoreRequest is the body of POST /v1/workspaces/{name}/restore: the
+// label of the snapshot whose disks replace the workspace's.
+type RestoreRequest struct {
+	Label string `json:"label"`
 }
 
 // SSHKey is an owner's ssh keypair, as GET /v1/ssh-key returns it.

@@ -58,6 +58,11 @@ type Manager interface {
 	Rebuild(ctx context.Context, ownerUID int, name string, cs api.CreateSpec, context io.Reader, log io.Writer) (api.Workspace, error)
 	Resize(ctx context.Context, ownerUID int, name string, cs api.CreateSpec) (api.Workspace, error)
 	SetSecrets(ctx context.Context, ownerUID int, name string, list []api.Secret) (api.Workspace, error)
+	TakeSnapshot(ctx context.Context, ownerUID int, name, label string) (api.Snapshot, error)
+	ListSnapshots(ctx context.Context, ownerUID int, all bool) ([]api.Snapshot, error)
+	RemoveSnapshot(ctx context.Context, ownerUID int, label string) error
+	Clone(ctx context.Context, ownerUID int, label, name string) (api.Workspace, error)
+	Restore(ctx context.Context, ownerUID int, name, label string) (api.Workspace, error)
 }
 
 // Config configures a Server.
@@ -106,7 +111,7 @@ type daemonCtxKey struct{}
 // New returns a Server for m.
 func New(m Manager, cfg Config) *Server {
 	s := &Server{m: m, cfg: cfg, mux: http.NewServeMux()}
-	ws := api.PathWorkspaces
+	ws, sn := api.PathWorkspaces, api.PathSnapshots
 	s.handle("GET "+api.PathVersion, s.version)
 	s.handle("GET "+ws, s.list)
 	s.handle("POST "+ws, s.create)
@@ -116,12 +121,17 @@ func New(m Manager, cfg Config) *Server {
 	s.handle("POST "+ws+"/{name}/stop", s.stop)
 	s.handle("POST "+ws+"/{name}/rebuild", s.rebuild)
 	s.handle("POST "+ws+"/{name}/resize", s.resize)
+	s.handle("POST "+ws+"/{name}/restore", s.restore)
 	s.handle("PUT "+ws+"/{name}/secrets", s.setSecrets)
 	s.handle("DELETE "+ws+"/{name}", s.remove)
 	s.handle("GET "+ws+"/{name}/logs", s.logs)
 	s.handle("POST "+ws+"/{name}/exec", s.exec)
 	s.handle("POST "+ws+"/{name}/connect", s.connect)
 	s.handle("GET "+api.PathSSHKey, s.sshKey)
+	s.handle("GET "+sn, s.listSnapshots)
+	s.handle("POST "+sn, s.takeSnapshot)
+	s.handle("DELETE "+sn+"/{label}", s.removeSnapshot)
+	s.handle("POST "+sn+"/{label}/clone", s.clone)
 	return s
 }
 
@@ -466,6 +476,104 @@ func (s *Server) sshKey(w http.ResponseWriter, r *http.Request, uid int) {
 	writeJSON(w, http.StatusOK, key)
 }
 
+// takeSnapshot copies the disks of the workspace an api.SnapshotRequest in
+// the JSON body names to a snapshot under its label, and answers with the
+// snapshot.
+func (s *Server) takeSnapshot(w http.ResponseWriter, r *http.Request, uid int) {
+	owner, _, err := resolveOwner(uid, r.URL.Query())
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	var req api.SnapshotRequest
+	if err := readRequest(r.Body, "snapshot request", &req); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	sn, err := s.m.TakeSnapshot(r.Context(), owner, req.Workspace, req.Label)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, sn)
+}
+
+// listSnapshots answers with the snapshots the caller may see, decided as
+// list decides whose workspaces.
+func (s *Server) listSnapshots(w http.ResponseWriter, r *http.Request, uid int) {
+	owner, all, err := resolveOwner(uid, r.URL.Query())
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	out, err := s.m.ListSnapshots(r.Context(), owner, all)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	if out == nil {
+		out = []api.Snapshot{}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// removeSnapshot deletes the snapshot label and answers 204 with no body.
+func (s *Server) removeSnapshot(w http.ResponseWriter, r *http.Request, uid int) {
+	owner, _, err := resolveOwner(uid, r.URL.Query())
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	if err := s.m.RemoveSnapshot(r.Context(), owner, r.PathValue("label")); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// clone makes the stopped workspace an api.CloneRequest in the JSON body
+// names from the snapshot label, and answers with the workspace.
+func (s *Server) clone(w http.ResponseWriter, r *http.Request, uid int) {
+	owner, _, err := resolveOwner(uid, r.URL.Query())
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	var req api.CloneRequest
+	if err := readRequest(r.Body, "clone request", &req); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	ws, err := s.m.Clone(r.Context(), owner, r.PathValue("label"), req.Name)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, ws)
+}
+
+// restore replaces the disks of the stopped workspace name with those of the
+// snapshot an api.RestoreRequest in the JSON body names, and answers with
+// the workspace.
+func (s *Server) restore(w http.ResponseWriter, r *http.Request, uid int) {
+	owner, _, err := resolveOwner(uid, r.URL.Query())
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	var req api.RestoreRequest
+	if err := readRequest(r.Body, "restore request", &req); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	ws, err := s.m.Restore(r.Context(), owner, r.PathValue("name"), req.Label)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, ws)
+}
+
 // resolveOwner returns whose workspaces a request from uid acts on, and for
 // a listing whether it covers every owner. A non-root caller acts for itself
 // and may not pass ?owner (403). Root acts for ?owner=<uid> when given (400
@@ -509,9 +617,9 @@ func statusOf(err error) int {
 	case errors.Is(err, errBadRequest), errors.Is(err, errSpecTooLarge), errors.Is(err, manager.ErrInvalid),
 		errors.Is(err, manager.ErrPort):
 		return http.StatusBadRequest
-	case errors.Is(err, store.ErrNotFound):
+	case errors.Is(err, store.ErrNotFound), errors.Is(err, store.ErrSnapshotNotFound):
 		return http.StatusNotFound
-	case errors.Is(err, store.ErrExists), errors.Is(err, store.ErrNoIndex),
+	case errors.Is(err, store.ErrExists), errors.Is(err, store.ErrSnapshotExists), errors.Is(err, store.ErrNoIndex),
 		errors.Is(err, manager.ErrState), errors.Is(err, manager.ErrBusy):
 		return http.StatusConflict
 	case errors.Is(err, manager.ErrGuest):
