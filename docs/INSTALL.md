@@ -396,10 +396,13 @@ sudo systemctl restart hvmd
 ```
 
 Restart workspaces afterwards to boot them on the new kernel. A suspended
-workspace does not resume on a different Firecracker or kernel: `hvm start`
+workspace does not resume on a different Firecracker version: `hvm start`
 refuses it, and `hvm stop` then `hvm start` boots it cold, losing what ran in
-it. Resume suspended workspaces with `hvm start` before the upgrade to keep
-what runs in them, or stop them to discard it.
+it. Resume suspended workspaces with `hvm start` before a Firecracker upgrade
+to keep what runs in them, or stop them to discard it. A new guest kernel does
+not block a resume: a resumed workspace keeps running the kernel it was
+suspended with until its next cold boot. The snapshot also records the host
+kernel release, so a host kernel upgrade refuses a resume the same way.
 
 ## 9. Uninstalling
 

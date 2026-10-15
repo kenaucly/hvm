@@ -419,3 +419,21 @@ func TestReconcileResumeUnreachableSocketStops(t *testing.T) {
 	assert.Contains(t, calls, "systemctl kill --signal=KILL hvm-vm-"+w.ID+".service")
 	assert.Contains(t, calls, "ip link del hvm0")
 }
+
+func TestReconcileRecordedSuspendStuckUnitDropsSnapshot(t *testing.T) {
+	ShortenStopTimings(t, 300*time.Millisecond)
+	f := newFixtureWithRecorder(t, fcapitest.NewRecorderBody(t, 200, instancePaused))
+	w := f.seedSuspended(t, "demo", store.StateSuspending)
+	f.r.show = []string{showActive}
+	f.r.afterKill = showActive // SIGKILL does not take
+	require.NoError(t, f.m.Reconcile(ctx))
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, store.StateStopped, row.State, "a stopped row keeps no snapshot")
+	assert.Equal(t, "still active after kill", row.LastError)
+	f.assertSnapshotDropped(t, w)
+	assert.DirExists(t, filepath.Join(f.chroot, "firecracker", w.ID), "the jail stays under the live VM")
+	calls := f.r.calls()
+	assert.Contains(t, calls, "systemctl kill --signal=KILL hvm-vm-"+w.ID+".service")
+	assert.NotContains(t, strings.Join(calls, "\n"), "ip link del")
+	assert.Contains(t, calls, "systemctl reset-failed hvm-vm-"+w.ID+".service")
+}

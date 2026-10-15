@@ -98,6 +98,11 @@ func TestLogsFollowEndsWhenSuspendedMidStream(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- f.m.Logs(ctx, 1000, "demo", true, &buf) }()
 	time.Sleep(300 * time.Millisecond)
+	select {
+	case err := <-done:
+		t.Fatalf("follow returned before the suspend: %v", err)
+	default:
+	}
 	require.NoError(t, f.st.SetState(ctx, w.ID, store.StateSuspended, ""))
 	select {
 	case err := <-done:

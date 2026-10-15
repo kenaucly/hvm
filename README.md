@@ -507,11 +507,11 @@ it. On `hvm stop` the agent closes its sessions before the commands end, so an
 `hvm exec` in flight always ends with `connection to guest lost`.
 
 A VM that outlives `hvm stop`'s kill fails the stop with
-`hvm: stop: hvm-vm-<id>.service: unit still active after kill` and is
+`hvm: stop: hvm-vm-<id>: unit still active after kill` and is
 recorded `stopped` with last error `still active after kill`. Until its unit
 is gone, `hvm start`, `hvm rebuild`, `hvm resize` and `hvm rm` refuse it
 before any other check, as in
-`hvm: start: hvm-vm-<id>.service: unit still active after kill`, so nothing
+`hvm: start: hvm-vm-<id>: unit still active after kill`, so nothing
 touches disks the VM may still write; the first of them after that releases
 its jail and tap, clears the last error and goes on.
 

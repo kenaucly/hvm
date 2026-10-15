@@ -178,7 +178,7 @@ with `SnapshotCreate{SnapshotType, SnapshotPath, MemFilePath}` and `SnapshotLoad
 | `hvm suspend` past the snapshot quota | `quota exceeded: snapshot_gib: <n> in use, <m> requested, limit <l>` (403), nothing touched |
 | Agent fails the freeze | `freeze: <message>`, workspace back to `running`, nothing else touched |
 | Pause, create, move or column write fails | `<stage>: <error>`, partial files removed, VM resumed in place and thawed, workspace `running` |
-| Resume in place or thaw fails after that | VM killed, `stopped` with the error as last error |
+| Resume in place or thaw fails after that | VM killed, `stopped` with both errors, joined by `; `, as last error |
 | Unit outlives the kill after the snapshot was kept | `suspend: hvm-vm-<id>: unit still active after kill`, `stopped` with `still active after kill`, snapshot dropped, jail and tap left as after `hvm stop` |
 | `hvm start` on a suspended workspace, Firecracker or kernel changed | `wrong workspace state: snapshot was taken with firecracker <v> on kernel <k>; run hvm stop, then hvm start` (409), nothing touched |
 | `hvm start`, snapshot files missing | `wrong workspace state: snapshot is missing; run hvm stop, then hvm start` (409) |
