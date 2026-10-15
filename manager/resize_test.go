@@ -204,3 +204,42 @@ func TestResizeKeepsSecrets(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []store.Secret{{Name: "TOKEN", Export: true, Value: []byte("t")}}, rows)
 }
+
+func TestResizeRefusesStuckUnit(t *testing.T) {
+	f := newFixture(t)
+	w := f.stuck(t, 1000, "demo")
+	f.r.show = []string{showActive}
+	n := len(f.r.calls())
+	_, err := f.m.Resize(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Resources: res(2, 2048, 12)})
+	require.ErrorIs(t, err, ErrStuck)
+	assert.True(t, strings.HasPrefix(err.Error(), "resize: "), err)
+	assert.NotContains(t, strings.Join(f.r.calls()[n:], "\n"), "truncate")
+	assert.Equal(t, "still active after kill", storeRow(t, f, w.ID).LastError)
+}
+
+func TestResizeReleasesStuckUnitOnceGone(t *testing.T) {
+	f := newFixture(t)
+	w := f.stuck(t, 1000, "demo")
+	f.r.show = []string{showKilled}
+	root := filepath.Join(f.data, "vms", w.ID, "rootfs.ext4")
+	got, err := f.m.Resize(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Resources: res(2, 2048, 12)})
+	require.NoError(t, err)
+	assert.Equal(t, 12, got.DiskGiB)
+	assert.Empty(t, got.LastError)
+	assert.Contains(t, f.r.calls(), "truncate -s "+size(12)+" "+root)
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, 12, row.DiskGiB)
+	assert.Empty(t, row.LastError)
+}
+
+func TestResizeMissingDataDisk(t *testing.T) {
+	f := newFixture(t)
+	w := f.createWithData(t, 1000, "demo", "/home", 10)
+	require.NoError(t, os.Remove(filepath.Join(f.data, "vms", w.ID, "data.ext4")))
+	n := len(f.r.calls())
+	_, err := f.m.Resize(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Resources: res(2, 2048, 12), Data: &api.DataSpec{Mount: "/home", SizeGiB: api.Int(10)}})
+	require.ErrorIs(t, err, ErrState)
+	assert.EqualError(t, err, "wrong workspace state: data disk is missing; run hvm rebuild")
+	assert.NotContains(t, strings.Join(f.r.calls()[n:], "\n"), "truncate")
+	assert.Equal(t, 10, storeRow(t, f, w.ID).DiskGiB)
+}

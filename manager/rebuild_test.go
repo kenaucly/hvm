@@ -321,3 +321,43 @@ func TestRebuildReplacesSecrets(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, rows, "a spec without secrets leaves none")
 }
+
+func TestRebuildRefusesStuckUnit(t *testing.T) {
+	f := newFixture(t)
+	w := f.stuck(t, 1000, "demo")
+	f.r.show = []string{showActive}
+	n := len(f.r.calls())
+	_, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo"}, contextTar(t), io.Discard)
+	require.ErrorIs(t, err, ErrStuck)
+	assert.True(t, strings.HasPrefix(err.Error(), "rebuild: "), err)
+	assert.NotContains(t, strings.Join(f.r.calls()[n:], "\n"), "docker buildx")
+	assert.Equal(t, "still active after kill", storeRow(t, f, w.ID).LastError)
+}
+
+func TestRebuildReleasesStuckUnitOnceGone(t *testing.T) {
+	f := newFixture(t)
+	w := f.stuck(t, 1000, "demo")
+	f.r.show = []string{showKilled}
+	n := len(f.r.calls())
+	got, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo"}, contextTar(t), io.Discard)
+	require.NoError(t, err)
+	assert.Empty(t, got.LastError)
+	assert.Empty(t, storeRow(t, f, w.ID).LastError)
+	calls := f.r.calls()[n:]
+	del := indexOf(calls, "ip link del hvm0")
+	build := indexOf(calls, "docker buildx build")
+	require.GreaterOrEqual(t, del, 0, "the old tap is released")
+	require.Greater(t, build, del, "before the build")
+}
+
+func TestRebuildAfterReleaseKeepsClearedStateOnBuildFailure(t *testing.T) {
+	f := newFixture(t)
+	w := f.stuck(t, 1000, "demo")
+	f.r.show = []string{showKilled}
+	f.r.fail("docker buildx build", errors.New("boom"))
+	_, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo"}, contextTar(t), io.Discard)
+	require.ErrorContains(t, err, "boom")
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, "stopped", row.State)
+	assert.Empty(t, row.LastError, "a plain start works afterwards")
+}

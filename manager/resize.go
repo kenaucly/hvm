@@ -2,7 +2,10 @@ package manager
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"slices"
 
@@ -13,11 +16,14 @@ import (
 
 // Resize applies cs's resources, dns and disk sizes to ownerUID's stopped
 // workspace name without a build, growing each disk that grew. A workspace in
-// any other state fails with ErrState; an invalid spec, a spec naming another
-// workspace, a shrink of either disk, a spec without the workspace's data disk
-// or one adding a data disk, which needs a build to seed, with an error
-// wrapping ErrInvalid; a spec past the owner's quota, the workspace's own
-// current sizes left out, with ErrQuota. A spec matching the workspace changes
+// any other state fails with ErrState; one whose previous unit outlived its
+// kill and is still active with ErrStuck, and one whose unit is gone by now
+// is released first; one whose row has a data disk but whose data.ext4 is
+// missing with ErrState; an invalid spec, a spec naming another workspace, a
+// shrink of either disk, a spec without the workspace's data disk or one
+// adding a data disk, which needs a build to seed, with an error wrapping
+// ErrInvalid; a spec past the owner's quota, the workspace's own current
+// sizes left out, with ErrQuota. A spec matching the workspace changes
 // nothing. A failed grow leaves the record as it was. cs.Secrets is ignored:
 // secrets change through SetSecrets and Rebuild.
 func (m *Manager) Resize(ctx context.Context, ownerUID int, name string, cs api.CreateSpec) (api.Workspace, error) {
@@ -32,6 +38,18 @@ func (m *Manager) Resize(ctx context.Context, ownerUID int, name string, cs api.
 	}
 	if w.State != store.StateStopped {
 		return api.Workspace{}, stateError(w.State)
+	}
+	if w, err = m.releaseStuck(ctx, w); err != nil {
+		return api.Workspace{}, fmt.Errorf("resize: %w", err)
+	}
+	dir := m.dir(w.ID)
+	if hasData(w) {
+		if _, err := os.Stat(filepath.Join(dir, "data.ext4")); err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return api.Workspace{}, fmt.Errorf("%w: data disk is missing; run hvm rebuild", ErrState)
+			}
+			return api.Workspace{}, fmt.Errorf("resize: %w", err)
+		}
 	}
 	sp, err := specFromCreate(cs)
 	if err != nil {
@@ -54,7 +72,6 @@ func (m *Manager) Resize(ctx context.Context, ownerUID int, name string, cs api.
 	if err := m.checkQuota(ctx, next, w.ID); err != nil {
 		return api.Workspace{}, err
 	}
-	dir := m.dir(w.ID)
 	// Detach from the request: a client that goes away must not kill e2fsck
 	// or resize2fs halfway through a disk.
 	bg := context.WithoutCancel(ctx)

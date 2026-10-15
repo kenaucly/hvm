@@ -42,15 +42,18 @@ var agentReadyTimeout = 30 * time.Second
 // hvm-vm-<id> and returns it running, which it is once the guest agent
 // answered with the protocol hvmd speaks, answered its Setup, which mounts
 // the data disk if the workspace has one and writes the workspace's secrets,
-// and the guest's sshd accepted a connection through it. A workspace in any
-// other state fails with ErrState, and so does one without
+// and the guest's sshd accepted a connection through it. The checks run in
+// this order: a workspace in any other state fails with ErrState; one whose
+// previous unit outlived its kill and is still active fails with ErrStuck,
+// and one whose unit is gone by now is released first; one without
 // <dir>/ssh_host_ed25519_key.pub, such as one created before phase 4a-2,
-// whose image has no sshd to wait for; one whose previous unit outlived its
-// kill and is still active fails with ErrStuck. In these cases nothing is touched (see Stop). Once the
-// workspace is recorded starting, the boot runs to the end even if ctx is
-// cancelled: it is bounded, and the VM outlives the request. A failed start
-// is undone, the workspace is left stopped with the error, prefixed by its
-// stage, as its last error, and that error is returned.
+// whose image has no sshd to wait for, fails with ErrState, and so does one
+// whose row has a data disk but whose data.ext4 is missing. In these cases
+// nothing is touched (see Stop). Once the workspace is recorded starting, the
+// boot runs to the end even if ctx is cancelled: it is bounded, and the VM
+// outlives the request. A failed start is undone, the workspace is left
+// stopped with the error, prefixed by its stage, as its last error, and that
+// error is returned.
 func (m *Manager) Start(ctx context.Context, ownerUID int, name string) (api.Workspace, error) {
 	unlock, err := m.lock(ownerUID, name)
 	if err != nil {
@@ -64,14 +67,22 @@ func (m *Manager) Start(ctx context.Context, ownerUID int, name string) (api.Wor
 	if w.State != store.StateStopped {
 		return api.Workspace{}, stateError(w.State)
 	}
+	if w, err = m.releaseStuck(ctx, w); err != nil {
+		return api.Workspace{}, fmt.Errorf("start: %w", err)
+	}
 	if _, err := os.Stat(hostKeyPath(m.dir(w.ID)) + ".pub"); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return api.Workspace{}, fmt.Errorf("%w: workspace has no host key; run hvm rebuild", ErrState)
 		}
 		return api.Workspace{}, fmt.Errorf("start: %w", err)
 	}
-	if w, err = m.releaseStuck(ctx, w); err != nil {
-		return api.Workspace{}, fmt.Errorf("start: %w", err)
+	if hasData(w) {
+		if _, err := os.Stat(filepath.Join(m.dir(w.ID), "data.ext4")); err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return api.Workspace{}, fmt.Errorf("%w: data disk is missing; run hvm rebuild", ErrState)
+			}
+			return api.Workspace{}, fmt.Errorf("start: %w", err)
+		}
 	}
 	if err := m.st.SetState(ctx, w.ID, store.StateStarting, ""); err != nil {
 		return api.Workspace{}, err
@@ -239,9 +250,9 @@ const (
 	stageSSHD  = "sshd"
 )
 
-// probeError is probeLoop's, setupLoop's or connectLoop's error when ctx ends before the
-// stage answered: ctx's error, which it wraps, the stage and the last
-// probe's error.
+// probeError is probeLoop's, setupLoop's or connectLoop's error when ctx
+// ends before the stage answered: ctx's error, which it wraps, the stage and
+// the last probe's error.
 type probeError struct {
 	ctxErr error
 	stage  string

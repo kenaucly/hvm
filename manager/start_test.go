@@ -557,6 +557,31 @@ func TestStartReleasesStuckUnitOnceGone(t *testing.T) {
 	require.Greater(t, run, del, "before the new VM is launched")
 }
 
+func TestStartStuckBeforeHostKey(t *testing.T) {
+	f := newFixture(t)
+	w := f.stuck(t, 1000, "demo")
+	require.NoError(t, os.Remove(filepath.Join(f.data, "vms", w.ID, "ssh_host_ed25519_key.pub")))
+	f.r.show = []string{showActive}
+	_, err := f.m.Start(ctx, 1000, "demo")
+	require.ErrorIs(t, err, ErrStuck)
+	assert.NotErrorIs(t, err, ErrState)
+	assert.True(t, strings.HasPrefix(err.Error(), "start: "), err)
+}
+
+func TestStartMissingDataDisk(t *testing.T) {
+	f := newFixture(t)
+	w := f.createWithData(t, 1000, "demo", "/home", 10)
+	require.NoError(t, os.Remove(filepath.Join(f.data, "vms", w.ID, "data.ext4")))
+	n := len(f.r.calls())
+	_, err := f.m.Start(ctx, 1000, "demo")
+	require.ErrorIs(t, err, ErrState)
+	assert.Equal(t, "wrong workspace state: data disk is missing; run hvm rebuild", err.Error())
+	assert.NotContains(t, strings.Join(f.r.calls()[n:], "\n"), "systemd-run")
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, "stopped", row.State)
+	assert.Empty(t, row.LastError)
+}
+
 // lockedBuffer is a bytes.Buffer safe for concurrent use.
 type lockedBuffer struct {
 	mu  sync.Mutex
