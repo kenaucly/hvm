@@ -55,8 +55,9 @@ VMs are checked), `--max-context` (1 GiB, the build context limit) and the
 per-user quotas `--max-workspaces`, `--max-vcpus`, `--max-memory-mib` and
 `--max-disk-gib` (all unlimited by default). A workspace quota counts every
 workspace the user has, running or stopped; a create that would pass one fails
-with `quota exceeded`. `--max-snapshot-gib` limits the GiB of memory one
-user's suspended workspaces hold on disk, and defaults to `--max-disk-gib`'s
+with `quota exceeded`. `--max-snapshot-gib` limits the GiB one user keeps on
+the host outside their workspaces, labelled snapshots at their disk sizes and
+suspended workspaces at their memory, and defaults to `--max-disk-gib`'s
 value; 0 makes it unlimited. `--max-sessions` (32 by default, 0 for
 unlimited) caps the exec and connect sessions one user may have open at once
 across their workspaces; a session past the cap fails with
@@ -73,6 +74,11 @@ hvm secrets -f hvm.yaml                  # resolve the YAML's secrets here and s
 hvm ls                                   # NAME STATE ADDRESS VCPUS MEMORY DISK
 hvm start demo
 hvm suspend demo                         # snapshot it and free its memory; hvm start resumes it
+hvm snapshot take demo clean             # copy its disks to a labelled snapshot; a running one pauses for the copy
+hvm snapshot ls                          # LABEL SOURCE SIZE CREATED STATE
+hvm snapshot rm clean
+hvm clone clean demo2                    # a new stopped workspace from the snapshot, spec and secrets included
+hvm restore demo clean                   # stopped workspace: its disks replaced by the snapshot's
 hvm logs -f demo                         # the serial console; Ctrl-C to leave
 hvm exec demo -- id                      # run a command in the guest; exit code is the command's
 hvm exec --user nobody demo -- id        # as another guest user
@@ -373,8 +379,85 @@ suspended workspace, before any build or grow, with
 and `hvm ssh` and `hvm forward` with `hvm: workspace is suspended` before ssh
 runs; `hvm logs -f` ends, as it does on a stopped workspace. `hvm secrets`
 stores the values, and the next start delivers them. `hvm rm` removes a
-suspended workspace as it removes a stopped one, snapshot included.
-`hvm suspend` works through a context like every other command.
+suspended workspace as it removes a stopped one, its memory snapshot
+included. `hvm suspend` works through a context like every other command.
+
+### Snapshots
+
+`hvm snapshot take demo clean` keeps a point in time of `demo` on the host
+under the label `clean`: copies of its root disk, of its data disk when it
+has one and of its ssh host key pair, with its vCPUs, memory, DNS, disk
+sizes, data mount, default user and secrets as they are at that moment. A
+snapshot holds no memory, so what ran in the workspace is not in it, and a
+later `hvm secrets` does not change the secrets it holds. A label follows
+the rules of a workspace name and is unique among the owner's snapshots.
+The command works on a `running`, `stopped` or `suspended` workspace and
+returns once the copies are on disk. A running workspace pauses for the
+copy: the agent flushes the guest's filesystems and freezes the data mount,
+as for a suspend, Firecracker pauses the VM, the disks are copied, and the
+VM is resumed and the mount thawed. Processes and open exec, ssh and
+forward sessions stall for the pause and carry on; the pause lasts as long
+as copying the blocks in use on the disks takes on ext4, and well under a
+second on xfs or btrfs, where the copy is a reflink. The root disk is copied
+as a power cut at the pause would have left it, and the data disk clean. A
+stopped or suspended workspace is copied with nothing to pause, the memory
+of a suspended one left out. `hvm snapshot ls` lists LABEL, SOURCE, the
+workspace's name at the take, SIZE, root plus data GiB, CREATED, in local
+time, and STATE, `creating` while the copy runs and `ready` after, with an
+OWNER column where `hvm ls` has one. `hvm snapshot rm clean` deletes one.
+
+`hvm clone clean demo2` makes a new `stopped` workspace from the snapshot,
+with a name, network index and address of its own, the snapshot's spec,
+default user and secrets, its own copies of the disks and the snapshot's
+host key. `hvm start demo2` boots it, and the agent gives the guest its own
+hostname and address at that start, so `hvm ssh demo2` reaches it under its
+own name with the files the source had. A clone has no image until
+`hvm rebuild -f hvm.yaml`, with a YAML naming it, builds its Dockerfile and
+makes it a workspace like any other, its data disk kept. The workspace
+quotas apply to a clone as to `hvm create`.
+
+`hvm restore demo clean` rolls a stopped workspace back to a snapshot: both
+disks are replaced with copies of the snapshot's, a data disk the snapshot
+lacks is removed, and the workspace takes the snapshot's disk sizes, data
+mount and default user, while its vCPUs, memory, DNS, secrets and host key
+stay its own. Any of the owner's snapshots may be restored into any of their
+stopped workspaces. Stopping before and starting after are the user's, so a
+rollback never ends sessions behind anyone's back; the next `hvm start`
+boots the restored disks cold.
+
+A snapshot outlives its source: `hvm rm demo` leaves `clean`, and
+`hvm snapshot ls` keeps printing `demo` as its source. Snapshots count
+against `--max-snapshot-gib` at their root plus data GiB, beside the memory
+of suspended workspaces, a suspended workspace's own included when it is
+the one snapshotted. A take that would pass the quota fails before anything
+is copied, as in
+`hvm: quota exceeded: snapshot_gib: 0 in use, 13 requested, limit 5`, and a
+restore that would pass the disk quota with
+`hvm: quota exceeded: disk_gib: ...`, the disks untouched.
+
+A label that breaks the name rules fails with
+`hvm: invalid request: label: must match ^[a-z]([a-z0-9-]{0,29}[a-z0-9])?$, got "Clean"`,
+and a label in use with `hvm: snapshot clean already exists`. A take on a
+workspace in any other state fails as in
+`hvm: wrong workspace state: workspace is stopping`, and one while another
+action on the workspace runs with `hvm: workspace busy: demo`. A clone or a
+restore of a label the owner does not have, or of a snapshot still
+`creating`, fails with `hvm: snapshot clean not found`, as does
+`hvm snapshot rm` of an unknown label; `hvm snapshot rm` of a `creating`
+one fails with `hvm: workspace busy: clean`. A clone to a name in use fails
+with `hvm: workspace demo2 already exists`, and a restore of a workspace
+that is not stopped as in
+`hvm: wrong workspace state: workspace is running; run hvm stop first`.
+
+A take that fails on the way names the stage, as `freeze:`, `pause:` or
+`copy:` followed by the reason, leaves no snapshot and leaves a running
+workspace running; only when the VM cannot be resumed after the copy is it
+stopped, with the error as its last error, and then the snapshot is kept. A
+take whose snapshot cannot be recorded ready fails with `keep snapshot:`
+and leaves it `creating` until hvmd's next restart drops it. A clone whose
+copy fails leaves nothing behind, and a restore whose copy fails leaves the
+old disks in place. Every snapshot command works through a context like
+every other command.
 
 ## Use from a laptop
 
@@ -439,7 +522,7 @@ sshd's PATH gives `hvm: hvm is not installed on box`.
 ## What lives on the host
 
 - `/var/lib/hvm/hvm.db` (0600): the SQLite workspace store, holding the
-  workspaces' secret values.
+  secret values of the workspaces and of their snapshots.
 - `/var/lib/hvm/keys/<uid>/id_ed25519` and `.pub` (0700 directory, 0600 key,
   0644 `.pub`, all root's): the owner's ssh key, generated on first use,
   handed to the owner through the API and never removed.
@@ -451,6 +534,10 @@ sshd's PATH gives `hvm: hvm is not installed on box`.
   while a create or a rebuild runs, and `snapshot/` while the workspace is
   suspended: a 0700 directory holding `vmstate` and `memory`, both 0600, the
   memory file as large as the VM's memory and holding the guest's RAM.
+- `/var/lib/hvm/snapshots/<id>/` (0700): one labelled snapshot,
+  `rootfs.ext4`, `data.ext4` when its source had a data disk, and
+  `ssh_host_ed25519_key` and `ssh_host_ed25519_key.pub`, all 0600 and
+  root's; its spec and secrets are rows in `hvm.db`.
 - `/run/hvm/hvmd.sock` (0666; every request is authorised by the caller's uid).
 - One transient unit per running VM, `hvm-vm-<id>.service`, outside hvmd's
   cgroup, with its jail under `/srv/jailer/firecracker/<id>/`, `/srv/jailer`
@@ -495,17 +582,30 @@ a host reboot. A resume the restart cut off goes back to `suspended` with
 and its Firecracker reports `Not started`; any other resume, one whose unit
 was never launched or is gone included, ends `stopped` with `interrupted
 during restore` and its snapshot removed, since the guest may have written to
-its disks. After a host reboot every workspace comes back `stopped` except the
-suspended ones, which stay `suspended`; start them again with `hvm start`. A
-suspended workspace resumes after a reboot only when the host came back with
-the same Firecracker and kernel; otherwise `hvm start` refuses it, as under
-"Suspend and resume", and `hvm stop` then `hvm start` boots it cold. While
-hvmd runs, a VM that exits on its own (a guest `reboot` or power-off, a crash)
-is noticed within one poll interval and recorded `stopped`, with the unit's
-exit as `last_error` when it was not clean. An `hvm exec` in flight when hvmd
-restarts ends with `connection to guest lost`; the VM keeps running, and so
-does the command until the agent sees the dropped connection and terminates
-it. On `hvm stop` the agent closes its sessions before the commands end, so an
+its disks. A snapshot take the restart cut off on a running workspace leaves
+it `running` when its unit is active and its Firecracker answers: a VM
+reported `Paused` is resumed, one reported `Running` is adopted, and either
+has its data mount thawed; any other answer ends it `stopped` with
+`interrupted during snapshot`, as does a unit still there but inactive, and
+a unit gone ends it `stopped` with `unit not found after restart`. Once the
+workspaces are done, every labelled snapshot still `creating`, which a
+cut-off take left, is deleted with its files, and every directory under
+`/var/lib/hvm/snapshots/` without a snapshot is removed, each logged as
+`dropping interrupted snapshot`; the `rootfs.ext4.new` and `data.ext4.new`
+copies a cut-off restore left beside a stopped workspace's disks are removed
+with their `.tmp` leftovers, and running the same `hvm restore` again
+completes it. After a host reboot every workspace comes back `stopped`
+except the suspended ones, which stay `suspended`; start them again with
+`hvm start`. A suspended workspace resumes after a reboot only when the host
+came back with the same Firecracker and kernel; otherwise `hvm start`
+refuses it, as under "Suspend and resume", and `hvm stop` then `hvm start`
+boots it cold. While hvmd runs, a VM that exits on its own (a guest
+`reboot` or power-off, a crash) is noticed within one poll interval and
+recorded `stopped`, with the unit's exit as `last_error` when it was not
+clean. An `hvm exec` in flight when hvmd restarts ends with
+`connection to guest lost`; the VM keeps running, and so does the command
+until the agent sees the dropped connection and terminates it. On
+`hvm stop` the agent closes its sessions before the commands end, so an
 `hvm exec` in flight always ends with `connection to guest lost`.
 
 A VM that outlives `hvm stop`'s kill fails the stop with
@@ -679,6 +779,39 @@ repository root:
 35. A workspace left from v0.2.0: `hvm start` prints
     `hvm: agent: protocol 4 not supported; run hvm rebuild` and one
     `GITHUB_TOKEN=x hvm rebuild -f hvm.yaml` makes it start.
+36. In `/tmp/hvm-data` from check 20, with `demo` running on its 10 GiB root
+    disk and the 3 GiB data disk of check 21,
+    `hvm exec demo -- sh -c 'sleep 600 </dev/null >/dev/null 2>&1 & echo $! > /tmp/pid'`,
+    then `hvm snapshot take demo clean` returns within a few seconds with
+    `hvm snapshot ls` showing `clean demo 13 GiB ... ready` and
+    `/var/lib/hvm/snapshots/<id>/rootfs.ext4` present;
+    `hvm exec demo -- sh -c 'kill -0 $(cat /tmp/pid)'` exits 0 and `hvm ls`
+    shows `running`.
+37. `hvm clone clean demo2` prints nothing and `hvm ls` shows
+    `demo2 stopped 172.16.0.6/30`; `hvm start demo2` boots;
+    `hvm ssh demo2 -- hostname` prints `demo2`,
+    `hvm ssh demo2 -- ip -4 addr show eth0` shows `172.16.0.6/30`, and
+    `hvm exec demo2 -- cat /home/ubuntu/kept`, the file `demo` got in
+    check 31, prints `kept`;
+    `hvm exec demo2 -- cat /run/hvm/secrets/GITHUB_TOKEN` prints `x`.
+38. `hvm exec demo -- rm /home/ubuntu/kept`, then
+    `hvm restore demo clean` prints
+    `hvm: wrong workspace state: workspace is running; run hvm stop first`;
+    `hvm stop demo`, `hvm restore demo clean`, `hvm start demo`, and
+    `hvm exec demo -- cat /home/ubuntu/kept` prints `kept`.
+39. `hvm rm demo2 --force`; `hvm snapshot ls` still lists `clean`;
+    `hvm clone clean demo2` works again.
+40. `hvm snapshot rm clean` prints nothing; `hvm snapshot ls` prints its
+    header only; `hvm clone clean demo3` prints
+    `hvm: snapshot clean not found`.
+41. With hvmd restarted with `--max-snapshot-gib 5`,
+    `hvm snapshot take demo clean` prints
+    `hvm: quota exceeded: snapshot_gib: 0 in use, 13 requested, limit 5` and
+    nothing is under `/var/lib/hvm/snapshots/`; restart hvmd with its usual
+    flags afterwards.
+42. A workspace left from 5a: `hvm start` prints
+    `hvm: agent: protocol 5 not supported; run hvm rebuild` and one
+    `GITHUB_TOKEN=x hvm rebuild -f hvm.yaml` makes it start.
 
 ## Measured boot time
 
@@ -696,18 +829,51 @@ Measured in phase 1 on the development KVM host (Firecracker v1.17.0, kernel
 ## Known limitations
 
 - A workspace keeps the agent it was built with until `hvm rebuild`, which
-  bakes the current one. Protocol 5 is current: `hvm start` refuses a
-  workspace built with protocol 4 or older, every workspace of v0.2.0 among
-  them, as in `agent: protocol 4 not supported; run hvm rebuild`, and one
-  rebuild makes it start. One that was running when hvmd was upgraded stays
-  `running`, and every exec, ssh and forward fails with
-  `guest unreachable: protocol 4 not supported; run hvm rebuild`, and
-  `hvm suspend` with `freeze: protocol 4 not supported; run hvm rebuild`,
-  leaving it running, until it is stopped, rebuilt and started.
-- A snapshot is restored only on the host that took it, by the same
-  Firecracker version on the same host kernel; after an upgrade of either,
-  `hvm stop` then `hvm start` is the way on, a cold boot that loses what ran
-  in the workspace but nothing written to its disks before the suspend.
+  bakes the current one. Protocol 6 is current: `hvm start` refuses a
+  workspace built with protocol 5 or older, every workspace of v0.2.0 among
+  them, as in `agent: protocol 5 not supported; run hvm rebuild`, or
+  `protocol 4` for one built by v0.2.0, and one rebuild makes it start. One
+  that was running when hvmd was upgraded stays `running`, and every exec,
+  ssh and forward fails with
+  `guest unreachable: protocol 5 not supported; run hvm rebuild`, and
+  `hvm suspend` and `hvm snapshot take` with
+  `freeze: protocol 5 not supported; run hvm rebuild`, leaving it running,
+  until it is stopped, rebuilt and started.
+- A snapshot carries the agent its source was built with. A workspace cloned
+  or restored from a snapshot taken before an upgrade that changed the
+  protocol fails `hvm start` with
+  `agent: protocol <n> not supported; run hvm rebuild`; one rebuild makes it
+  start, keeping its data disk but replacing the root disk the snapshot
+  gave it.
+- A clone shares its source's ssh host key and machine-id. `hvm ssh`
+  records the key under each workspace's own name, so both log in, but the
+  key does not tell the two guests apart, and a service keyed on the
+  machine-id sees them as one machine; a rebuild gives a clone a machine-id
+  of its own and keeps the key. Between a clone's first boot and the
+  agent's setup, under a second, the guest holds its source's address on its
+  own tap, the owner's VM briefly wearing the owner's other VM's address and
+  nothing else.
+- A restore from another workspace's snapshot puts that workspace's host key
+  in the guest while hvmd keeps the restored workspace's own, so `hvm ssh`
+  meets a changed host key until `hvm rebuild` bakes the workspace's key
+  back in; `hvm exec` is unaffected, and so is a restore from the
+  workspace's own snapshot.
+- The agent writes the workspace's hostname, address, gateway and DNS into
+  `/etc/hostname`, `/etc/hosts`, `/etc/resolv.conf` and
+  `/etc/systemd/network/10-eth0.network` at every start and every
+  `hvm secrets` delivery, writing only the files that differ, so a hand edit
+  of those files in the guest is undone then; DNS servers are changed in
+  `hvm.yaml`'s `network.dns` and applied with `hvm resize`.
+- `hvm snapshot take` of a running workspace pauses it for as long as the
+  copy takes, which on ext4, where the copy reads and writes every block in
+  use on the disks, grows with what is on them; on xfs and btrfs the copy is
+  a reflink and the pause is well under a second. Sessions stall during the
+  pause; a take of a stopped workspace pauses nothing.
+- A suspended workspace's snapshot is restored only on the host that took
+  it, by the same Firecracker version on the same host kernel; after an
+  upgrade of either, `hvm stop` then `hvm start` is the way on, a cold boot
+  that loses what ran in the workspace but nothing written to its disks
+  before the suspend.
 - On arm64 the guest clock stays behind by the time spent suspended after a
   resume, until something in the guest corrects it: Firecracker's
   `clock_realtime` adjustment is x86_64 only. The same holds on an x86_64

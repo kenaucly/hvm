@@ -274,7 +274,7 @@ and point the editor's remote-SSH feature at `demo.default.hvm`.
 | `--poll-interval` | `2s` | how often running VMs are checked |
 | `--max-context` | 1 GiB | build context size limit |
 | `--max-workspaces`, `--max-vcpus`, `--max-memory-mib`, `--max-disk-gib` | unlimited | per-user quotas, counting stopped workspaces too |
-| `--max-snapshot-gib` | the value of `--max-disk-gib` | GiB of memory one user's suspended workspaces may hold on disk; 0 for unlimited |
+| `--max-snapshot-gib` | the value of `--max-disk-gib` | GiB of snapshots one user may hold, labelled ones at their disk sizes and suspended workspaces at their memory; 0 for unlimited |
 | `--max-sessions` | 32 | open exec, ssh and forward sessions per user; 0 for unlimited |
 
 Each workspace's root and data disks are hard-linked from `--data-dir` into

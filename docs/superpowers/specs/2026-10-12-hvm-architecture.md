@@ -125,7 +125,7 @@ Most of these come from Firecracker being a minimal VMM built for serverless, no
 | Access | vsock has no host-side access control: any host process can reach any VM's vsock port. | Only hvmd connects to guest vsock. Users reach VMs through hvmd, which checks ownership. |
 | Identity | Copying one disk to many VMs copies machine-id and SSH host keys. | Empty `/etc/machine-id` in the image, host keys generated on first boot, and hvmd records each VM's host key to write `known_hosts` entries. |
 | Clock | Guest clocks drift, especially after pause or restore. | chrony with the KVM PTP clock (`/dev/ptp0`), as Firecracker's FAQ recommends. |
-| Snapshots | Restore requires identical hardware and software, network connections may drop, and restoring one snapshot twice duplicates random state. | Treat snapshots as same-host suspend and resume only, and leave them for a later phase. |
+| Snapshots | Restore requires identical hardware and software, network connections may drop, and restoring one snapshot twice duplicates random state. | Treat snapshots as same-host suspend and resume only, and leave them for a later phase. Amended in 5b: labelled snapshots also keep copies of a workspace's disks on the same host, without memory, to clone new workspaces from and restore stopped ones to; a clone boots cold and shares its source's host key and machine-id; see 2026-10-15-phase5b-labelled-snapshots-design.md. |
 | Limits | Max 32 vCPUs, no GPU, no USB, no live migration. | State these as non-goals. If GPU workspaces matter, that points to Cloud Hypervisor instead. |
 | Upgrades | Each Firecracker binary reads one snapshot format version; guest kernels have support windows. | Pin the Firecracker version per host, record it per VM, and upgrade deliberately. |
 

@@ -19,6 +19,7 @@ earlier phases parked. Update it when a phase starts or ends.
 | 4b-2 | Runtime: port forwarding, secrets | Done 2026-10-14 |
 | 4c | Consolidation of the follow-ups parked by the 3 to 4b-2 reviews | Done 2026-10-15 |
 | 5a | Snapshots: suspend and resume | Done 2026-10-15 |
+| 5b | Snapshots: labelled, clone and restore | Done 2026-10-15 |
 | 5 | Later: egress policies, `devcontainer.json`, prebuilt bases, multi-host | Not started |
 
 Each phase gets its own design spec under `docs/superpowers/specs/` and plan
@@ -222,6 +223,57 @@ Decided during implementation:
   copied, since a copy lost the guest's writes when the jail was removed; a
   jail on another filesystem than `--data-dir` is refused at start, and
   hvmd's new `--jailer-dir` names the chroot base.
+
+### 5b: labelled snapshots
+
+Done; spec at
+`docs/superpowers/specs/2026-10-15-phase5b-labelled-snapshots-design.md`,
+plan at `docs/superpowers/plans/2026-10-15-phase5b-labelled-snapshots.md`.
+5b shipped `hvm snapshot take NAME LABEL`, which copies a running, stopped
+or suspended workspace's root and data disks and host key pair to
+`snapshots/<id>/` under a label its owner picks, with the spec and secrets
+in a `snapshots` table of migration 6, and pauses a running VM behind a
+`Freeze` for the copy, a reflink on xfs and btrfs and a sparse copy
+elsewhere through the new `internal/fscopy`; `hvm snapshot ls` and
+`hvm snapshot rm`; `hvm clone LABEL NAME`, a new stopped workspace with the
+snapshot's spec, secrets, disks and host key; and `hvm restore NAME LABEL`,
+which replaces a stopped workspace's disks with the snapshot's. Snapshots
+outlive their source and count under `--max-snapshot-gib` beside the memory
+of suspended workspaces. `Setup` now carries the workspace's identity,
+rendered by `storage.IdentityFiles` for `Finalize` and the agent alike, so
+a cloned disk takes its own name and address at its first start; that
+bumped the protocol to 6, so a workspace built by 5a or v0.2.0 needs one
+`hvm rebuild`. `Reconcile` resumes or adopts a VM a restart caught mid-take
+and drops interrupted snapshots and restore leftovers (README smoke checks
+36 to 42).
+
+Decided during design:
+
+- Disks only: a snapshot holds no memory, and a clone or a restore boots
+  cold, so nothing depends on the Firecracker version or the host kernel.
+- A snapshot records the spec and the secrets, so a clone needs only a name
+  and comes up as the source was, after the source is gone.
+- Restore requires a stopped workspace, as rebuild and resize do.
+- The agent applies the identity at every start, rather than the image
+  being rewritten before a clone's first boot or mounted on the host.
+- Snapshots count under `--max-snapshot-gib` at their root plus data GiB,
+  rather than under a flag of their own.
+
+Decided during implementation:
+
+- A take of a suspended workspace counts that workspace's own suspended
+  memory in the snapshot quota, while a suspend still leaves its own
+  request out of the usage.
+- `Reconcile` thaws a snapshotting guest found `Running` as well as one
+  found `Paused`, since hvmd may have died between the freeze and the pause
+  or between the resume and the thaw.
+- A resent `Setup` redoes a networkd reload or a hostname change that failed
+  earlier in the same boot, rather than finding the files equal and
+  answering done.
+- `api.Snapshot` carries the owner's uid, so `hvm snapshot ls` shows an
+  OWNER column where `hvm ls` does.
+- Restore and `Reconcile` remove the `.new` copies a crashed restore left,
+  and their `.tmp` leftovers, before a copy would trip over them.
 
 ### 5: later
 
