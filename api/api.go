@@ -6,11 +6,14 @@ import "time"
 
 // API paths. Per-workspace routes append "/{name}", and "/{name}/start",
 // "/{name}/suspend", "/{name}/stop", "/{name}/rebuild", "/{name}/resize",
-// "/{name}/secrets", "/{name}/logs", "/{name}/exec" or "/{name}/connect"
-// for actions, to PathWorkspaces.
+// "/{name}/restore", "/{name}/secrets", "/{name}/logs", "/{name}/exec" or
+// "/{name}/connect" for actions, to PathWorkspaces. Per-snapshot routes
+// append "/{label}", and "/{label}/clone" to make a workspace from one, to
+// PathSnapshots.
 const (
 	PathVersion    = "/v1/version"
 	PathWorkspaces = "/v1/workspaces"
+	PathSnapshots  = "/v1/snapshots"
 	PathSSHKey     = "/v1/ssh-key"
 )
 
@@ -116,6 +119,24 @@ type Workspace struct {
 	DefaultUser        string       `json:"default_user"` // the user hvm ssh and exec default to; "root" when the image sets none
 	HostKey            string       `json:"host_key"`     // the guest sshd's public host key line, "" when the workspace has none
 	Secrets            []SecretInfo `json:"secrets"`      // the workspace's secrets, without values
+}
+
+// Snapshot is one labelled snapshot as the API reports it: copies of a
+// workspace's disks on the host, with the spec, default user and secrets it
+// had when the snapshot was taken.
+type Snapshot struct {
+	Label       string    `json:"label"`
+	Source      string    `json:"source"`   // the workspace's name when it was taken
+	State       string    `json:"state"`    // "creating" or "ready"
+	SizeGiB     int       `json:"size_gib"` // DiskGiB plus DataGiB
+	CreatedAt   time.Time `json:"created_at"`
+	VCPUs       int       `json:"vcpus"`
+	MemoryMiB   int       `json:"memory_mib"`
+	DiskGiB     int       `json:"disk_gib"`
+	DNS         []string  `json:"dns"`
+	DataMount   string    `json:"data_mount,omitempty"`
+	DataGiB     int       `json:"data_gib,omitempty"`
+	DefaultUser string    `json:"default_user,omitempty"`
 }
 
 // SSHKey is an owner's ssh keypair, as GET /v1/ssh-key returns it.

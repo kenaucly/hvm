@@ -60,7 +60,7 @@ var (
 // place. A zero limit is no limit. Sessions is the most exec and connect
 // sessions one owner may have open at once across all their workspaces,
 // checked by Exec and Connect, not Create. SnapshotGiB is checked by
-// Suspend, not Create.
+// Suspend and TakeSnapshot, not Create.
 type Quota struct {
 	Workspaces int
 	VCPUs      int
@@ -87,7 +87,7 @@ type Config struct {
 	ChrootBase         string        // default vmm.DefaultChrootBase; tests point it at a temp dir
 	MaxContext         int64         // byte limit on an uploaded build context's files
 	PollInterval       time.Duration // how often a VM's unit is polled
-	Quota              Quota         // per-owner limits checked by Create, Sessions by Exec and Connect, SnapshotGiB by Suspend
+	Quota              Quota         // per-owner limits checked by Create, Sessions by Exec and Connect, SnapshotGiB by Suspend and TakeSnapshot
 	Agent              string        // host path of hvm-agent, handed to image.DockerBuildx
 	// NewRunner returns the runner for host commands, sending their output
 	// to stdout. Production uses run.Exec{Stdout: w, Stderr: w}. It is called
@@ -113,11 +113,12 @@ type Manager struct {
 
 	// createMu serialises each quota check with the write that reserves it:
 	// Create's insert, Rebuild's commit and UpdateSpec, Resize's UpdateSpec,
-	// Suspend's record of the workspace as suspending. Two actions by one
-	// owner cannot both pass a limit with one place left. It is taken after
-	// the workspace lock and never held across a build, a disk's e2fsck and
-	// resize2fs or a snapshot: the row reserves the new sizes, or the
-	// snapshot's place, first, and a failed grow writes back what is on disk.
+	// Suspend's record of the workspace as suspending, TakeSnapshot's
+	// creating row. Two actions by one owner cannot both pass a limit with
+	// one place left. It is taken after the workspace lock and never held
+	// across a build, a disk's e2fsck and resize2fs, a snapshot or a copy:
+	// the row reserves the new sizes, or the snapshot's place, first, and a
+	// failed grow writes back what is on disk.
 	createMu sync.Mutex
 
 	sessionMu sync.Mutex

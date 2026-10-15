@@ -41,6 +41,8 @@ func (m *Manager) watchOnce(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
+		// Only running rows are reaped: a suspending or snapshotting row's
+		// VM is paused by the action that holds it, not gone.
 		if w.State != store.StateRunning {
 			continue
 		}
