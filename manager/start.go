@@ -38,22 +38,31 @@ var configureTimeout = 10 * time.Second
 // and then its sshd to accept a connection, the two together.
 var agentReadyTimeout = 30 * time.Second
 
-// Start boots ownerUID's stopped workspace called name as the transient unit
-// hvm-vm-<id> and returns it running, which it is once the guest agent
-// answered with the protocol hvmd speaks, answered its Setup, which mounts
-// the data disk if the workspace has one and writes the workspace's secrets,
-// and the guest's sshd accepted a connection through it. The checks run in
-// this order: a workspace in any other state fails with ErrState; one whose
+// Start boots ownerUID's stopped workspace called name, or resumes its
+// suspended one from its snapshot, as the transient unit hvm-vm-<id> and
+// returns it running, which it is once the guest agent answered with the
+// protocol hvmd speaks, answered a Thaw of the data mount on a resume,
+// answered its Setup, which mounts the data disk if the workspace has one
+// and writes the workspace's secrets, and the guest's sshd accepted a
+// connection through it. A workspace in any other state fails with
+// ErrState. For a stopped one the checks run in this order: one whose
 // previous unit outlived its kill and is still active fails with ErrStuck,
 // and one whose unit is gone by now is released first; one without
 // <dir>/ssh_host_ed25519_key.pub, such as one created before phase 4a-2,
 // whose image has no sshd to wait for, fails with ErrState, and so does one
-// whose row has a data disk but whose data.ext4 is missing. In these cases
-// nothing is touched (see Stop). Once the workspace is recorded starting, the
-// boot runs to the end even if ctx is cancelled: it is bounded, and the VM
-// outlives the request. A failed start is undone, the workspace is left
-// stopped with the error, prefixed by its stage, as its last error, and that
-// error is returned.
+// whose row has a data disk but whose data.ext4 is missing. For a suspended
+// one: one missing either file under <dir>/snapshot fails with ErrState, and
+// so does one whose snapshot was taken by another Firecracker version or on
+// another host kernel release; then the host key and data disk checks
+// apply as for a stopped one. A suspended row is never stuck, so no unit is
+// consulted. In these cases nothing is touched (see Stop). Once the
+// workspace is recorded starting, the start runs to the end even if ctx is
+// cancelled: it is bounded, and the VM outlives the request. A failed boot
+// is undone, the workspace is left stopped with the error, prefixed by its
+// stage, as its last error, and that error is returned. A resume that fails
+// before Firecracker loaded the snapshot is undone the same way but leaves
+// the workspace suspended, its snapshot untouched; once the load succeeded
+// the snapshot is spent, and a failure ends as a failed boot does.
 func (m *Manager) Start(ctx context.Context, ownerUID int, name string) (api.Workspace, error) {
 	unlock, err := m.lock(ownerUID, name)
 	if err != nil {
@@ -64,25 +73,22 @@ func (m *Manager) Start(ctx context.Context, ownerUID int, name string) (api.Wor
 	if err != nil {
 		return api.Workspace{}, err
 	}
-	if w.State != store.StateStopped {
-		return api.Workspace{}, stateError(w.State)
-	}
-	if w, err = m.releaseStuck(ctx, w); err != nil {
-		return api.Workspace{}, fmt.Errorf("start: %w", err)
-	}
-	if _, err := os.Stat(hostKeyPath(m.dir(w.ID)) + ".pub"); err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return api.Workspace{}, fmt.Errorf("%w: workspace has no host key; run hvm rebuild", ErrState)
-		}
-		return api.Workspace{}, fmt.Errorf("start: %w", err)
-	}
-	if hasData(w) {
-		if _, err := os.Stat(filepath.Join(m.dir(w.ID), "data.ext4")); err != nil {
-			if errors.Is(err, fs.ErrNotExist) {
-				return api.Workspace{}, fmt.Errorf("%w: data disk is missing; run hvm rebuild", ErrState)
-			}
+	resuming := false
+	switch w.State {
+	case store.StateStopped:
+		if w, err = m.releaseStuck(ctx, w); err != nil {
 			return api.Workspace{}, fmt.Errorf("start: %w", err)
 		}
+	case store.StateSuspended:
+		resuming = true
+		if err := m.checkSnapshot(w); err != nil {
+			return api.Workspace{}, err
+		}
+	default:
+		return api.Workspace{}, stateError(w.State)
+	}
+	if err := m.checkBootFiles(w); err != nil {
+		return api.Workspace{}, err
 	}
 	if err := m.st.SetState(ctx, w.ID, store.StateStarting, ""); err != nil {
 		return api.Workspace{}, err
@@ -93,7 +99,18 @@ func (m *Manager) Start(ctx context.Context, ownerUID int, name string) (api.Wor
 	// starting so only this call can move it on.
 	bg := context.WithoutCancel(ctx)
 	r := m.cfg.NewRunner(nil)
-	launched, err := m.boot(bg, r, w)
+	var launched bool
+	failed := store.StateStopped // the state a failed start leaves
+	if resuming {
+		var spent bool
+		launched, spent, err = m.resume(bg, r, w)
+		if !spent {
+			// The guest never ran: the snapshot still holds it.
+			failed = store.StateSuspended
+		}
+	} else {
+		launched, err = m.boot(bg, r, w)
+	}
 	if err != nil {
 		if launched {
 			// Wait for the unit to die so cleanup's reset-failed can unload
@@ -101,7 +118,7 @@ func (m *Manager) Start(ctx context.Context, ownerUID int, name string) (api.Wor
 			_, _ = killAndWait(bg, r, vmunit.UnitName(w.ID))
 		}
 		m.cleanup(bg, w)
-		return api.Workspace{}, errors.Join(err, m.st.SetState(bg, w.ID, store.StateStopped, err.Error()))
+		return api.Workspace{}, errors.Join(err, m.st.SetState(bg, w.ID, failed, err.Error()))
 	}
 	if err := m.st.SetState(bg, w.ID, store.StateRunning, ""); err != nil {
 		return api.Workspace{}, err
@@ -113,15 +130,67 @@ func (m *Manager) Start(ctx context.Context, ownerUID int, name string) (api.Wor
 	return m.toAPI(bg, w), nil
 }
 
-// boot runs w's start stages in order, returning the first error prefixed
-// with its stage, and whether the unit was launched by then.
-func (m *Manager) boot(ctx context.Context, r run.Runner, w store.Workspace) (launched bool, err error) {
-	jc := m.jailConfig(w)
-	jail, err := vmm.PrepareJail(jc)
-	if err != nil {
-		return false, fmt.Errorf("prepare jail: %w", err)
+// checkSnapshot checks, touching nothing, that suspended w can be resumed:
+// both files under <dir>/snapshot exist, and the row's snapshot was taken by
+// this Firecracker version on this host kernel release. Either failure is
+// ErrState; another stat error is returned as "start: <err>".
+func (m *Manager) checkSnapshot(w store.Workspace) error {
+	state, memory := vmm.SnapshotFiles(m.dir(w.ID))
+	for _, p := range []string{state, memory} {
+		if _, err := os.Stat(p); err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return fmt.Errorf("%w: snapshot is missing; run hvm stop, then hvm start", ErrState)
+			}
+			return fmt.Errorf("start: %w", err)
+		}
 	}
-	plan, err := network.PlanFor(w.Idx)
+	if w.SnapshotFirecracker != m.cfg.FirecrackerVersion || w.SnapshotKernel != kernelRelease() {
+		return fmt.Errorf("%w: snapshot was taken with firecracker %s on kernel %s; run hvm stop, then hvm start",
+			ErrState, w.SnapshotFirecracker, w.SnapshotKernel)
+	}
+	return nil
+}
+
+// checkBootFiles checks, touching nothing, the files any start of w needs:
+// <dir>/ssh_host_ed25519_key.pub and, when the row has a data disk,
+// data.ext4. A missing one is ErrState; another stat error is returned as
+// "start: <err>".
+func (m *Manager) checkBootFiles(w store.Workspace) error {
+	if _, err := os.Stat(hostKeyPath(m.dir(w.ID)) + ".pub"); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("%w: workspace has no host key; run hvm rebuild", ErrState)
+		}
+		return fmt.Errorf("start: %w", err)
+	}
+	if hasData(w) {
+		if _, err := os.Stat(filepath.Join(m.dir(w.ID), "data.ext4")); err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return fmt.Errorf("%w: data disk is missing; run hvm rebuild", ErrState)
+			}
+			return fmt.Errorf("start: %w", err)
+		}
+	}
+	return nil
+}
+
+// launch runs the start stages a boot and a resume share: it prepares w's
+// jail, places w's snapshot in it when the row records one, sets up the
+// network, rotates the console log, launches the unit and waits for
+// Firecracker's API. It returns the jail, the network plan and the API
+// client, or the first error prefixed with its stage, and whether the unit
+// was launched by then.
+func (m *Manager) launch(ctx context.Context, r run.Runner, w store.Workspace) (jail *vmm.Jail, plan network.Plan, client *fcapi.Client, launched bool, err error) {
+	jc := m.jailConfig(w)
+	jail, err = vmm.PrepareJail(jc)
+	if err != nil {
+		return nil, plan, nil, false, fmt.Errorf("prepare jail: %w", err)
+	}
+	if hasSnapshot(w) {
+		if err := vmm.PlaceSnapshot(jail, m.dir(w.ID), jc.UID, jc.GID); err != nil {
+			return nil, plan, nil, false, fmt.Errorf("place snapshot: %w", err)
+		}
+	}
+	plan, err = network.PlanFor(w.Idx)
 	if err == nil {
 		err = network.Setup(ctx, r, plan, jc.UID)
 	}
@@ -135,15 +204,15 @@ func (m *Manager) boot(ctx context.Context, r run.Runner, w store.Workspace) (la
 		err = network.AllowForwardThroughDocker(ctx, r)
 	}
 	if err != nil {
-		return false, fmt.Errorf("network: %w", err)
+		return nil, plan, nil, false, fmt.Errorf("network: %w", err)
 	}
 	if err := rotateConsoleLog(m.dir(w.ID)); err != nil {
-		return false, fmt.Errorf("console log: %w", err)
+		return nil, plan, nil, false, fmt.Errorf("console log: %w", err)
 	}
 
 	argv, err := vmm.JailerArgs(jc)
 	if err != nil {
-		return false, fmt.Errorf("launch: %w", err)
+		return nil, plan, nil, false, fmt.Errorf("launch: %w", err)
 	}
 	// From here on, the unit may exist even if a stage fails.
 	unit := vmunit.UnitName(w.ID)
@@ -156,12 +225,22 @@ func (m *Manager) boot(ctx context.Context, r run.Runner, w store.Workspace) (la
 		ConsoleLog:  filepath.Join(m.dir(w.ID), "console.log"),
 		Argv:        append(argv, "--log-path", vmm.LogInJail, "--level", "Warning"),
 	}); err != nil {
-		return true, fmt.Errorf("launch: %w", err)
+		return nil, plan, nil, true, fmt.Errorf("launch: %w", err)
 	}
 
-	client := fcapi.New(m.cfg.APISocket(jail))
+	client = fcapi.New(m.cfg.APISocket(jail))
 	if err := waitForAPI(ctx, r, unit, client); err != nil {
-		return true, fmt.Errorf("wait for api: %w", err)
+		return nil, plan, nil, true, fmt.Errorf("wait for api: %w", err)
+	}
+	return jail, plan, client, true, nil
+}
+
+// boot runs w's start stages in order, returning the first error prefixed
+// with its stage, and whether the unit was launched by then.
+func (m *Manager) boot(ctx context.Context, r run.Runner, w store.Workspace) (launched bool, err error) {
+	jail, plan, client, launched, err := m.launch(ctx, r, w)
+	if err != nil {
+		return launched, err
 	}
 	cfgCtx, cancel := context.WithTimeout(ctx, configureTimeout)
 	defer cancel()
@@ -180,11 +259,62 @@ func (m *Manager) boot(ctx context.Context, r run.Runner, w store.Workspace) (la
 	if err != nil {
 		return true, fmt.Errorf("agent: %w", err)
 	}
-	path, owner := m.cfg.VsockSocket(jail, jc.UID)
-	if err := waitForAgent(ctx, r, w.ID, unit, path, owner, req); err != nil {
+	path, owner := m.cfg.VsockSocket(jail, m.jailConfig(w).UID)
+	if err := waitForAgent(ctx, r, w.ID, vmunit.UnitName(w.ID), path, owner, req, nil); err != nil {
 		return true, fmt.Errorf("agent: %w", err)
 	}
 	return true, nil
+}
+
+// resume brings suspended w back from its snapshot: launch, then a snapshot
+// load under configureTimeout that resumes the VM, with no configuration
+// call, the snapshot carrying the machine, then the agent wait with a Thaw
+// of w's data mount between the probe and the Setup. A successful load
+// spends the snapshot at once: <dir>/snapshot is removed and the row's
+// snapshot columns are cleared, the jail's links keeping the memory file
+// Firecracker maps for the VM's life. It returns the first error prefixed
+// with its stage, whether the unit was launched by then and whether the load
+// had succeeded, after which the guest has run and a failure cannot leave w
+// suspended.
+func (m *Manager) resume(ctx context.Context, r run.Runner, w store.Workspace) (launched, spent bool, err error) {
+	jail, _, client, launched, err := m.launch(ctx, r, w)
+	if err != nil {
+		return launched, false, err
+	}
+	loadCtx, cancel := context.WithTimeout(ctx, configureTimeout)
+	err = client.LoadSnapshot(loadCtx, fcapi.SnapshotLoad{
+		SnapshotPath: vmm.SnapshotStateInJail,
+		MemBackend:   fcapi.MemBackend{BackendType: "File", BackendPath: vmm.SnapshotMemoryInJail},
+		ResumeVM:     true,
+		// kvmclock jumps by the time spent suspended; x86_64 only.
+		ClockRealtime: runtime.GOARCH == "amd64",
+	})
+	cancel()
+	if err != nil {
+		return true, false, fmt.Errorf("restore: %w", err)
+	}
+	if err := m.spendSnapshot(ctx, w); err != nil {
+		return true, true, fmt.Errorf("spend snapshot: %w", err)
+	}
+	req, err := m.setupRequest(ctx, w)
+	if err != nil {
+		return true, true, fmt.Errorf("agent: %w", err)
+	}
+	path, owner := m.cfg.VsockSocket(jail, m.jailConfig(w).UID)
+	thaw := thawRequest(w)
+	if err := waitForAgent(ctx, r, w.ID, vmunit.UnitName(w.ID), path, owner, req, &thaw); err != nil {
+		return true, true, fmt.Errorf("agent: %w", err)
+	}
+	return true, true, nil
+}
+
+// spendSnapshot removes w's <dir>/snapshot and clears the row's snapshot
+// columns, trying both and returning their errors joined.
+func (m *Manager) spendSnapshot(ctx context.Context, w store.Workspace) error {
+	return errors.Join(
+		os.RemoveAll(vmm.SnapshotDir(m.dir(w.ID))),
+		m.st.SetSnapshot(ctx, w.ID, "", ""),
+	)
 }
 
 // rotateConsoleLog moves dir's console.log, the previous boot's, to
@@ -206,18 +336,25 @@ func waitForAPI(ctx context.Context, r run.Runner, unit string, client *fcapi.Cl
 
 // waitForAgent waits up to agentReadyTimeout for the guest agent of
 // workspace id behind the vsock socket at path, owned by owner, to answer a
-// probe, then to answer req, and then for the guest's sshd to accept a
-// connection through it, giving up early as waitWithUnit does. The waits
-// share the one budget. A refused or failed probe or setup is retried every
-// statusPoll; an agent speaking another protocol fails at once, and so does
-// one that answers the setup with an error, as "setup failed: <message>".
-// Giving up on the deadline fails with "<stage> did not answer within
-// <timeout>", stage being "guest agent", "setup" or "sshd", and logs the
-// last attempt's error, which the returned error leaves out.
-func waitForAgent(ctx context.Context, r run.Runner, id, unit, path string, owner int, req wire.Setup) error {
+// probe, then to answer thaw when it is not nil, as on a resume, then to
+// answer req, and then for the guest's sshd to accept a connection through
+// it, giving up early as waitWithUnit does. The waits share the one budget.
+// A refused or failed probe, thaw or setup is retried every statusPoll; an
+// agent speaking another protocol fails at once, and so does one that
+// answers the thaw or the setup with an error, as "thaw failed: <message>"
+// or "setup failed: <message>". Giving up on the deadline fails with
+// "<stage> did not answer within <timeout>", stage being "guest agent",
+// "thaw", "setup" or "sshd", and logs the last attempt's error, which the
+// returned error leaves out.
+func waitForAgent(ctx context.Context, r run.Runner, id, unit, path string, owner int, req wire.Setup, thaw *wire.Thaw) error {
 	err := waitWithUnit(ctx, r, unit, agentReadyTimeout, func(ctx context.Context) error {
 		if err := probeLoop(ctx, path, owner); err != nil {
 			return err
+		}
+		if thaw != nil {
+			if err := thawLoop(ctx, path, owner, *thaw); err != nil {
+				return err
+			}
 		}
 		if err := setupLoop(ctx, path, owner, req); err != nil {
 			return err
@@ -231,6 +368,8 @@ func waitForAgent(ctx context.Context, r run.Runner, id, unit, path string, owne
 			stage = pe.stage
 			msg := "agent: readiness probe failed"
 			switch stage {
+			case stageThaw:
+				msg = "agent: thaw request failed"
 			case stageSetup:
 				msg = "agent: setup request failed"
 			case stageSSHD:
@@ -246,11 +385,12 @@ func waitForAgent(ctx context.Context, r run.Runner, id, unit, path string, owne
 // The stages of waitForAgent, as its deadline error names them.
 const (
 	stageAgent = "guest agent"
+	stageThaw  = "thaw"
 	stageSetup = "setup"
 	stageSSHD  = "sshd"
 )
 
-// probeError is probeLoop's, setupLoop's or connectLoop's error when ctx
+// probeError is probeLoop's, thawLoop's, setupLoop's or connectLoop's error when ctx
 // ends before the stage answered: ctx's error, which it wraps, the stage and
 // the last probe's error.
 type probeError struct {
@@ -276,6 +416,32 @@ func probeLoop(ctx context.Context, path string, owner int) error {
 		select {
 		case <-ctx.Done():
 			return &probeError{ctxErr: ctx.Err(), stage: stageAgent, last: err}
+		case <-tick.C:
+		}
+	}
+}
+
+// thawLoop sends the agent req at once and then every statusPoll until it
+// answers Done, answers an error (returned at once as "thaw failed:
+// <message>"), announces another protocol (that error is returned as is),
+// or ctx is done (a *probeError is returned). A Thaw whose reply was lost
+// can be sent again: the agent thaws a filesystem that is not frozen
+// without an error.
+func thawLoop(ctx context.Context, path string, owner int, req wire.Thaw) error {
+	tick := time.NewTicker(statusPoll)
+	defer tick.Stop()
+	for {
+		err := guest.Thaw(ctx, path, owner, req)
+		var te *guest.ThawError
+		switch {
+		case err == nil, errors.Is(err, guest.ErrProtocol):
+			return err
+		case errors.As(err, &te):
+			return fmt.Errorf("thaw failed: %s", te.Message)
+		}
+		select {
+		case <-ctx.Done():
+			return &probeError{ctxErr: ctx.Err(), stage: stageThaw, last: err}
 		case <-tick.C:
 		}
 	}

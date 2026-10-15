@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -608,4 +609,200 @@ func captureLog(t *testing.T) *lockedBuffer {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&b, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	t.Cleanup(func() { slog.SetDefault(prev) })
 	return &b
+}
+
+// nonGET returns the lines of lines that are not GET requests, the calls
+// that change a Firecracker rather than ask it.
+func nonGET(lines []string) []string {
+	return slices.DeleteFunc(slices.Clone(lines), func(l string) bool { return strings.HasPrefix(l, "GET ") })
+}
+
+func TestStartResumesSuspended(t *testing.T) {
+	f := newFixture(t)
+	w := f.suspended(t, 1000, "demo")
+	n := len(f.rec.Lines())
+	setups := len(f.agent.Setups())
+	f.r.show = []string{showActive}
+
+	got, err := f.m.Start(ctx, 1000, "demo")
+	require.NoError(t, err)
+	assert.Equal(t, "running", got.State)
+	assert.Empty(t, got.LastError)
+
+	lines := f.rec.Lines()[n:]
+	assert.Equal(t, []string{"PUT /snapshot/load"}, nonGET(lines), "no configuration call before or after the load")
+	load := slices.Index(lines, "PUT /snapshot/load")
+	require.GreaterOrEqual(t, load, 0)
+	want := `{"snapshot_path":"/snapshot/vmstate","mem_backend":{"backend_type":"File","backend_path":"/snapshot/memory"},"resume_vm":true}`
+	if runtime.GOARCH == "amd64" {
+		want = `{"snapshot_path":"/snapshot/vmstate","mem_backend":{"backend_type":"File","backend_path":"/snapshot/memory"},"resume_vm":true,"clock_realtime":true}`
+	}
+	assert.JSONEq(t, want, f.rec.At(n+load).Body)
+
+	jailSnap := filepath.Join(f.jailDir(w), "root", "snapshot")
+	assert.FileExists(t, filepath.Join(jailSnap, "vmstate"))
+	assert.FileExists(t, filepath.Join(jailSnap, "memory"))
+	assert.NoDirExists(t, vmm.SnapshotDir(filepath.Join(f.data, "vms", w.ID)), "the load spends the snapshot")
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, store.StateRunning, row.State)
+	assert.Empty(t, row.SnapshotFirecracker)
+	assert.Empty(t, row.SnapshotKernel)
+
+	assert.Equal(t, []wire.Type{wire.TypeFreeze, wire.TypeThaw, wire.TypeSetup, wire.TypeConnect}, tail(f.agent.Requests(), 4))
+	assert.Len(t, f.agent.Setups(), setups+1, "a setup is sent at every start")
+}
+
+func TestStartResumeDeliversSecretsStoredWhileSuspended(t *testing.T) {
+	f := newFixture(t)
+	f.suspended(t, 1000, "demo")
+	_, err := f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "TOKEN", Export: true, Value: []byte("t")}})
+	require.NoError(t, err)
+	f.r.show = []string{showActive}
+
+	_, err = f.m.Start(ctx, 1000, "demo")
+	require.NoError(t, err)
+	setups := f.agent.Setups()
+	require.NotEmpty(t, setups)
+	assert.Equal(t, []wire.Secret{{Name: "TOKEN", Export: true, Value: []byte("t")}}, setups[len(setups)-1].Secrets)
+}
+
+// refusedResume asserts that a Start of the suspended workspace w, owned by
+// 1000 and called demo, fails with ErrState as msg and touches nothing.
+func refusedResume(t *testing.T, f *fixture, w api.Workspace, msg string) {
+	t.Helper()
+	n := len(f.r.calls())
+	lines := len(f.rec.Lines())
+	_, err := f.m.Start(ctx, 1000, "demo")
+	require.ErrorIs(t, err, ErrState)
+	assert.EqualError(t, err, msg)
+	assert.Empty(t, f.r.calls()[n:], "nothing is touched")
+	assert.Len(t, f.rec.Lines(), lines, "Firecracker is never reached")
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, store.StateSuspended, row.State)
+	assert.Empty(t, row.LastError)
+}
+
+func TestStartRefusesSnapshotFromAnotherFirecracker(t *testing.T) {
+	f := newFixture(t)
+	w := f.suspended(t, 1000, "demo")
+	require.NoError(t, f.st.SetSnapshot(ctx, w.ID, "Firecracker v1.16.0", KernelRelease()))
+	refusedResume(t, f, w, "wrong workspace state: snapshot was taken with firecracker Firecracker v1.16.0 on kernel "+
+		KernelRelease()+"; run hvm stop, then hvm start")
+	state, memory := vmm.SnapshotFiles(filepath.Join(f.data, "vms", w.ID))
+	assert.FileExists(t, state)
+	assert.FileExists(t, memory)
+}
+
+func TestStartRefusesSnapshotFromAnotherKernel(t *testing.T) {
+	f := newFixture(t)
+	w := f.suspended(t, 1000, "demo")
+	require.NoError(t, f.st.SetSnapshot(ctx, w.ID, f.cfg.FirecrackerVersion, "0.0.0"))
+	refusedResume(t, f, w, "wrong workspace state: snapshot was taken with firecracker Firecracker v1.17.0 on kernel 0.0.0; run hvm stop, then hvm start")
+}
+
+func TestStartRefusesMissingSnapshotFiles(t *testing.T) {
+	f := newFixture(t)
+	w := f.suspended(t, 1000, "demo")
+	_, memory := vmm.SnapshotFiles(filepath.Join(f.data, "vms", w.ID))
+	require.NoError(t, os.Remove(memory))
+	refusedResume(t, f, w, "wrong workspace state: snapshot is missing; run hvm stop, then hvm start")
+}
+
+func TestStartResumeLoadErrorStaysSuspended(t *testing.T) {
+	f := newFixture(t)
+	w := f.suspended(t, 1000, "demo")
+	f.rec.Refuse("PUT /snapshot/load", 400, `{"fault_message":"bad snapshot"}`)
+	f.r.show = []string{showActive}
+
+	_, err := f.m.Start(ctx, 1000, "demo")
+	require.Error(t, err)
+	assert.True(t, strings.HasPrefix(err.Error(), "restore: "), err.Error())
+	assert.Contains(t, err.Error(), "bad snapshot")
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, store.StateSuspended, row.State, "the guest never ran")
+	assert.Equal(t, err.Error(), row.LastError)
+	assert.Equal(t, f.cfg.FirecrackerVersion, row.SnapshotFirecracker)
+	assert.Equal(t, KernelRelease(), row.SnapshotKernel)
+	state, memory := vmm.SnapshotFiles(filepath.Join(f.data, "vms", w.ID))
+	assert.FileExists(t, state)
+	assert.FileExists(t, memory)
+	assert.Equal(t, 2, strings.Count(strings.Join(f.r.calls(), "\n"), "systemctl kill --signal=KILL hvm-vm-"+w.ID+".service"),
+		"the suspend's kill and the restore's")
+	assert.NoDirExists(t, f.jailDir(w))
+}
+
+func TestStartResumeThawErrorStops(t *testing.T) {
+	f := newFixture(t)
+	w := f.suspended(t, 1000, "demo")
+	f.withAgent(t, guesttest.FailingThaw(t, testHello, "thaw /home: invalid argument"))
+	f.r.show = []string{showActive}
+
+	start := time.Now()
+	_, err := f.m.Start(ctx, 1000, "demo")
+	assert.EqualError(t, err, "agent: thaw failed: thaw /home: invalid argument")
+	assert.Less(t, time.Since(start), 2*time.Second, "a refused thaw is not retried")
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, store.StateStopped, row.State, "the guest ran: a failed boot")
+	assert.Equal(t, err.Error(), row.LastError)
+	assert.Empty(t, row.SnapshotFirecracker)
+	assert.Empty(t, row.SnapshotKernel)
+	assert.NoDirExists(t, vmm.SnapshotDir(filepath.Join(f.data, "vms", w.ID)))
+	assert.NoDirExists(t, f.jailDir(w))
+}
+
+func TestStartResumeSSHDTimeoutStops(t *testing.T) {
+	f := newFixture(t)
+	w := f.suspended(t, 1000, "demo")
+	ShortenAgentTimeout(t, 500*time.Millisecond)
+	// Thaw and Setup are answered; sshd refuses every connect.
+	f.withAgent(t, guesttest.Listen(t, guesttest.Agent(testHello, func(c net.Conn) {
+		fr, err := wire.NewDecoder(c).Read()
+		if err != nil {
+			return
+		}
+		switch fr.Type {
+		case wire.TypeThaw, wire.TypeSetup:
+			wire.NewEncoder(c).Write(wire.Frame{Type: wire.TypeDone})
+		case wire.TypeConnect:
+			wire.NewEncoder(c).WriteJSON(wire.TypeError, wire.Error{Message: "connect 127.0.0.1:22: connection refused"})
+			return
+		}
+		io.Copy(io.Discard, c)
+	})))
+	f.r.show = []string{showActive}
+
+	_, err := f.m.Start(ctx, 1000, "demo")
+	require.EqualError(t, err, "agent: sshd did not answer within 500ms")
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, store.StateStopped, row.State)
+	assert.Equal(t, err.Error(), row.LastError)
+	assert.Empty(t, row.SnapshotFirecracker)
+	assert.NoDirExists(t, vmm.SnapshotDir(filepath.Join(f.data, "vms", w.ID)))
+}
+
+func TestStartResumeThawTimeoutNamesStage(t *testing.T) {
+	f := newFixture(t)
+	w := f.suspended(t, 1000, "demo")
+	ShortenAgentTimeout(t, 500*time.Millisecond)
+	// The probe's Hello is answered; a Thaw is read and never answered.
+	f.withAgent(t, guesttest.Listen(t, guesttest.Agent(testHello, func(c net.Conn) {
+		if _, err := wire.NewDecoder(c).Read(); err != nil {
+			return
+		}
+		io.Copy(io.Discard, c)
+	})))
+	f.r.show = []string{showActive}
+	logs := captureLog(t)
+
+	_, err := f.m.Start(ctx, 1000, "demo")
+	require.EqualError(t, err, "agent: thaw did not answer within 500ms")
+	assert.Contains(t, logs.String(), `level=WARN msg="agent: thaw request failed" workspace=`+w.ID)
+	assert.Equal(t, store.StateStopped, storeRow(t, f, w.ID).State)
+}
+
+func TestStartBootSendsNoThaw(t *testing.T) {
+	f := newFixture(t)
+	f.running(t, 1000, "demo")
+	assert.NotContains(t, f.agent.Requests(), wire.TypeThaw)
+	assert.NotEmpty(t, f.agent.Requests())
 }
