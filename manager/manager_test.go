@@ -38,8 +38,9 @@ var ctx = context.Background()
 // set, into the directory after its -C, standing in for the extracted image;
 // files are hard-linked, so a large sparse file in tree costs nothing.
 // A "truncate -s" call that succeeds resizes its file, as the real one does.
-// A Run call is passed to onRun, when set, before it is recorded. All methods
-// are goroutine-safe.
+// A Run call is passed to onRun, when set, before it is recorded; onRun runs
+// under the runner's lock and must not call the runner. All methods are
+// goroutine-safe.
 type seqRunner struct {
 	mu        sync.Mutex
 	fake      run.Fake
@@ -119,7 +120,7 @@ func (r *seqRunner) output(prefix, value string) {
 
 // linkTree recreates the tree at src under dst, directories with their
 // modes, each regular file hard-linked, or copied where the link fails across
-// filesystems.
+// filesystems, and each symlink with its target as it is.
 func linkTree(dst, src string) error {
 	return filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -145,8 +146,14 @@ func linkTree(dst, src string) error {
 				return nil
 			}
 			return copyFile(target, p, info.Mode().Perm())
+		case d.Type()&fs.ModeSymlink != 0:
+			link, err := os.Readlink(p)
+			if err != nil {
+				return err
+			}
+			return os.Symlink(link, target)
 		default:
-			return fmt.Errorf("linkTree: %s is neither a directory nor a regular file", p)
+			return fmt.Errorf("linkTree: %s is not a directory, regular file or symlink", p)
 		}
 	})
 }

@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -360,4 +361,172 @@ func TestRebuildAfterReleaseKeepsClearedStateOnBuildFailure(t *testing.T) {
 	row := storeRow(t, f, w.ID)
 	assert.Equal(t, "stopped", row.State)
 	assert.Empty(t, row.LastError, "a plain start works afterwards")
+}
+
+// onRootMkfs sets f.r.onRun to call check with the source directory of the
+// root disk's mkfs.ext4 call, while that directory still exists.
+func onRootMkfs(f *fixture, check func(root string)) {
+	f.r.onRun = func(_ context.Context, call string) {
+		if !strings.HasPrefix(call, "mkfs.ext4") || !strings.Contains(call, "-L hvm-root") {
+			return
+		}
+		fields := strings.Fields(call)
+		if i := slices.Index(fields, "-d"); i >= 0 && i+1 < len(fields) {
+			check(fields[i+1])
+		}
+	}
+}
+
+func TestRebuildEmptiesMountInRootDisk(t *testing.T) {
+	f := newFixture(t)
+	tree := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(tree, "home", "ubuntu"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(tree, "home", "ubuntu", ".bashrc"), []byte("x"), 0o644))
+	f.r.tree = tree
+	w := f.createWithData(t, 1000, "demo", "/home", 10)
+	dir := filepath.Join(f.data, "vms", w.ID)
+	var entries []os.DirEntry
+	var readErr error
+	called := false
+	onRootMkfs(f, func(root string) {
+		called = true
+		entries, readErr = os.ReadDir(filepath.Join(root, "home"))
+	})
+	n := len(f.r.calls())
+	_, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Data: &api.DataSpec{Mount: "/home", SizeGiB: api.Int(10)}}, contextTar(t), io.Discard)
+	require.NoError(t, err)
+	require.True(t, called, "the root disk was made")
+	require.NoError(t, readErr, "the mount point is in the root disk")
+	assert.Empty(t, entries, "and empty")
+	assert.NotContains(t, strings.Join(f.r.calls()[n:], "\n"), "-L hvm-data", "no reseed")
+	assert.NoDirExists(t, filepath.Join(dir, "build"))
+}
+
+func TestRebuildRefusesSymlinkedMountBeforeMkfs(t *testing.T) {
+	f := newFixture(t)
+	w := f.createWithData(t, 1000, "demo", "/home", 10)
+	dir := filepath.Join(f.data, "vms", w.ID)
+	rootBefore, err := os.Stat(filepath.Join(dir, "rootfs.ext4"))
+	require.NoError(t, err)
+	tree := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(tree, "srv"), 0o755))
+	require.NoError(t, os.Symlink("srv", filepath.Join(tree, "home")))
+	f.r.tree = tree
+	n := len(f.r.calls())
+	_, err = f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Data: &api.DataSpec{Mount: "/home", SizeGiB: api.Int(10)}}, contextTar(t), io.Discard)
+	require.ErrorIs(t, err, ErrInvalid)
+	assert.ErrorContains(t, err, "data mount /home is not a directory in the image")
+	assert.Equal(t, -1, indexOf(f.r.calls()[n:], "mkfs.ext4"), "no disk was made")
+	rootAfter, err := os.Stat(filepath.Join(dir, "rootfs.ext4"))
+	require.NoError(t, err)
+	assert.True(t, os.SameFile(rootBefore, rootAfter), "the root disk is kept")
+	assert.NoDirExists(t, filepath.Join(dir, "build"))
+}
+
+func TestRebuildWithoutDataDiskRunsNoSeed(t *testing.T) {
+	f := newFixture(t)
+	w := f.create(t, 1000, "demo")
+	tree := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(tree, "home"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(tree, "home", "x"), []byte("x"), 0o644))
+	f.r.tree = tree
+	var homeErr, seedErr error
+	called := false
+	onRootMkfs(f, func(root string) {
+		called = true
+		_, homeErr = os.Stat(filepath.Join(root, "home", "x"))
+		_, seedErr = os.Stat(filepath.Join(filepath.Dir(root), "seed"))
+	})
+	_, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo"}, contextTar(t), io.Discard)
+	require.NoError(t, err)
+	require.True(t, called, "the root disk was made")
+	assert.NoError(t, homeErr, "the image's /home is left in the root disk")
+	assert.ErrorIs(t, seedErr, os.ErrNotExist, "no seed directory")
+	assert.NoDirExists(t, filepath.Join(f.data, "vms", w.ID, "build"))
+}
+
+func TestRebuildPreflightsDataFileSize(t *testing.T) {
+	f := newFixture(t)
+	w := f.createWithData(t, 1000, "demo", "/home", 20)
+	require.NoError(t, os.Truncate(filepath.Join(f.data, "vms", w.ID, "data.ext4"), 25<<30))
+	n := len(f.r.calls())
+	_, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Data: &api.DataSpec{Mount: "/home", SizeGiB: api.Int(22)}}, contextTar(t), io.Discard)
+	require.ErrorIs(t, err, ErrInvalid)
+	assert.ErrorContains(t, err, "data.ext4 is 25 GiB on disk; refusing to shrink it to 22 GiB")
+	assert.Equal(t, -1, indexOf(f.r.calls()[n:], "docker buildx"), "no build was attempted")
+}
+
+func TestRebuildQuotaRecheckedAfterBuild(t *testing.T) {
+	f := newFixture(t)
+	f.m = New(f.cfgWith(func(c *Config) { c.Quota = Quota{DiskGiB: 30} }), f.st)
+	w := f.create(t, 1000, "demo")
+	other := f.create(t, 1000, "other")
+	require.Equal(t, [2]int{10, 10}, [2]int{w.DiskGiB, other.DiskGiB})
+	dir := filepath.Join(f.data, "vms", w.ID)
+	rootBefore, err := os.Stat(filepath.Join(dir, "rootfs.ext4"))
+	require.NoError(t, err)
+	rowBefore := storeRow(t, f, w.ID)
+	o := storeRow(t, f, other.ID)
+	f.r.onRun = func(_ context.Context, call string) {
+		if strings.HasPrefix(call, "docker buildx build") {
+			// Another reservation lands while the build runs.
+			require.NoError(t, f.st.UpdateSpec(ctx, o.ID, store.SpecUpdate{VCPUs: o.VCPUs, MemoryMiB: o.MemoryMiB, DiskGiB: 20, DNS: o.DNS, DefaultUser: o.DefaultUser}))
+		}
+	}
+	_, err = f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Resources: api.Resources{DiskGiB: api.Int(12)}}, contextTar(t), io.Discard)
+	require.ErrorIs(t, err, ErrQuota)
+	assert.EqualError(t, err, "quota exceeded: disk_gib: 20 in use, 12 requested, limit 30")
+	assert.Equal(t, rowBefore, storeRow(t, f, w.ID), "the row is unchanged")
+	rootAfter, err := os.Stat(filepath.Join(dir, "rootfs.ext4"))
+	require.NoError(t, err)
+	assert.True(t, os.SameFile(rootBefore, rootAfter), "the root disk is kept")
+	assert.NoDirExists(t, filepath.Join(dir, "build"))
+}
+
+func TestRebuildCommitFailureRemovesBuild(t *testing.T) {
+	f := newFixture(t)
+	w := f.create(t, 1000, "demo")
+	dir := filepath.Join(f.data, "vms", w.ID)
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "data.ext4"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "data.ext4", "x"), []byte("x"), 0o600))
+	_, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Data: &api.DataSpec{Mount: "/work", SizeGiB: api.Int(10)}}, contextTar(t), io.Discard)
+	require.Error(t, err)
+	assert.NoDirExists(t, filepath.Join(dir, "build"))
+}
+
+func TestRebuildGrowFailureAfterCommit(t *testing.T) {
+	f := newFixture(t)
+	w := f.createWithData(t, 1000, "demo", "/home", 20)
+	rowBefore := storeRow(t, f, w.ID)
+	f.r.fail("e2fsck", errors.New("fsck boom"))
+	_, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Resources: res(4, 4096, 12), Data: &api.DataSpec{Mount: "/home", SizeGiB: api.Int(30)}}, contextTar(t), io.Discard)
+	require.ErrorContains(t, err, "fsck boom")
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, [4]int{rowBefore.VCPUs, rowBefore.MemoryMiB, rowBefore.DiskGiB, rowBefore.DataGiB}, [4]int{row.VCPUs, row.MemoryMiB, row.DiskGiB, row.DataGiB}, "the row's sizes are unchanged")
+}
+
+func TestRebuildLateBuildFailureKeepsOldImage(t *testing.T) {
+	f := newFixture(t)
+	w := f.create(t, 1000, "demo")
+	rowBefore := storeRow(t, f, w.ID)
+	f.r.fail("mkfs.ext4", errors.New("mkfs boom"))
+	n := len(f.r.calls())
+	_, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Resources: res(4, 4096, 12)}, contextTar(t), io.Discard)
+	require.ErrorContains(t, err, "mkfs boom")
+	calls := f.r.calls()[n:]
+	require.GreaterOrEqual(t, indexOf(calls, "docker buildx build"), 0, "the image was built")
+	assert.Equal(t, -1, indexOf(calls, "docker rmi"), "the old image still backs the workspace")
+	assert.Equal(t, rowBefore, storeRow(t, f, w.ID), "the row is unchanged")
+	assert.NoDirExists(t, filepath.Join(f.data, "vms", w.ID, "build"))
+}
+
+func TestApplyUpdate(t *testing.T) {
+	w := store.Workspace{ID: "id1", Name: "demo", State: store.StateStopped, VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10, DNS: []string{"1.1.1.1"}, DefaultUser: "dev"}
+	u := store.SpecUpdate{VCPUs: 4, MemoryMiB: 4096, DiskGiB: 12, DNS: []string{"8.8.8.8"}, DataMount: "/home", DataGiB: 30, DefaultUser: "other"}
+	got := ApplyUpdate(w, u)
+	want := w
+	want.VCPUs, want.MemoryMiB, want.DiskGiB, want.DNS = 4, 4096, 12, []string{"8.8.8.8"}
+	want.DataMount, want.DataGiB = "/home", 30
+	assert.Equal(t, want, got)
+	assert.Equal(t, [3]string{"id1", "demo", string(store.StateStopped)}, [3]string{got.ID, got.Name, string(got.State)})
 }

@@ -18,18 +18,27 @@ import (
 // Rebuild replaces ownerUID's stopped workspace name's root disk from a
 // fresh build of cs and applies every change in cs, its secrets replacing
 // the workspace's; the data disk is kept, grown when cs asks, created and
-// seeded when the workspace gains one. A workspace whose row has a data disk
-// but whose data.ext4 is missing, as a create interrupted after its row was
+// seeded when the workspace gains one. The data disk's mount path is left
+// empty in the new root disk. A workspace whose row has a data disk but
+// whose data.ext4 is missing, as a create interrupted after its row was
 // written leaves it, has the disk created and seeded too. The host key is
-// kept, or generated when the workspace has none. A workspace in any other
-// state fails with ErrState; one whose previous unit outlived its kill and
-// is still active with ErrStuck, and one whose unit is gone by now is
-// released first; an invalid spec, a spec naming another workspace, a shrink
-// of either disk, a spec without the workspace's data disk or a secret list
-// secrets.Check refuses with an error wrapping ErrInvalid; a spec past the
-// owner's quota, the workspace's own current sizes left out, with ErrQuota.
+// kept, or generated when the workspace has none.
+//
+// A workspace in any other state fails with ErrState; one whose previous
+// unit outlived its kill and is still active with ErrStuck, and one whose
+// unit is gone by now is released first. An invalid spec, a spec naming
+// another workspace, a shrink of either disk, a data size below data.ext4's
+// size on disk, a spec without the workspace's data disk, a secret list
+// secrets.Check refuses or a mount path that is not a directory in the new
+// image fails with an error wrapping ErrInvalid; a spec past the owner's
+// quota, the workspace's own current sizes left out, with ErrQuota. The
+// quota is checked before the build and again after it, under createMu held
+// through UpdateSpec, so a reservation made during the build is counted.
+//
 // A failed build removes <dir>/build and leaves the record, both disks and
-// the image the workspace runs from as they were.
+// the image the workspace runs from as they were. UpdateSpec and
+// ReplaceSecrets are two writes, not one transaction; a rerun repairs a
+// failure between them.
 func (m *Manager) Rebuild(ctx context.Context, ownerUID int, name string, cs api.CreateSpec, buildCtx io.Reader, log io.Writer) (api.Workspace, error) {
 	unlock, err := m.lock(ownerUID, name)
 	if err != nil {
@@ -60,38 +69,50 @@ func (m *Manager) Rebuild(ctx context.Context, ownerUID int, name string, cs api
 	}
 	dir := m.dir(w.ID)
 	if hasData(w) && !seed {
-		if _, err := os.Stat(filepath.Join(dir, "data.ext4")); errors.Is(err, fs.ErrNotExist) {
+		info, err := os.Stat(filepath.Join(dir, "data.ext4"))
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
 			seed, grow = true, false
-		} else if err != nil {
+		case err != nil:
 			return api.Workspace{}, err
+		case int64(u.DataGiB)<<30 < info.Size():
+			// A row lagging the file, as an interrupted resize leaves it,
+			// would otherwise fail the grow after the commit.
+			return api.Workspace{}, fmt.Errorf("%w: data.ext4 is %d GiB on disk; refusing to shrink it to %d GiB", ErrInvalid, info.Size()>>30, u.DataGiB)
 		}
 	}
-	next := w
-	next.VCPUs, next.MemoryMiB, next.DiskGiB, next.DNS = u.VCPUs, u.MemoryMiB, u.DiskGiB, u.DNS
-	next.DataMount, next.DataGiB = u.DataMount, u.DataGiB
+	next := applyUpdate(w, u)
 	if err := m.checkQuota(ctx, next, w.ID); err != nil {
 		return api.Workspace{}, err
 	}
 	// The old image is not dropped on failure: the root disk still in place
 	// was built from it.
+	work := filepath.Join(dir, "build")
 	res, _, err := m.build(ctx, next, sp.Build.Dockerfile, buildCtx, log, seed)
 	if err != nil {
-		return api.Workspace{}, errors.Join(err, os.RemoveAll(filepath.Join(dir, "build")))
+		return api.Workspace{}, errors.Join(err, os.RemoveAll(work))
 	}
 	// Detach from the request: a client that goes away must not kill
-	// resize2fs halfway through the data disk, nor leave the new disks in
-	// place with the old row.
+	// resize2fs halfway through the data disk.
 	bg := context.WithoutCancel(ctx)
-	if err := m.commit(dir, res); err != nil {
-		return api.Workspace{}, err
-	}
-	if grow {
-		if err := storage.Grow(bg, m.cfg.NewRunner(log), filepath.Join(dir, "data.ext4"), int64(u.DataGiB)<<30); err != nil {
-			return api.Workspace{}, err
-		}
-	}
 	u.DefaultUser = res.DefaultUser
-	if err := m.st.UpdateSpec(bg, w.ID, u); err != nil {
+	err = func() error {
+		m.createMu.Lock()
+		defer m.createMu.Unlock()
+		if err := m.checkQuota(bg, next, w.ID); err != nil {
+			return errors.Join(err, os.RemoveAll(work))
+		}
+		if err := m.commit(dir, res); err != nil {
+			return err
+		}
+		if grow {
+			if err := storage.Grow(bg, m.cfg.NewRunner(log), filepath.Join(dir, "data.ext4"), int64(u.DataGiB)<<30); err != nil {
+				return err
+			}
+		}
+		return m.st.UpdateSpec(bg, w.ID, u)
+	}()
+	if err != nil {
 		return api.Workspace{}, err
 	}
 	if err := m.st.ReplaceSecrets(bg, w.ID, secretList); err != nil {
@@ -132,4 +153,11 @@ func planUpdate(w store.Workspace, sp spec.Workspace) (u store.SpecUpdate, seed,
 	}
 	u.DataMount, u.DataGiB = sp.Data.Mount, sp.Data.SizeGiB
 	return u, !hasData(w), hasData(w) && sp.Data.SizeGiB > w.DataGiB, nil
+}
+
+// applyUpdate returns w with u's resources, DNS and data disk fields.
+func applyUpdate(w store.Workspace, u store.SpecUpdate) store.Workspace {
+	w.VCPUs, w.MemoryMiB, w.DiskGiB, w.DNS = u.VCPUs, u.MemoryMiB, u.DiskGiB, u.DNS
+	w.DataMount, w.DataGiB = u.DataMount, u.DataGiB
+	return w
 }

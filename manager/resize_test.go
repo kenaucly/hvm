@@ -243,3 +243,18 @@ func TestResizeMissingDataDisk(t *testing.T) {
 	assert.NotContains(t, strings.Join(f.r.calls()[n:], "\n"), "truncate")
 	assert.Equal(t, 10, storeRow(t, f, w.ID).DiskGiB)
 }
+
+func TestResizeNameMismatchAndBusy(t *testing.T) {
+	f := newFixture(t)
+	f.create(t, 1000, "demo")
+	n := len(f.r.calls())
+	_, err := f.m.Resize(ctx, 1000, "demo", api.CreateSpec{Name: "other"})
+	require.ErrorIs(t, err, ErrInvalid)
+	assert.ErrorContains(t, err, "spec name other does not match workspace demo")
+	unlock, err := Lock(f.m, 1000, "demo")
+	require.NoError(t, err)
+	defer unlock()
+	_, err = f.m.Resize(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Resources: res(4, 4096, 12)})
+	assert.ErrorIs(t, err, ErrBusy)
+	assert.Len(t, f.r.calls(), n, "nothing ran")
+}

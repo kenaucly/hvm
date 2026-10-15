@@ -41,3 +41,8 @@ func Lock(m *Manager, ownerUID int, name string) (unlock func(), err error) {
 func PlanUpdate(w store.Workspace, sp spec.Workspace) (u store.SpecUpdate, seed, grow bool, err error) {
 	return planUpdate(w, sp)
 }
+
+// ApplyUpdate is applyUpdate.
+func ApplyUpdate(w store.Workspace, u store.SpecUpdate) store.Workspace {
+	return applyUpdate(w, u)
+}

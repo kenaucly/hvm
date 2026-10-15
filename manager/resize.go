@@ -66,28 +66,32 @@ func (m *Manager) Resize(ctx context.Context, ownerUID int, name string, cs api.
 		slices.Equal(u.DNS, w.DNS) && u.DataMount == w.DataMount && u.DataGiB == w.DataGiB {
 		return m.toAPI(ctx, w), nil
 	}
-	next := w
-	next.VCPUs, next.MemoryMiB, next.DiskGiB, next.DNS = u.VCPUs, u.MemoryMiB, u.DiskGiB, u.DNS
-	next.DataMount, next.DataGiB = u.DataMount, u.DataGiB
-	if err := m.checkQuota(ctx, next, w.ID); err != nil {
-		return api.Workspace{}, err
-	}
 	// Detach from the request: a client that goes away must not kill e2fsck
 	// or resize2fs halfway through a disk.
 	bg := context.WithoutCancel(ctx)
-	r := m.cfg.NewRunner(nil)
-	if u.DiskGiB > w.DiskGiB {
-		if err := storage.Grow(bg, r, filepath.Join(dir, "rootfs.ext4"), int64(u.DiskGiB)<<30); err != nil {
-			return api.Workspace{}, err
-		}
-	}
-	if grow {
-		if err := storage.Grow(bg, r, filepath.Join(dir, "data.ext4"), int64(u.DataGiB)<<30); err != nil {
-			return api.Workspace{}, err
-		}
-	}
 	u.DefaultUser = w.DefaultUser
-	if err := m.st.UpdateSpec(bg, w.ID, u); err != nil {
+	err = func() error {
+		// The quota check and the UpdateSpec that reserves it are not split
+		// by another reservation.
+		m.createMu.Lock()
+		defer m.createMu.Unlock()
+		if err := m.checkQuota(ctx, applyUpdate(w, u), w.ID); err != nil {
+			return err
+		}
+		r := m.cfg.NewRunner(nil)
+		if u.DiskGiB > w.DiskGiB {
+			if err := storage.Grow(bg, r, filepath.Join(dir, "rootfs.ext4"), int64(u.DiskGiB)<<30); err != nil {
+				return err
+			}
+		}
+		if grow {
+			if err := storage.Grow(bg, r, filepath.Join(dir, "data.ext4"), int64(u.DataGiB)<<30); err != nil {
+				return err
+			}
+		}
+		return m.st.UpdateSpec(bg, w.ID, u)
+	}()
+	if err != nil {
 		return api.Workspace{}, err
 	}
 	w, err = m.st.GetByID(bg, w.ID)

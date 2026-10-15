@@ -105,8 +105,11 @@ type Manager struct {
 	mu   sync.Mutex
 	busy map[string]bool // "<uid>/<name>" of each workspace an action holds
 
-	// createMu serialises Create's quota check with its insert, so two
-	// creates by one owner cannot both pass a limit with one place left.
+	// createMu serialises each quota check with the write that reserves it:
+	// Create's insert, and Rebuild's commit and Resize's grows through
+	// their UpdateSpec. Two actions by one owner cannot both pass a limit
+	// with one place left. It is taken after the workspace lock, never
+	// across a build.
 	createMu sync.Mutex
 
 	sessionMu sync.Mutex
