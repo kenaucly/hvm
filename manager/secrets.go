@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/kenaucly/hvm/agent/wire"
 	"github.com/kenaucly/hvm/api"
@@ -19,14 +21,19 @@ import (
 // ErrInvalid before anything else; another action on the workspace with
 // ErrBusy. Delivery sends the Setup a start would send, once, under
 // guest.Setup's reply timeout, and runs to the end even if ctx is
-// cancelled. The store is the truth: a failed delivery leaves the new rows
-// in place, for the next start to deliver, and fails with ErrGuest as
-// "secrets stored; delivery failed: <message>; they apply at the next start".
+// cancelled. The Setup is built from the rows just written, in name order
+// as a start reads them, so only the guest can fail a delivery. The store
+// is the truth: a failed delivery leaves the new rows in place, for the
+// next start to deliver, and fails with ErrGuest as "secrets stored;
+// delivery failed: <message>; they apply at the next start", or, for an
+// agent of another protocol, as "secrets stored; the guest agent is too old
+// to take them; stop the workspace and run hvm rebuild".
 func (m *Manager) SetSecrets(ctx context.Context, ownerUID int, name string, list []api.Secret) (api.Workspace, error) {
 	rows, err := secretRows(list)
 	if err != nil {
 		return api.Workspace{}, err
 	}
+	slices.SortFunc(rows, func(a, b store.Secret) int { return strings.Compare(a.Name, b.Name) })
 	unlock, err := m.lock(ownerUID, name)
 	if err != nil {
 		return api.Workspace{}, err
@@ -43,13 +50,13 @@ func (m *Manager) SetSecrets(ctx context.Context, ownerUID int, name string, lis
 		return api.Workspace{}, err
 	}
 	if w.State == store.StateRunning {
-		if err := m.deliver(bg, w); err != nil {
+		if err := m.deliver(bg, w, setupFromRows(w, rows)); err != nil {
 			msg := err.Error()
 			var se *guest.SetupError
 			if errors.As(err, &se) {
 				msg = se.Message
 			}
-			return api.Workspace{}, &deliveryError{msg: msg}
+			return api.Workspace{}, &deliveryError{msg: msg, old: errors.Is(err, guest.ErrProtocol)}
 		}
 	}
 	w, err = m.st.GetByID(bg, w.ID)
@@ -61,21 +68,24 @@ func (m *Manager) SetSecrets(ctx context.Context, ownerUID int, name string, lis
 
 // deliveryError is SetSecrets' error when the rows were replaced but the
 // running guest did not take them; it reads as the spec words it and wraps
-// ErrGuest, so hvmd answers 502.
-type deliveryError struct{ msg string }
+// ErrGuest, so hvmd answers 502. old marks an agent of another protocol,
+// which no later start feeds either: the workspace needs a rebuild.
+type deliveryError struct {
+	msg string
+	old bool
+}
 
 func (e *deliveryError) Error() string {
+	if e.old {
+		return "secrets stored; the guest agent is too old to take them; stop the workspace and run hvm rebuild"
+	}
 	return "secrets stored; delivery failed: " + e.msg + "; they apply at the next start"
 }
 
 func (e *deliveryError) Unwrap() error { return ErrGuest }
 
-// deliver sends running workspace w the Setup a start would send, once.
-func (m *Manager) deliver(ctx context.Context, w store.Workspace) error {
-	req, err := m.setupRequest(ctx, w)
-	if err != nil {
-		return err
-	}
+// deliver sends running workspace w the Setup req, once.
+func (m *Manager) deliver(ctx context.Context, w store.Workspace, req wire.Setup) error {
 	jc := m.jailConfig(w)
 	jail, err := vmm.JailFor(jc)
 	if err != nil {
@@ -85,13 +95,19 @@ func (m *Manager) deliver(ctx context.Context, w store.Workspace) error {
 	return guest.Setup(ctx, path, owner, req)
 }
 
-// setupRequest builds the Setup a start sends: the data mount, the
-// workspace's secrets and its default user.
+// setupRequest reads workspace w's secrets and builds the Setup a start
+// sends from them with setupFromRows.
 func (m *Manager) setupRequest(ctx context.Context, w store.Workspace) (wire.Setup, error) {
 	rows, err := m.st.Secrets(ctx, w.ID)
 	if err != nil {
 		return wire.Setup{}, fmt.Errorf("secrets: %w", err)
 	}
+	return setupFromRows(w, rows), nil
+}
+
+// setupFromRows builds the Setup for workspace w with secret rows rows, in
+// their order: the data mount, the secrets and the default user.
+func setupFromRows(w store.Workspace, rows []store.Secret) wire.Setup {
 	req := wire.Setup{User: w.DefaultUser}
 	if hasData(w) {
 		req.Mounts = []wire.Mount{{Label: storage.DataLabel, Path: w.DataMount}}
@@ -99,7 +115,7 @@ func (m *Manager) setupRequest(ctx context.Context, w store.Workspace) (wire.Set
 	for _, s := range rows {
 		req.Secrets = append(req.Secrets, wire.Secret{Name: s.Name, Export: s.Export, Value: s.Value})
 	}
-	return req, nil
+	return req
 }
 
 // secretRows checks list with secrets.Check, wrapping its error in

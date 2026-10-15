@@ -718,7 +718,7 @@ func TestRebuildErrorBeforeLogIsAStatus(t *testing.T) {
 	}})
 	resp := postBuild(t, c, "http://hvmd/v1/workspaces/demo/rebuild", api.CreateSpec{Name: "demo"}, "x")
 	assert.Equal(t, 409, resp.StatusCode)
-	assert.Contains(t, decodeError(t, resp), "workspace is running")
+	assert.Equal(t, "wrong workspace state: workspace is running", decodeError(t, resp))
 }
 
 func TestRebuildRejectsANonMultipartBody(t *testing.T) {
@@ -727,7 +727,7 @@ func TestRebuildRejectsANonMultipartBody(t *testing.T) {
 	require.NoError(t, err)
 	defer resp.Body.Close()
 	assert.Equal(t, 400, resp.StatusCode)
-	assert.Contains(t, decodeError(t, resp), "bad request: want a multipart/form-data body")
+	assert.Equal(t, "bad request: want a multipart/form-data body: "+http.ErrNotMultipart.Error(), decodeError(t, resp))
 }
 
 // postResize posts body as JSON to the resize route of demo.
@@ -818,6 +818,14 @@ func TestSetSecretsAnswersTheWorkspace(t *testing.T) {
 	assert.Equal(t, api.Workspace{Name: "demo", Secrets: []api.SecretInfo{{Name: "TOKEN", Export: true}}}, ws)
 }
 
+// guestError is a bare error wrapping manager.ErrGuest, whose text, like
+// the manager's delivery errors, has no "guest unreachable: " prefix.
+type guestError string
+
+func (e guestError) Error() string { return string(e) }
+
+func (e guestError) Unwrap() error { return manager.ErrGuest }
+
 func TestSetSecretsErrorMapping(t *testing.T) {
 	for _, tc := range []struct {
 		err    error
@@ -825,7 +833,7 @@ func TestSetSecretsErrorMapping(t *testing.T) {
 	}{
 		{fmt.Errorf("%w: secret DEPLOY_KEY: 70 KiB is over the 64 KiB limit", manager.ErrInvalid), 400},
 		{fmt.Errorf("%w: demo", manager.ErrBusy), 409},
-		{fmt.Errorf("%w: secrets stored; delivery failed: boom; they apply at the next start", manager.ErrGuest), 502},
+		{guestError("secrets stored; delivery failed: boom; they apply at the next start"), 502},
 		{store.ErrNotFound, 404},
 	} {
 		c := serve(t, &fakeManager{secrets: func(int, string, []api.Secret) (api.Workspace, error) {
@@ -842,6 +850,18 @@ func TestSetSecretsRejectsANonJSONBody(t *testing.T) {
 	resp := putSecrets(t, c, "", "not json")
 	assert.Equal(t, 400, resp.StatusCode)
 	assert.True(t, strings.HasPrefix(decodeError(t, resp), "bad request: secrets request: "))
+}
+
+func TestSetSecretsBodyOverLimit(t *testing.T) {
+	called := false
+	c := serve(t, &fakeManager{secrets: func(int, string, []api.Secret) (api.Workspace, error) {
+		called = true
+		return api.Workspace{}, nil
+	}})
+	resp := putSecrets(t, c, "", strings.Repeat(" ", maxSecretsRequest+1))
+	assert.Equal(t, 400, resp.StatusCode)
+	assert.Equal(t, fmt.Sprintf("bad request: secrets request: over %d bytes", maxSecretsRequest), decodeError(t, resp))
+	assert.False(t, called, "the manager is not called")
 }
 
 func TestSetSecretsOwnerQuery(t *testing.T) {

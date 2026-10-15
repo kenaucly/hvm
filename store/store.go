@@ -61,7 +61,9 @@ type SpecUpdate struct {
 	DefaultUser               string
 }
 
-// Secret is one stored secret of a workspace.
+// Secret is one stored secret of a workspace. An empty value is stored as
+// an empty blob and reads back nil, so callers compare len(Value), not the
+// slice itself.
 type Secret struct {
 	Name   string
 	Export bool

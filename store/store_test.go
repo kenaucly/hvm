@@ -240,6 +240,7 @@ func TestDataDiskAndUpdateSpecRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "/home", got.DataMount)
 	assert.Equal(t, 20, got.DataGiB)
+	before := got
 	require.NoError(t, s.UpdateSpec(ctx, w.ID, SpecUpdate{VCPUs: 4, MemoryMiB: 4096, DiskGiB: 12,
 		DNS: []string{"8.8.8.8"}, DataMount: "/work", DataGiB: 40, DefaultUser: "dev"}))
 	got, err = s.GetByID(ctx, w.ID)
@@ -250,6 +251,10 @@ func TestDataDiskAndUpdateSpecRoundTrip(t *testing.T) {
 	assert.Equal(t, "dev", got.DefaultUser)
 	assert.True(t, got.UpdatedAt.After(w.UpdatedAt))
 	assert.Equal(t, w.CreatedAt, got.CreatedAt)
+	assert.Equal(t, before.Name, got.Name, "UpdateSpec leaves the name")
+	assert.Equal(t, before.State, got.State, "UpdateSpec leaves the state")
+	assert.Equal(t, before.Idx, got.Idx, "UpdateSpec leaves the network index")
+	assert.Equal(t, before.ImageTag, got.ImageTag, "UpdateSpec leaves the image tag")
 	assert.ErrorIs(t, s.UpdateSpec(ctx, "nope", SpecUpdate{}), ErrNotFound)
 }
 
@@ -286,53 +291,78 @@ func TestMigrationAddsSecrets(t *testing.T) {
 }
 
 func TestSecretsRoundTrip(t *testing.T) {
-	s := open(t)
 	big := make([]byte, 70000)
 	for i := range big {
 		big[i] = byte(i)
 	}
-	w, err := s.Create(ctx, demo("demo", 1000), []Secret{
-		{Name: "TOKEN", Export: true, Value: []byte("a\x00b\xff")},
-		{Name: "KEY", Export: false, Value: big},
+	// create returns a store holding workspace demo with secrets TOKEN and
+	// KEY.
+	create := func(t *testing.T) (*Store, Workspace) {
+		t.Helper()
+		s := open(t)
+		w, err := s.Create(ctx, demo("demo", 1000), []Secret{
+			{Name: "TOKEN", Export: true, Value: []byte("a\x00b\xff")},
+			{Name: "KEY", Export: false, Value: big},
+		})
+		require.NoError(t, err)
+		return s, w
+	}
+
+	t.Run("create stores the bytes and reads them in name order", func(t *testing.T) {
+		s, w := create(t)
+		got, err := s.Secrets(ctx, w.ID)
+		require.NoError(t, err)
+		assert.Equal(t, []Secret{
+			{Name: "KEY", Export: false, Value: big},
+			{Name: "TOKEN", Export: true, Value: []byte("a\x00b\xff")},
+		}, got)
 	})
-	require.NoError(t, err)
-	got, err := s.Secrets(ctx, w.ID)
-	require.NoError(t, err)
-	assert.Equal(t, []Secret{
-		{Name: "KEY", Export: false, Value: big},
-		{Name: "TOKEN", Export: true, Value: []byte("a\x00b\xff")},
-	}, got)
 
-	require.NoError(t, s.ReplaceSecrets(ctx, w.ID, []Secret{{Name: "NEW", Export: true, Value: []byte("v")}}))
-	got, err = s.Secrets(ctx, w.ID)
-	require.NoError(t, err)
-	assert.Equal(t, []Secret{{Name: "NEW", Export: true, Value: []byte("v")}}, got)
-	after, err := s.GetByID(ctx, w.ID)
-	require.NoError(t, err)
-	assert.True(t, after.UpdatedAt.After(w.UpdatedAt))
-	assert.Equal(t, w.CreatedAt, after.CreatedAt)
+	t.Run("replace leaves exactly the new set and bumps updated_at", func(t *testing.T) {
+		s, w := create(t)
+		require.NoError(t, s.ReplaceSecrets(ctx, w.ID, []Secret{{Name: "NEW", Export: true, Value: []byte("v")}}))
+		got, err := s.Secrets(ctx, w.ID)
+		require.NoError(t, err)
+		assert.Equal(t, []Secret{{Name: "NEW", Export: true, Value: []byte("v")}}, got)
+		after, err := s.GetByID(ctx, w.ID)
+		require.NoError(t, err)
+		assert.True(t, after.UpdatedAt.After(w.UpdatedAt))
+		assert.Equal(t, w.CreatedAt, after.CreatedAt)
+	})
 
-	require.NoError(t, s.ReplaceSecrets(ctx, w.ID, []Secret{{Name: "EMPTY"}}))
-	got, err = s.Secrets(ctx, w.ID)
-	require.NoError(t, err)
-	require.Len(t, got, 1)
-	assert.Equal(t, "EMPTY", got[0].Name)
-	assert.Empty(t, got[0].Value, "an empty value is stored, not refused")
+	t.Run("an empty value is stored, not refused", func(t *testing.T) {
+		s, w := create(t)
+		require.NoError(t, s.ReplaceSecrets(ctx, w.ID, []Secret{{Name: "EMPTY"}}))
+		got, err := s.Secrets(ctx, w.ID)
+		require.NoError(t, err)
+		require.Len(t, got, 1)
+		assert.Equal(t, "EMPTY", got[0].Name)
+		assert.Empty(t, got[0].Value)
+	})
 
-	require.NoError(t, s.ReplaceSecrets(ctx, w.ID, nil))
-	got, err = s.Secrets(ctx, w.ID)
-	require.NoError(t, err)
-	assert.NotNil(t, got)
-	assert.Empty(t, got)
+	t.Run("replace with no secrets leaves none", func(t *testing.T) {
+		s, w := create(t)
+		require.NoError(t, s.ReplaceSecrets(ctx, w.ID, nil))
+		got, err := s.Secrets(ctx, w.ID)
+		require.NoError(t, err)
+		assert.NotNil(t, got)
+		assert.Empty(t, got)
+	})
 
-	assert.ErrorIs(t, s.ReplaceSecrets(ctx, "nope", []Secret{{Name: "X", Value: []byte("x")}}), ErrNotFound)
-	got, err = s.Secrets(ctx, "nope")
-	require.NoError(t, err)
-	assert.Empty(t, got)
+	t.Run("an unknown workspace", func(t *testing.T) {
+		s, _ := create(t)
+		assert.ErrorIs(t, s.ReplaceSecrets(ctx, "nope", []Secret{{Name: "X", Value: []byte("x")}}), ErrNotFound)
+		got, err := s.Secrets(ctx, "nope")
+		require.NoError(t, err)
+		assert.NotNil(t, got)
+		assert.Empty(t, got)
+	})
 
-	require.NoError(t, s.ReplaceSecrets(ctx, w.ID, []Secret{{Name: "A", Value: []byte("a")}, {Name: "B", Value: []byte("b")}}))
-	require.NoError(t, s.Delete(ctx, w.ID))
-	var n int
-	require.NoError(t, s.db.QueryRowContext(ctx, "SELECT count(*) FROM secrets").Scan(&n))
-	assert.Equal(t, 0, n, "deleting the workspace removes its secrets")
+	t.Run("deleting the workspace removes its secrets", func(t *testing.T) {
+		s, w := create(t)
+		require.NoError(t, s.Delete(ctx, w.ID))
+		var n int
+		require.NoError(t, s.db.QueryRowContext(ctx, "SELECT count(*) FROM secrets").Scan(&n))
+		assert.Equal(t, 0, n)
+	})
 }

@@ -55,6 +55,8 @@ func TestSetSecretsDeliversWhenRunning(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "running", got.State)
 	assert.Equal(t, []api.SecretInfo{{Name: "NPMRC"}, {Name: "TOKEN", Export: true}}, got.Secrets)
+	// The second Setup is built from the rows SetSecrets wrote, not read back:
+	// its mount, names and values, in name order as a start sends them.
 	mounts := []wire.Mount{{Label: "hvm-data", Path: "/home"}}
 	assert.Equal(t, []wire.Setup{
 		{Mounts: mounts, Secrets: []wire.Secret{{Name: "TOKEN", Export: true, Value: []byte("t")}}, User: "dev"},
@@ -77,6 +79,32 @@ func TestSetSecretsDeliveryFailureKeepsRows(t *testing.T) {
 	assert.Len(t, f.agent.Setups(), 1, "the new set was sent")
 	assert.Equal(t, []store.Secret{{Name: "TOKEN", Export: true, Value: []byte("t2")}}, secretRows(t, f, w.ID))
 	assert.Equal(t, "running", storeRow(t, f, w.ID).State)
+}
+
+func TestSetSecretsOldAgentSaysRebuild(t *testing.T) {
+	f := newFixture(t)
+	f.withAgent(t, guesttest.Mounting(t, wire.Hello{Protocol: wire.Protocol}))
+	w := f.createWithSecrets(t, 1000, "demo", []api.Secret{{Name: "TOKEN", Value: []byte("t")}})
+	f.r.show = []string{showActive}
+	_, err := f.m.Start(ctx, 1000, "demo")
+	require.NoError(t, err)
+	f.withAgent(t, guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: 3}, nil)))
+	_, err = f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "TOKEN", Value: []byte("t2")}})
+	require.True(t, errors.Is(err, ErrGuest), err)
+	assert.EqualError(t, err, "secrets stored; the guest agent is too old to take them; stop the workspace and run hvm rebuild")
+	assert.Equal(t, []store.Secret{{Name: "TOKEN", Value: []byte("t2")}}, secretRows(t, f, w.ID))
+}
+
+func TestSetupFromRows(t *testing.T) {
+	w := store.Workspace{DefaultUser: "dev", DataMount: "/home", DataGiB: 20}
+	rows := []store.Secret{{Name: "NPMRC", Value: []byte("n")}, {Name: "TOKEN", Export: true, Value: []byte("t")}}
+	assert.Equal(t, wire.Setup{
+		Mounts:  []wire.Mount{{Label: "hvm-data", Path: "/home"}},
+		Secrets: []wire.Secret{{Name: "NPMRC", Value: []byte("n")}, {Name: "TOKEN", Export: true, Value: []byte("t")}},
+		User:    "dev",
+	}, SetupFromRows(w, rows))
+	assert.Equal(t, wire.Setup{User: "dev"}, SetupFromRows(store.Workspace{DefaultUser: "dev"}, nil),
+		"no data disk and no rows")
 }
 
 func TestSetSecretsUnreachableGuestKeepsRows(t *testing.T) {

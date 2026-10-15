@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kenaucly/hvm/agent/wire"
 	"github.com/kenaucly/hvm/spec"
 	"github.com/kenaucly/hvm/store"
 )
@@ -45,4 +46,9 @@ func PlanUpdate(w store.Workspace, sp spec.Workspace) (u store.SpecUpdate, seed,
 // ApplyUpdate is applyUpdate.
 func ApplyUpdate(w store.Workspace, u store.SpecUpdate) store.Workspace {
 	return applyUpdate(w, u)
+}
+
+// SetupFromRows is setupFromRows.
+func SetupFromRows(w store.Workspace, rows []store.Secret) wire.Setup {
+	return setupFromRows(w, rows)
 }
