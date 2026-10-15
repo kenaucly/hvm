@@ -29,7 +29,8 @@ import (
 )
 
 // replyTimeout bounds the wait for Firecracker's CONNECT reply, for the
-// agent's Hello and for its answer to a Connect or a Setup.
+// agent's Hello and for its answer to a Connect, a Setup, a Freeze or a
+// Thaw.
 const replyTimeout = 5 * time.Second
 
 // ErrProtocol is matched (errors.Is) by a Hello whose protocol is not
@@ -289,44 +290,103 @@ func (e *SetupError) Error() string { return e.Message }
 // <type>" on anything else. ctx's cancellation ends the wait with ctx's
 // error.
 func Setup(ctx context.Context, socketPath string, uid int, req wire.Setup) error {
+	msg, err := dialRequest(ctx, socketPath, uid, wire.TypeSetup, req, "setup")
+	if msg != nil {
+		return &SetupError{Message: *msg}
+	}
+	return err
+}
+
+// FreezeError is the agent's Error answer to a Freeze.
+type FreezeError struct{ Message string }
+
+// Error returns the agent's message, as in "freeze /home: <errno text>".
+func (e *FreezeError) Error() string { return e.Message }
+
+// Freeze is Dial, Hello, Freeze, Close: it sends req, asking the agent to
+// sync every filesystem and freeze the ones at its paths in order, and waits
+// under replyTimeout, or ctx's deadline if earlier, for the answer: nil on
+// Done, a *FreezeError on Error, "freeze: expected done, got <type>" on
+// anything else. ctx's cancellation ends the wait with ctx's error.
+func Freeze(ctx context.Context, socketPath string, uid int, req wire.Freeze) error {
+	msg, err := dialRequest(ctx, socketPath, uid, wire.TypeFreeze, req, "freeze")
+	if msg != nil {
+		return &FreezeError{Message: *msg}
+	}
+	return err
+}
+
+// ThawError is the agent's Error answer to a Thaw.
+type ThawError struct{ Message string }
+
+// Error returns the agent's message, as in "thaw /home: <errno text>".
+func (e *ThawError) Error() string { return e.Message }
+
+// Thaw is Dial, Hello, Thaw, Close: it sends req, asking the agent to thaw
+// the filesystems at its paths in order, and waits under replyTimeout, or
+// ctx's deadline if earlier, for the answer: nil on Done, a *ThawError on
+// Error, "thaw: expected done, got <type>" on anything else. ctx's
+// cancellation ends the wait with ctx's error.
+func Thaw(ctx context.Context, socketPath string, uid int, req wire.Thaw) error {
+	msg, err := dialRequest(ctx, socketPath, uid, wire.TypeThaw, req, "thaw")
+	if msg != nil {
+		return &ThawError{Message: *msg}
+	}
+	return err
+}
+
+// dialRequest is Dial, Hello, oneRequest, Close. It returns the agent's
+// message when the answer is Error, nil and nil when it is Done, and an
+// error otherwise: Dial's and Hello's as they are, the others prefixed with
+// what.
+func dialRequest(ctx context.Context, socketPath string, uid int, typ wire.Type, req any, what string) (*string, error) {
 	conn, err := Dial(ctx, socketPath, uid, wire.Port)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer conn.Close()
 	if _, err := Hello(ctx, conn); err != nil {
-		return err
+		return nil, err
 	}
+	f, err := oneRequest(ctx, conn, typ, req, what)
+	if err != nil || f.Type == wire.TypeDone {
+		return nil, err
+	}
+	var e wire.Error
+	if err := f.Unmarshal(&e); err != nil {
+		return nil, fmt.Errorf("%s: %w", what, err)
+	}
+	return &e.Message, nil
+}
+
+// oneRequest sends req as a frame of type typ on conn, past its Hello, and
+// waits under replyTimeout, or ctx's deadline if earlier, for the answer,
+// which it returns when it is Done or Error. Any other answer is "<what>:
+// expected done, got <type>", and a failure to send or read is prefixed with
+// what too. ctx's cancellation ends the wait with ctx's error.
+func oneRequest(ctx context.Context, conn net.Conn, typ wire.Type, req any, what string) (wire.Frame, error) {
 	if err := conn.SetDeadline(deadline(ctx, replyTimeout)); err != nil {
-		return fmt.Errorf("setup: %w", err)
+		return wire.Frame{}, fmt.Errorf("%s: %w", what, err)
 	}
 	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })
 	defer stop()
-	f, err := setupExchange(conn, req)
+	f, err := exchange(conn, typ, req)
 	if errors.Is(err, os.ErrDeadlineExceeded) && ctx.Err() != nil {
-		return fmt.Errorf("setup: %w", ctx.Err())
+		return wire.Frame{}, fmt.Errorf("%s: %w", what, ctx.Err())
 	}
 	if err != nil {
-		return fmt.Errorf("setup: %w", err)
+		return wire.Frame{}, fmt.Errorf("%s: %w", what, err)
 	}
-	switch f.Type {
-	case wire.TypeDone:
-		return nil
-	case wire.TypeError:
-		var e wire.Error
-		if err := f.Unmarshal(&e); err != nil {
-			return fmt.Errorf("setup: %w", err)
-		}
-		return &SetupError{Message: e.Message}
-	default:
-		return fmt.Errorf("setup: expected done, got %s", f.Type)
+	if f.Type != wire.TypeDone && f.Type != wire.TypeError {
+		return wire.Frame{}, fmt.Errorf("%s: expected done, got %s", what, f.Type)
 	}
+	return f, nil
 }
 
-// setupExchange writes the Setup frame carrying req on conn and reads the
+// exchange writes a frame of type typ carrying req on conn and reads the
 // answer.
-func setupExchange(conn net.Conn, req wire.Setup) (wire.Frame, error) {
-	if err := wire.NewEncoder(conn).WriteJSON(wire.TypeSetup, req); err != nil {
+func exchange(conn net.Conn, typ wire.Type, req any) (wire.Frame, error) {
+	if err := wire.NewEncoder(conn).WriteJSON(typ, req); err != nil {
 		return wire.Frame{}, err
 	}
 	return wire.NewDecoder(conn).Read()

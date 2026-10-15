@@ -31,3 +31,9 @@ var StatfsTmpfs = statfsTmpfs
 
 // OpenPty is the pty opener of ExecRunner.
 var OpenPty = openPty
+
+// NewFSFreezer returns an FSFreezer using sync and ioctl in place of the
+// real ones; nil keeps the real one.
+func NewFSFreezer(sync func(), ioctl func(path string, req uint) error) FSFreezer {
+	return FSFreezer{sync: sync, ioctl: ioctl}
+}

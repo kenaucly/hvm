@@ -5,7 +5,8 @@
 // The agent sends Hello first. The host's next frame picks the session: Exec
 // runs a command, Connect opens a raw byte pipe to a guest TCP port once the
 // agent answers Connected, Setup mounts data disks, writes the secrets and
-// ends with Done. During an exec the agent grants Stdin bytes with
+// ends with Done, Freeze syncs and freezes filesystems and Thaw thaws them,
+// each ending with Done. During an exec the agent grants Stdin bytes with
 // Credit frames, StdinWindow on accepting the Exec and CreditStep each time
 // that many more bytes have reached the command; the host never has more
 // Stdin bytes in flight than granted.
@@ -27,7 +28,7 @@ import (
 
 const (
 	// Protocol is the compatibility contract the agent announces in Hello.
-	Protocol = 4
+	Protocol = 5
 	// Port is the agent's vsock port.
 	Port uint32 = 1024
 	// MaxPayload is the longest payload a Decoder accepts or an Encoder
@@ -72,6 +73,8 @@ const (
 	TypeCredit    Type = 12 // agent -> host, JSON Credit
 	TypeSetup     Type = 13 // host -> agent, JSON Setup
 	TypeDone      Type = 14 // agent -> host, no payload
+	TypeFreeze    Type = 15 // host -> agent, JSON Freeze
+	TypeThaw      Type = 16 // host -> agent, JSON Thaw
 )
 
 // String returns the type's name, or "type N" for an unknown one.
@@ -105,6 +108,10 @@ func (t Type) String() string {
 		return "setup"
 	case TypeDone:
 		return "done"
+	case TypeFreeze:
+		return "freeze"
+	case TypeThaw:
+		return "thaw"
 	}
 	return fmt.Sprintf("type %d", byte(t))
 }
@@ -169,6 +176,20 @@ type Secret struct {
 	Name   string `json:"name"`
 	Export bool   `json:"export"`
 	Value  []byte `json:"value"`
+}
+
+// Freeze asks the agent to flush every filesystem and freeze the ones at
+// Paths, the data mounts, in order, so that a snapshot taken after the reply
+// leaves disks a cold boot recovers with nothing committed lost. The root
+// filesystem is only flushed, never frozen. Answered with Done or Error.
+type Freeze struct {
+	Paths []string `json:"paths"`
+}
+
+// Thaw undoes a Freeze of the mounts at Paths, thawing them in order.
+// Answered with Done or Error.
+type Thaw struct {
+	Paths []string `json:"paths"`
 }
 
 // Size is a terminal size, carried by a Resize frame.

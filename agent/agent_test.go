@@ -157,9 +157,15 @@ func sessionContext(t *testing.T, ctx context.Context, r *fakeRunner) (net.Conn,
 // Mounter m and the SecretWriter sw.
 func serveSession(t *testing.T, ctx context.Context, r agent.Runner, m agent.Mounter, sw agent.SecretWriter) (net.Conn, *wire.Encoder, *wire.Decoder, <-chan error) {
 	t.Helper()
+	return serveFreezer(t, ctx, r, m, sw, nil)
+}
+
+// serveFreezer is serveSession with the Freezer fz, nil included.
+func serveFreezer(t *testing.T, ctx context.Context, r agent.Runner, m agent.Mounter, sw agent.SecretWriter, fz agent.Freezer) (net.Conn, *wire.Encoder, *wire.Decoder, <-chan error) {
+	t.Helper()
 	host, guest := net.Pipe()
 	done := make(chan error, 1)
-	go func() { done <- agent.Serve(ctx, guest, r, m, sw, "test") }()
+	go func() { done <- agent.Serve(ctx, guest, r, m, sw, fz, "test") }()
 	t.Cleanup(func() { host.Close() })
 
 	enc, dec := wire.NewEncoder(host), wire.NewDecoder(host)
@@ -169,7 +175,7 @@ func serveSession(t *testing.T, ctx context.Context, r agent.Runner, m agent.Mou
 	var hello wire.Hello
 	require.NoError(t, f.Unmarshal(&hello))
 	assert.Equal(t, wire.Protocol, hello.Protocol)
-	assert.Equal(t, 4, hello.Protocol)
+	assert.Equal(t, 5, hello.Protocol)
 	assert.Equal(t, "test", hello.Version)
 	return host, enc, dec, done
 }
@@ -511,7 +517,7 @@ func TestServeNonExecFirstFrameIsError(t *testing.T) {
 	_, enc, dec, done := session(t, r)
 	require.NoError(t, enc.Write(wire.Frame{Type: wire.TypeStdin, Payload: []byte("x")}))
 
-	expectError(t, dec, "expected exec, connect or setup, got stdin")
+	expectError(t, dec, "expected exec, connect, setup, freeze or thaw, got stdin")
 	assert.Error(t, waitDone(t, done))
 	assert.False(t, r.wasStarted())
 }
@@ -935,4 +941,114 @@ func TestServeSetupNilMounter(t *testing.T) {
 	assert.Equal(t, wire.TypeDone, f.Type, "payload %q", f.Payload)
 	assert.NoError(t, waitDone(t, done))
 	assert.Len(t, sw.calls, 1)
+}
+
+// fakeFreezer records each Freeze and Thaw as "freeze <paths>" or
+// "thaw <paths>" and fails them all with err when it is set.
+type fakeFreezer struct {
+	calls []string
+	err   error
+}
+
+func (z *fakeFreezer) Freeze(paths []string) error {
+	z.calls = append(z.calls, "freeze "+strings.Join(paths, " "))
+	return z.err
+}
+
+func (z *fakeFreezer) Thaw(paths []string) error {
+	z.calls = append(z.calls, "thaw "+strings.Join(paths, " "))
+	return z.err
+}
+
+func TestServeFreezeAnswersDone(t *testing.T) {
+	z := &fakeFreezer{}
+	host, enc, dec, done := serveFreezer(t, context.Background(), nil, nil, nil, z)
+	require.NoError(t, enc.WriteJSON(wire.TypeFreeze, wire.Freeze{Paths: []string{"/home"}}))
+
+	f := readFrame(t, dec)
+	assert.Equal(t, wire.TypeDone, f.Type, "payload %q", f.Payload)
+	assert.Empty(t, f.Payload)
+	assert.Equal(t, []string{"freeze /home"}, z.calls)
+	_, err := dec.Read()
+	assert.ErrorIs(t, err, io.EOF, "the session ends after Done")
+	host.Close()
+	assert.NoError(t, waitDone(t, done))
+}
+
+func TestServeThawAnswersDone(t *testing.T) {
+	z := &fakeFreezer{}
+	host, enc, dec, done := serveFreezer(t, context.Background(), nil, nil, nil, z)
+	require.NoError(t, enc.WriteJSON(wire.TypeThaw, wire.Thaw{Paths: []string{"/home", "/data"}}))
+
+	f := readFrame(t, dec)
+	assert.Equal(t, wire.TypeDone, f.Type, "payload %q", f.Payload)
+	assert.Equal(t, []string{"thaw /home /data"}, z.calls)
+	_, err := dec.Read()
+	assert.ErrorIs(t, err, io.EOF, "the session ends after Done")
+	host.Close()
+	assert.NoError(t, waitDone(t, done))
+}
+
+func TestServeFreezeErrorIsErrorFrame(t *testing.T) {
+	z := &fakeFreezer{err: errors.New("freeze /home: device or resource busy")}
+	_, enc, dec, done := serveFreezer(t, context.Background(), nil, nil, nil, z)
+	require.NoError(t, enc.WriteJSON(wire.TypeFreeze, wire.Freeze{Paths: []string{"/home"}}))
+
+	expectError(t, dec, "freeze /home: device or resource busy")
+	assert.NoError(t, waitDone(t, done))
+	assert.Equal(t, []string{"freeze /home"}, z.calls)
+}
+
+func TestServeFreezeRefusesBadPath(t *testing.T) {
+	for _, tc := range []struct {
+		typ  wire.Type
+		path string
+		want string
+	}{
+		{wire.TypeFreeze, "home", `bad freeze request: path "home": want an absolute clean path`},
+		{wire.TypeFreeze, "/home/", `bad freeze request: path "/home/": want an absolute clean path`},
+		{wire.TypeFreeze, "/home/../etc", `bad freeze request: path "/home/../etc": want an absolute clean path`},
+		{wire.TypeFreeze, "", `bad freeze request: path "": want an absolute clean path`},
+		{wire.TypeThaw, "home", `bad thaw request: path "home": want an absolute clean path`},
+	} {
+		z := &fakeFreezer{}
+		_, enc, dec, done := serveFreezer(t, context.Background(), nil, nil, nil, z)
+		// A good path first: nothing is frozen unless every path is good.
+		require.NoError(t, enc.WriteJSON(tc.typ, wire.Freeze{Paths: []string{"/work", tc.path}}))
+
+		expectError(t, dec, tc.want)
+		assert.NoError(t, waitDone(t, done))
+		assert.Empty(t, z.calls, "%s %q", tc.typ, tc.path)
+	}
+}
+
+func TestServeFreezeNilFreezer(t *testing.T) {
+	for _, tc := range []struct {
+		typ   wire.Type
+		paths []string
+	}{
+		{wire.TypeFreeze, []string{"/home"}},
+		{wire.TypeFreeze, nil},
+		{wire.TypeThaw, []string{"/home"}},
+		{wire.TypeThaw, nil},
+	} {
+		_, enc, dec, done := serveFreezer(t, context.Background(), nil, nil, nil, nil)
+		require.NoError(t, enc.WriteJSON(tc.typ, wire.Freeze{Paths: tc.paths}))
+		expectError(t, dec, "no freezer")
+		assert.NoError(t, waitDone(t, done))
+	}
+}
+
+func TestServeBadFreezePayloadIsError(t *testing.T) {
+	z := &fakeFreezer{}
+	_, enc, dec, done := serveFreezer(t, context.Background(), nil, nil, nil, z)
+	require.NoError(t, enc.Write(wire.Frame{Type: wire.TypeFreeze, Payload: []byte("{")}))
+
+	f := readFrame(t, dec)
+	require.Equal(t, wire.TypeError, f.Type)
+	var e wire.Error
+	require.NoError(t, f.Unmarshal(&e))
+	assert.Contains(t, e.Message, "bad freeze request: ")
+	assert.Error(t, waitDone(t, done))
+	assert.Empty(t, z.calls)
 }

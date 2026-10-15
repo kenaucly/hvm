@@ -33,7 +33,9 @@ type Server struct {
 	accepted int
 	closed   bool
 	conns    map[net.Conn]struct{}
+	requests []wire.Type
 	setups   []wire.Setup
+	freezes  []wire.Freeze
 }
 
 // Listen starts a Server that serves each connection with h after the
@@ -86,41 +88,60 @@ func Agent(hello wire.Hello, serve func(conn net.Conn)) func(port uint32, conn n
 }
 
 // HoldOpen is a serve func for Agent: it reads the frame after Hello,
-// answers a Setup with Done and a Connect with Connected, then reads until
-// the peer closes. It stands in for an agent whose sessions never end and
-// lets a start's setup and sshd probe succeed.
+// answers a Setup, a Freeze or a Thaw with Done and a Connect with
+// Connected, then reads until the peer closes. It stands in for an agent
+// whose sessions never end and lets a start's setup and sshd probe succeed.
 func HoldOpen(conn net.Conn) {
 	f, err := wire.NewDecoder(conn).Read()
 	if err != nil {
 		return
 	}
-	if !answer(conn, f, wire.Frame{Type: wire.TypeDone}) {
+	if !answer(conn, f, nil) {
 		return
 	}
 	_, _ = io.Copy(io.Discard, conn)
 }
 
 // Mounting returns a Server standing in for an agent that greets with
-// hello, answers a Setup with Done after recording the request, answers a
-// Connect with Connected, then reads until the peer closes.
+// hello, records the request after it, answers a Setup, a Freeze or a Thaw
+// with Done and a Connect with Connected, then reads until the peer closes.
 func Mounting(t testing.TB, hello wire.Hello) *Server {
 	t.Helper()
-	return mounting(t, hello, wire.Frame{Type: wire.TypeDone})
+	return mounting(t, hello, nil)
 }
 
 // FailingSetup is Mounting whose Setup answer is Error{msg}.
 func FailingSetup(t testing.TB, hello wire.Hello, msg string) *Server {
 	t.Helper()
+	return mounting(t, hello, map[wire.Type]wire.Frame{wire.TypeSetup: errorFrame(t, msg)})
+}
+
+// FailingFreeze is Mounting whose Freeze answer is Error{msg}.
+func FailingFreeze(t testing.TB, hello wire.Hello, msg string) *Server {
+	t.Helper()
+	return mounting(t, hello, map[wire.Type]wire.Frame{wire.TypeFreeze: errorFrame(t, msg)})
+}
+
+// FailingThaw is Mounting whose Thaw answer is Error{msg}.
+func FailingThaw(t testing.TB, hello wire.Hello, msg string) *Server {
+	t.Helper()
+	return mounting(t, hello, map[wire.Type]wire.Frame{wire.TypeThaw: errorFrame(t, msg)})
+}
+
+// errorFrame returns an Error frame carrying msg.
+func errorFrame(t testing.TB, msg string) wire.Frame {
+	t.Helper()
 	payload, err := json.Marshal(wire.Error{Message: msg})
 	if err != nil {
 		t.Fatalf("guesttest: %v", err)
 	}
-	return mounting(t, hello, wire.Frame{Type: wire.TypeError, Payload: payload})
+	return wire.Frame{Type: wire.TypeError, Payload: payload}
 }
 
-// mounting returns a Server whose agent records each Setup request and
-// answers it with reply.
-func mounting(t testing.TB, hello wire.Hello, reply wire.Frame) *Server {
+// mounting returns a Server whose agent records the type of each request,
+// and the payload of each Setup and Freeze, and answers it as answer does
+// with replies.
+func mounting(t testing.TB, hello wire.Hello, replies map[wire.Type]wire.Frame) *Server {
 	t.Helper()
 	s := &Server{}
 	return listen(t, s, Agent(hello, func(conn net.Conn) {
@@ -128,34 +149,65 @@ func mounting(t testing.TB, hello wire.Hello, reply wire.Frame) *Server {
 		if err != nil {
 			return
 		}
-		if f.Type == wire.TypeSetup {
-			var req wire.Setup
-			if f.Unmarshal(&req) == nil {
-				s.mu.Lock()
-				s.setups = append(s.setups, req)
-				s.mu.Unlock()
-			}
-		}
-		if !answer(conn, f, reply) {
+		s.record(f)
+		if !answer(conn, f, replies) {
 			return
 		}
 		_, _ = io.Copy(io.Discard, conn)
 	}))
 }
 
-// answer writes setupReply on conn when f is a Setup and Connected when it
-// is a Connect, and reports whether the write, if any, succeeded.
-func answer(conn net.Conn, f wire.Frame, setupReply wire.Frame) bool {
-	var reply wire.Frame
+// record notes the request f: its type and, for a Setup or a Freeze whose
+// payload decodes, the payload.
+func (s *Server) record(f wire.Frame) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.requests = append(s.requests, f.Type)
 	switch f.Type {
 	case wire.TypeSetup:
-		reply = setupReply
-	case wire.TypeConnect:
-		reply = wire.Frame{Type: wire.TypeConnected}
-	default:
-		return true
+		var req wire.Setup
+		if f.Unmarshal(&req) == nil {
+			s.setups = append(s.setups, req)
+		}
+	case wire.TypeFreeze:
+		var req wire.Freeze
+		if f.Unmarshal(&req) == nil {
+			s.freezes = append(s.freezes, req)
+		}
+	}
+}
+
+// answer writes the reply to the request f on conn: replies[f.Type] when
+// there is one, else Done to a Setup, a Freeze or a Thaw, Connected to a
+// Connect and nothing to anything else. It reports whether the write, if
+// any, succeeded.
+func answer(conn net.Conn, f wire.Frame, replies map[wire.Type]wire.Frame) bool {
+	reply, ok := replies[f.Type]
+	if !ok {
+		switch f.Type {
+		case wire.TypeSetup, wire.TypeFreeze, wire.TypeThaw:
+			reply = wire.Frame{Type: wire.TypeDone}
+		case wire.TypeConnect:
+			reply = wire.Frame{Type: wire.TypeConnected}
+		default:
+			return true
+		}
 	}
 	return wire.NewEncoder(conn).Write(reply) == nil
+}
+
+// Requests returns the type of every request received so far, in order.
+func (s *Server) Requests() []wire.Type {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]wire.Type(nil), s.requests...)
+}
+
+// Freezes returns every Freeze request received so far, in order.
+func (s *Server) Freezes() []wire.Freeze {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]wire.Freeze(nil), s.freezes...)
 }
 
 // Setups returns every Setup request received so far, in order.

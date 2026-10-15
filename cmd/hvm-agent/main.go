@@ -1,11 +1,12 @@
 // Command hvm-agent is the HVM guest agent. It runs inside every workspace
 // VM, listens on AF_VSOCK port wire.Port on any CID and serves each
-// connection as one exec, connect or setup session. An exec session runs
-// the requested command as the requested user and streams its input, output
-// and exit code over the wire protocol; a connect session relays raw bytes
-// to a TCP port on the guest's loopback; a setup session mounts data disks
-// by filesystem label. SIGTERM closes the listener and ends the running
-// sessions.
+// connection as one exec, connect, setup, freeze or thaw session. An exec
+// session runs the requested command as the requested user and streams its
+// input, output and exit code over the wire protocol; a connect session
+// relays raw bytes to a TCP port on the guest's loopback; a setup session
+// mounts data disks by filesystem label; a freeze session syncs and freezes
+// the data filesystems before a snapshot and a thaw session thaws them.
+// SIGTERM closes the listener and ends the running sessions.
 package main
 
 import (
@@ -56,7 +57,7 @@ func run() error {
 		slog.Warn("hostname", "err", err)
 	}
 	slog.Info("listening", "port", wire.Port, "version", version)
-	return serve(ctx, l, agent.ExecRunner{Hostname: hostname}, agent.LabelMounter{}, agent.RunSecrets{}, slog.Default())
+	return serve(ctx, l, agent.ExecRunner{Hostname: hostname}, agent.LabelMounter{}, agent.RunSecrets{}, agent.FSFreezer{}, slog.Default())
 }
 
 // acceptor is what serve takes connections from: the vsock listener, or a
@@ -70,12 +71,12 @@ type acceptor interface {
 // descriptor (EMFILE, ENFILE).
 var acceptRetryDelay = 100 * time.Millisecond
 
-// serve accepts connections on l and serves each as one session with r, mnt and sw
-// until ctx ends or Accept fails for a reason other than running out of
-// descriptors, which is logged and retried after acceptRetryDelay. It
-// closes l, waits for every session, and returns nil when ctx ended it,
-// else the Accept error.
-func serve(ctx context.Context, l acceptor, r agent.Runner, mnt agent.Mounter, sw agent.SecretWriter, log *slog.Logger) error {
+// serve accepts connections on l and serves each as one session with r,
+// mnt, sw and fz until ctx ends or Accept fails for a reason other than
+// running out of descriptors, which is logged and retried after
+// acceptRetryDelay. It closes l, waits for every session, and returns nil
+// when ctx ended it, else the Accept error.
+func serve(ctx context.Context, l acceptor, r agent.Runner, mnt agent.Mounter, sw agent.SecretWriter, fz agent.Freezer, log *slog.Logger) error {
 	ctx, cancel := context.WithCancel(ctx)
 	// Ending ctx ends every session; closing the listener ends the accept
 	// loop.
@@ -107,7 +108,7 @@ func serve(ctx context.Context, l acceptor, r agent.Runner, mnt agent.Mounter, s
 		sessions.Add(1)
 		go func() {
 			defer sessions.Done()
-			err := agent.Serve(ctx, f, r, mnt, sw, version)
+			err := agent.Serve(ctx, f, r, mnt, sw, fz, version)
 			switch {
 			case err == nil:
 			case ctx.Err() != nil, errors.Is(err, net.ErrClosed), errors.Is(err, os.ErrClosed):

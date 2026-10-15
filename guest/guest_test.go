@@ -307,6 +307,81 @@ func TestHoldOpenAnswersSetup(t *testing.T) {
 	assert.NoError(t, guest.Setup(ctx, srv.Socket, os.Getuid(), wire.Setup{Mounts: []wire.Mount{{Label: "hvm-data", Path: "/home"}}}))
 }
 
+func TestFreezeAndThawExchange(t *testing.T) {
+	hello := wire.Hello{Protocol: wire.Protocol}
+	srv := guesttest.Mounting(t, hello)
+	require.NoError(t, guest.Freeze(ctx, srv.Socket, os.Getuid(), wire.Freeze{Paths: []string{"/home"}}))
+	require.NoError(t, guest.Thaw(ctx, srv.Socket, os.Getuid(), wire.Thaw{Paths: []string{"/home"}}))
+	assert.Equal(t, []wire.Type{wire.TypeFreeze, wire.TypeThaw}, srv.Requests())
+	assert.Equal(t, []wire.Freeze{{Paths: []string{"/home"}}}, srv.Freezes())
+
+	require.NoError(t, guest.Setup(ctx, srv.Socket, os.Getuid(), wire.Setup{}))
+	require.NoError(t, guest.Freeze(ctx, srv.Socket, os.Getuid(), wire.Freeze{}))
+	assert.Equal(t, []wire.Type{wire.TypeFreeze, wire.TypeThaw, wire.TypeSetup, wire.TypeFreeze}, srv.Requests(), "every request, in order")
+	assert.Equal(t, []wire.Freeze{{Paths: []string{"/home"}}, {}}, srv.Freezes())
+	assert.Equal(t, []wire.Setup{{}}, srv.Setups())
+
+	held := guesttest.Listen(t, guesttest.Agent(hello, guesttest.HoldOpen))
+	assert.NoError(t, guest.Freeze(ctx, held.Socket, os.Getuid(), wire.Freeze{Paths: []string{"/home"}}))
+	assert.NoError(t, guest.Thaw(ctx, held.Socket, os.Getuid(), wire.Thaw{Paths: []string{"/home"}}))
+}
+
+func TestFreezeErrorReply(t *testing.T) {
+	hello := wire.Hello{Protocol: wire.Protocol}
+	srv := guesttest.FailingFreeze(t, hello, "freeze /home: busy")
+	err := guest.Freeze(ctx, srv.Socket, os.Getuid(), wire.Freeze{Paths: []string{"/home"}})
+	var fe *guest.FreezeError
+	require.ErrorAs(t, err, &fe)
+	assert.Equal(t, "freeze /home: busy", fe.Message)
+	assert.EqualError(t, err, "freeze /home: busy")
+	assert.NoError(t, guest.Thaw(ctx, srv.Socket, os.Getuid(), wire.Thaw{Paths: []string{"/home"}}), "only the Freeze fails")
+	assert.NoError(t, guest.Setup(ctx, srv.Socket, os.Getuid(), wire.Setup{}))
+	assert.Equal(t, []wire.Type{wire.TypeFreeze, wire.TypeThaw, wire.TypeSetup}, srv.Requests())
+	assert.Equal(t, []wire.Freeze{{Paths: []string{"/home"}}}, srv.Freezes())
+
+	srv = guesttest.FailingThaw(t, hello, "thaw /home: invalid")
+	assert.NoError(t, guest.Freeze(ctx, srv.Socket, os.Getuid(), wire.Freeze{Paths: []string{"/home"}}), "only the Thaw fails")
+	err = guest.Thaw(ctx, srv.Socket, os.Getuid(), wire.Thaw{Paths: []string{"/home"}})
+	var te *guest.ThawError
+	require.ErrorAs(t, err, &te)
+	assert.Equal(t, "thaw /home: invalid", te.Message)
+	assert.EqualError(t, err, "thaw /home: invalid")
+}
+
+func TestThawProtocolMismatch(t *testing.T) {
+	old := guesttest.Mounting(t, wire.Hello{Protocol: 4})
+	err := guest.Thaw(ctx, old.Socket, os.Getuid(), wire.Thaw{Paths: []string{"/home"}})
+	assert.ErrorIs(t, err, guest.ErrProtocol)
+	assert.ErrorContains(t, err, "protocol 4 not supported; run hvm rebuild")
+	err = guest.Freeze(ctx, old.Socket, os.Getuid(), wire.Freeze{Paths: []string{"/home"}})
+	assert.ErrorIs(t, err, guest.ErrProtocol)
+	assert.Empty(t, old.Requests(), "nothing goes to an agent of another protocol")
+}
+
+func TestFreezeUnexpectedAnswer(t *testing.T) {
+	srv := guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: wire.Protocol}, func(c net.Conn) {
+		if _, err := wire.NewDecoder(c).Read(); err != nil {
+			return
+		}
+		_ = wire.NewEncoder(c).Write(wire.Frame{Type: wire.TypeConnected})
+		<-peerClosed(c)
+	}))
+	err := guest.Freeze(ctx, srv.Socket, os.Getuid(), wire.Freeze{})
+	assert.EqualError(t, err, "freeze: expected done, got connected")
+	err = guest.Thaw(ctx, srv.Socket, os.Getuid(), wire.Thaw{})
+	assert.EqualError(t, err, "thaw: expected done, got connected")
+}
+
+func TestFreezeBoundedByContext(t *testing.T) {
+	silent := guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: wire.Protocol}, nil))
+	cctx, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	err := guest.Freeze(cctx, silent.Socket, os.Getuid(), wire.Freeze{})
+	assert.ErrorContains(t, err, "freeze: ", "a peer that never answers is bounded by ctx")
+	assert.Less(t, time.Since(start), 2*time.Second)
+}
+
 // peerClosed returns a channel closed once a Read on c fails (the peer closed it); it discards what it reads.
 func peerClosed(c net.Conn) <-chan struct{} {
 	done := make(chan struct{})

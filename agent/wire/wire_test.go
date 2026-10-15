@@ -98,7 +98,7 @@ func TestTypeString(t *testing.T) {
 	assert.Equal(t, "type 42", Type(42).String())
 }
 
-func TestProtocolIsFour(t *testing.T) { assert.Equal(t, 4, Protocol) }
+func TestProtocolIsFive(t *testing.T) { assert.Equal(t, 5, Protocol) }
 
 func TestNewTypeNames(t *testing.T) {
 	assert.Equal(t, "connect", TypeConnect.String())
@@ -107,7 +107,9 @@ func TestNewTypeNames(t *testing.T) {
 	assert.Equal(t, "credit", TypeCredit.String())
 	assert.Equal(t, "setup", TypeSetup.String())
 	assert.Equal(t, "done", TypeDone.String())
-	assert.Equal(t, "type 15", Type(15).String())
+	assert.Equal(t, "freeze", TypeFreeze.String())
+	assert.Equal(t, "thaw", TypeThaw.String())
+	assert.Equal(t, "type 17", Type(17).String())
 }
 
 func TestExecRequestPtyFieldsOmittedWhenZero(t *testing.T) {
@@ -126,6 +128,8 @@ func TestControlPayloadsRoundTrip(t *testing.T) {
 	require.NoError(t, enc.WriteJSON(TypeResize, Size{Rows: 50, Cols: 132}))
 	require.NoError(t, enc.WriteJSON(TypeCredit, Credit{Bytes: StdinWindow}))
 	require.NoError(t, enc.Write(Frame{Type: TypeConnected}))
+	require.NoError(t, enc.WriteJSON(TypeFreeze, Freeze{Paths: []string{"/home"}}))
+	require.NoError(t, enc.WriteJSON(TypeThaw, Thaw{Paths: nil}))
 
 	var c Connect
 	f, err := dec.Read()
@@ -152,6 +156,21 @@ func TestControlPayloadsRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, TypeConnected, f.Type)
 	assert.Nil(t, f.Payload)
+
+	var fr Freeze
+	f, err = dec.Read()
+	require.NoError(t, err)
+	assert.Equal(t, TypeFreeze, f.Type)
+	require.NoError(t, f.Unmarshal(&fr))
+	assert.Equal(t, Freeze{Paths: []string{"/home"}}, fr)
+
+	var th Thaw
+	f, err = dec.Read()
+	require.NoError(t, err)
+	assert.Equal(t, TypeThaw, f.Type)
+	assert.Equal(t, `{"paths":null}`, string(f.Payload))
+	require.NoError(t, f.Unmarshal(&th))
+	assert.Nil(t, th.Paths)
 
 	assert.Equal(t, 65536, CreditStep)
 }
