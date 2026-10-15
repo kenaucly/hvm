@@ -41,7 +41,7 @@
 
 **Interfaces:**
 - Consumes: `(*Manager).releaseStuck(ctx, w) (store.Workspace, error)`, `hasData(w) bool`, test helpers `f.stuck`, `f.running`, `f.createWithData`, `showActive`, `showKilled`, `res`.
-- Produces: `errDataMissing` (unexported, `fmt.Errorf("%w: data disk is missing; run hvm rebuild", ErrState)` built where used) and the check order every later task relies on: state, `releaseStuck`, then anything else.
+- Produces: the check order every later task relies on: state, `releaseStuck`, then anything else. The missing-disk error is built inline where used, `fmt.Errorf("%w: data disk is missing; run hvm rebuild", ErrState)`; no named variable.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -168,8 +168,8 @@ Each sets `f.r.tree` to a directory standing in for the extracted image, as `cre
 - `TestRebuildRefusesSymlinkedMountBeforeMkfs`: tree with `srv/` and `home -> srv`; Rebuild returns `ErrInvalid` with `data mount /home is not a directory in the image`; no `mkfs.ext4` call after the rebuild started; `rootfs.ext4` is the same inode as before.
 - `TestRebuildWithoutDataDiskRunsNoSeed` (Review Focus 1): `f.create` (no data), tree with `home/x`; Rebuild succeeds; at the root `mkfs.ext4` call `<root>/home/x` still exists.
 - `TestRebuildPreflightsDataFileSize`: `createWithData(..., 20)`, `os.Truncate(data.ext4, 25<<30)`; Rebuild asking 22 returns `ErrInvalid` with `data.ext4 is 25 GiB on disk; refusing to shrink it to 22 GiB` and no `docker buildx` call.
-- `TestRebuildQuotaRecheckedAfterBuild`: fixture with `Quota{DiskGiB: 40}`, two workspaces of 10 GiB; in `f.r.onRun` on `docker buildx build` raise the other workspace's `DiskGiB` to 25 through `f.st.UpdateSpec` (store only: `onRun` must not call the runner); Rebuild of the first to 12 GiB fails with `ErrQuota`; its row and `rootfs.ext4` are unchanged; no `build/` left.
-- `TestRebuildCommitFailureRemovesBuild`: make `<dir>/data.ext4` a directory holding a file so the second rename fails, on a rebuild that seeds; Rebuild errors and `<dir>/build` does not exist.
+- `TestRebuildQuotaRecheckedAfterBuild`: fixture with `Quota{DiskGiB: 30}`, two workspaces of 10 GiB, so the first check of a rebuild to 12 GiB passes (10 + 12); in `f.r.onRun` on `docker buildx build` raise the other workspace's `DiskGiB` to 20 through `f.st.UpdateSpec`, so the second check sees 20 + 12 over 30 (store only: `onRun` must not call the runner); Rebuild of the first to 12 GiB fails with `ErrQuota`; its row and `rootfs.ext4` are unchanged; no `build/` left.
+- `TestRebuildCommitFailureRemovesBuild`: `f.create` (no data disk), make `<dir>/data.ext4` a directory holding a file, then a Rebuild that adds a data disk, so commit's second rename fails; Rebuild errors and `<dir>/build` does not exist.
 - `TestRebuildGrowFailureAfterCommit`: fail `e2fsck`; the error is returned and the row's sizes are unchanged.
 - `TestRebuildLateBuildFailureKeepsOldImage`: fail `mkfs.ext4`, which runs after the build retagged `<ImageTag>:user`; no call starting with `docker rmi` (Create's failure path removes `:user`, Rebuild must not, since the root disk in place was built from it), and the row is unchanged.
 - `TestResizeNameMismatchAndBusy`: spec name `other` gives `ErrInvalid` with `spec name other does not match workspace demo`; Resize while another action holds the lock (as `TestRebuildRefusesRunningAndBusy` does) gives `ErrBusy`.
