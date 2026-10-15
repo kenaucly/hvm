@@ -17,15 +17,15 @@ import (
 // Resize applies cs's resources, dns and disk sizes to ownerUID's stopped
 // workspace name without a build, growing each disk whose filesystem is
 // smaller than the request, so a resize cut off halfway completes when run
-// again. A workspace in
-// any other state fails with ErrState; one whose previous unit outlived its
-// kill and is still active with ErrStuck, and one whose unit is gone by now
-// is released first; one whose row has a data disk but whose data.ext4 is
-// missing with ErrState; an invalid spec, a spec naming another workspace, a
-// shrink of either disk, a spec without the workspace's data disk or one
-// adding a data disk, which needs a build to seed, with an error wrapping
-// ErrInvalid; a spec past the owner's quota, the workspace's own current
-// sizes left out, with ErrQuota. A spec matching the workspace, its
+// again. A suspended workspace fails with ErrState as "workspace is
+// suspended; run hvm stop first", a workspace in any other state with
+// ErrState; one whose previous unit outlived its kill and is still active
+// with ErrStuck, and one whose unit is gone by now is released first; one
+// whose row has a data disk but whose data.ext4 is missing with ErrState;
+// an invalid spec, a spec naming another workspace, a shrink of either disk,
+// a spec without the workspace's data disk or one adding a data disk, which
+// needs a build to seed, with an error wrapping ErrInvalid; a spec past the
+// owner's quota, the workspace's own current sizes left out, with ErrQuota. A spec matching the workspace, its
 // filesystems at size, changes nothing. A failed grow writes back what is on
 // disk: a root disk grown before it keeps its new size, the rest of the
 // record is as it was. cs.Secrets is ignored:
@@ -39,6 +39,9 @@ func (m *Manager) Resize(ctx context.Context, ownerUID int, name string, cs api.
 	w, err := m.st.Get(ctx, ownerUID, name)
 	if err != nil {
 		return api.Workspace{}, err
+	}
+	if w.State == store.StateSuspended {
+		return api.Workspace{}, fmt.Errorf("%w: workspace is suspended; run hvm stop first", ErrState)
 	}
 	if w.State != store.StateStopped {
 		return api.Workspace{}, stateError(w.State)

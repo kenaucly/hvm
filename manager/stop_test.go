@@ -12,6 +12,7 @@ import (
 	"github.com/kenaucly/hvm/api"
 	. "github.com/kenaucly/hvm/manager"
 	"github.com/kenaucly/hvm/store"
+	"github.com/kenaucly/hvm/vmm"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
@@ -236,4 +237,35 @@ func TestRemoveReleasesStuckUnitOnceGone(t *testing.T) {
 	calls := strings.Join(f.r.calls(), "\n")
 	assert.Contains(t, calls, "ip link del hvm0")
 	assert.Contains(t, calls, "docker rmi")
+}
+
+func TestStopDiscardsSuspended(t *testing.T) {
+	f := newFixture(t)
+	w := f.suspended(t, 1000, "demo")
+	calls, lines := len(f.r.calls()), len(f.rec.Lines())
+	got, err := f.m.Stop(ctx, 1000, "demo", time.Second)
+	require.NoError(t, err)
+	assert.Equal(t, "stopped", got.State)
+	assert.Empty(t, got.LastError)
+	assert.NoDirExists(t, vmm.SnapshotDir(filepath.Join(f.data, "vms", w.ID)))
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, store.StateStopped, row.State)
+	assert.Empty(t, row.LastError)
+	assert.Empty(t, row.SnapshotFirecracker)
+	assert.Empty(t, row.SnapshotKernel)
+	assert.Empty(t, f.r.calls()[calls:], "no unit to signal")
+	assert.Len(t, f.rec.Lines(), lines, "Firecracker is never reached")
+}
+
+func TestRemoveSuspended(t *testing.T) {
+	for _, force := range []bool{false, true} {
+		f := newFixture(t)
+		w := f.suspended(t, 1000, "demo")
+		calls := len(f.r.calls())
+		require.NoError(t, f.m.Remove(ctx, 1000, "demo", force), "force %v", force)
+		assert.NoDirExists(t, filepath.Join(f.data, "vms", w.ID))
+		assert.Equal(t, []string{"docker rmi " + w.ImageTag + ":user"}, f.r.calls()[calls:], "force %v", force)
+		_, err := f.st.GetByID(ctx, w.ID)
+		assert.ErrorIs(t, err, store.ErrNotFound)
+	}
 }

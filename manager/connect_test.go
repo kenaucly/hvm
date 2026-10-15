@@ -99,3 +99,13 @@ func TestSessionCapCountsConnectAndExecTogether(t *testing.T) {
 	_, err = f.m.Exec(ctx, 1000, "demo", idReq)
 	assert.EqualError(t, err, "quota exceeded: sessions: 2 open")
 }
+
+func TestConnectRefusesSuspended(t *testing.T) {
+	f := newFixture(t)
+	f.suspended(t, 1000, "demo")
+	before := f.agent.Connections()
+	_, err := f.m.Connect(ctx, 1000, "demo", 22)
+	assert.ErrorIs(t, err, ErrState)
+	assert.EqualError(t, err, "wrong workspace state: workspace is suspended")
+	assert.Equal(t, before, f.agent.Connections(), "not dialed")
+}

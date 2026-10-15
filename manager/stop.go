@@ -40,7 +40,9 @@ var (
 // by then, fails with ErrStuck: the workspace is recorded stopped with last
 // error "still active after kill" and its jail and tap are left in place
 // for the operator. A stopped workspace is returned unchanged; a starting one
-// fails with ErrState.
+// fails with ErrState. A suspended workspace is discarded: its snapshot is
+// removed and it is recorded stopped with an empty last error, without a
+// unit to signal or a grace period to wait.
 func (m *Manager) Stop(ctx context.Context, ownerUID int, name string, grace time.Duration) (api.Workspace, error) {
 	unlock, err := m.lock(ownerUID, name)
 	if err != nil {
@@ -56,8 +58,11 @@ func (m *Manager) Stop(ctx context.Context, ownerUID int, name string, grace tim
 		return m.toAPI(ctx, w), nil
 	case store.StateStarting:
 		return api.Workspace{}, stateError(w.State)
+	case store.StateSuspended:
+		w, err = m.discard(ctx, w)
+	default:
+		w, err = m.stop(ctx, w, grace)
 	}
-	w, err = m.stop(ctx, w, grace)
 	if err != nil {
 		return api.Workspace{}, err
 	}

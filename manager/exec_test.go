@@ -329,3 +329,13 @@ func TestExecConcurrentOpensDoNotCollide(t *testing.T) {
 		require.NoError(t, err, "exec %d", i+1)
 	}
 }
+
+func TestExecRefusesSuspended(t *testing.T) {
+	f := newFixture(t)
+	f.suspended(t, 1000, "demo")
+	before := f.agent.Connections()
+	_, err := f.m.Exec(ctx, 1000, "demo", idReq)
+	assert.ErrorIs(t, err, ErrState)
+	assert.EqualError(t, err, "wrong workspace state: workspace is suspended")
+	assert.Equal(t, before, f.agent.Connections(), "not dialed")
+}

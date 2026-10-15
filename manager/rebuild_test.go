@@ -563,3 +563,14 @@ func TestApplyUpdate(t *testing.T) {
 	assert.Equal(t, want, got)
 	assert.Equal(t, [3]string{"id1", "demo", string(store.StateStopped)}, [3]string{got.ID, got.Name, string(got.State)})
 }
+
+func TestRebuildRefusesSuspended(t *testing.T) {
+	f := newFixture(t)
+	w := f.suspended(t, 1000, "demo")
+	n := len(f.r.calls())
+	_, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo"}, contextTar(t), io.Discard)
+	assert.ErrorIs(t, err, ErrState)
+	assert.EqualError(t, err, "wrong workspace state: workspace is suspended; run hvm stop first")
+	assert.Empty(t, f.r.calls()[n:], "no docker buildx")
+	assert.Equal(t, store.StateSuspended, storeRow(t, f, w.ID).State)
+}

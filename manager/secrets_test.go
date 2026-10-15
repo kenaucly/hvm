@@ -147,3 +147,17 @@ func TestSetSecretsNotFound(t *testing.T) {
 	_, err := f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "TOKEN", Value: []byte("t")}})
 	assert.True(t, errors.Is(err, store.ErrNotFound), err)
 }
+
+func TestSetSecretsStoredWhenSuspended(t *testing.T) {
+	f := newFixture(t)
+	w := f.suspended(t, 1000, "demo")
+	_, err := f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "OLD", Value: []byte("o")}})
+	require.NoError(t, err)
+	setups := len(f.agent.Setups())
+	got, err := f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "TOKEN", Export: true, Value: []byte("t")}})
+	require.NoError(t, err)
+	assert.Equal(t, "suspended", got.State)
+	assert.Equal(t, []api.SecretInfo{{Name: "TOKEN", Export: true}}, got.Secrets)
+	assert.Equal(t, []store.Secret{{Name: "TOKEN", Export: true, Value: []byte("t")}}, secretRows(t, f, w.ID))
+	assert.Len(t, f.agent.Setups(), setups, "a suspended workspace only stores")
+}

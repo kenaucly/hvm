@@ -24,14 +24,15 @@ import (
 // written leaves it, has the disk created and seeded too. The host key is
 // kept, or generated when the workspace has none.
 //
-// A workspace in any other state fails with ErrState; one whose previous
-// unit outlived its kill and is still active with ErrStuck, and one whose
-// unit is gone by now is released first. An invalid spec, a spec naming
-// another workspace, a shrink of either disk, a data size below data.ext4's
-// size on disk, a spec without the workspace's data disk, a secret list
-// secrets.Check refuses or a mount path that is not a directory in the new
-// image fails with an error wrapping ErrInvalid; a spec past the owner's
-// quota, the workspace's own current sizes left out, with ErrQuota. The
+// A suspended workspace fails with ErrState as "workspace is suspended; run
+// hvm stop first", a workspace in any other state with ErrState; one whose
+// previous unit outlived its kill and is still active with ErrStuck, and one
+// whose unit is gone by now is released first. An invalid spec, a spec
+// naming another workspace, a shrink of either disk, a data size below
+// data.ext4's size on disk, a spec without the workspace's data disk, a
+// secret list secrets.Check refuses or a mount path that is not a directory
+// in the new image fails with an error wrapping ErrInvalid; a spec past the
+// owner's quota, the workspace's own current sizes left out, with ErrQuota. The
 // quota is checked before the build and again after it, under createMu held
 // through UpdateSpec, so a reservation made during the build is counted. The
 // data disk grows after that, outside createMu, when its filesystem is
@@ -50,6 +51,9 @@ func (m *Manager) Rebuild(ctx context.Context, ownerUID int, name string, cs api
 	w, err := m.st.Get(ctx, ownerUID, name)
 	if err != nil {
 		return api.Workspace{}, err
+	}
+	if w.State == store.StateSuspended {
+		return api.Workspace{}, fmt.Errorf("%w: workspace is suspended; run hvm stop first", ErrState)
 	}
 	if w.State != store.StateStopped {
 		return api.Workspace{}, stateError(w.State)

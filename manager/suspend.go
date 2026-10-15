@@ -232,3 +232,29 @@ func dataPaths(w store.Workspace) []string {
 
 // hasSnapshot reports whether w's row records a snapshot.
 func hasSnapshot(w store.Workspace) bool { return w.SnapshotFirecracker != "" }
+
+// dropSnapshot removes w's <dir>/snapshot and clears its snapshot columns.
+// A removal error is logged and otherwise ignored, as cleanup does; the
+// store's error is returned.
+func (m *Manager) dropSnapshot(ctx context.Context, w store.Workspace) error {
+	dir := vmm.SnapshotDir(m.dir(w.ID))
+	if err := os.RemoveAll(dir); err != nil {
+		slog.Warn("remove workspace snapshot", "workspace", w.ID, "path", dir, "err", err)
+	}
+	return m.st.SetSnapshot(ctx, w.ID, "", "")
+}
+
+// discard drops the snapshot of w, a suspended workspace whose lock the
+// caller holds, records it stopped with an empty last error and returns the
+// updated record. There is no unit to signal: a suspended workspace has none.
+// It runs to the end even if ctx is cancelled, as stop does.
+func (m *Manager) discard(ctx context.Context, w store.Workspace) (store.Workspace, error) {
+	ctx = context.WithoutCancel(ctx)
+	if err := m.dropSnapshot(ctx, w); err != nil {
+		return w, err
+	}
+	if err := m.st.SetState(ctx, w.ID, store.StateStopped, ""); err != nil {
+		return w, err
+	}
+	return m.st.GetByID(ctx, w.ID)
+}

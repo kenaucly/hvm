@@ -307,3 +307,22 @@ func TestResizeFileAheadOfRowNamesRemedy(t *testing.T) {
 	_, err = f.m.Resize(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Data: &api.DataSpec{SizeGiB: api.Int(30)}})
 	assert.EqualError(t, err, "invalid request: rootfs.ext4 is 15 GiB on disk; refusing to shrink it to 10 GiB; set disk_gib to at least 15")
 }
+
+func TestResizeRefusesSuspended(t *testing.T) {
+	f := newFixture(t)
+	w := f.suspended(t, 1000, "demo")
+	root := filepath.Join(f.data, "vms", w.ID, "rootfs.ext4")
+	before, err := os.Stat(root)
+	require.NoError(t, err)
+	n := len(f.r.calls())
+	_, err = f.m.Resize(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Resources: res(4, 4096, 12)})
+	assert.ErrorIs(t, err, ErrState)
+	assert.EqualError(t, err, "wrong workspace state: workspace is suspended; run hvm stop first")
+	assert.Empty(t, f.r.calls()[n:], "nothing ran")
+	after, err := os.Stat(root)
+	require.NoError(t, err)
+	assert.Equal(t, before.Size(), after.Size(), "no truncate")
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, store.StateSuspended, row.State)
+	assert.Equal(t, [3]int{w.VCPUs, w.MemoryMiB, w.DiskGiB}, [3]int{row.VCPUs, row.MemoryMiB, row.DiskGiB})
+}

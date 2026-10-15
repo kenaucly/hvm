@@ -20,8 +20,8 @@ const logPoll = 250 * time.Millisecond
 // the start; the log is the latest boot's, and a workspace that has never
 // booted has an empty log. With follow
 // it then polls the log every 250 ms for new bytes, and returns nil once the
-// workspace is stopped and no bytes remain, or when ctx is done. After each
-// write it flushes w if w is an http.Flusher.
+// workspace is stopped or suspended and no bytes remain, or when ctx is
+// done. After each write it flushes w if w is an http.Flusher.
 func (m *Manager) Logs(ctx context.Context, ownerUID int, name string, follow bool, w io.Writer) error {
 	ws, err := m.Get(ctx, ownerUID, name)
 	if err != nil {
@@ -52,7 +52,7 @@ func (m *Manager) Logs(ctx context.Context, ownerUID int, name string, follow bo
 		if err != nil {
 			return err
 		}
-		if n == 0 && row.State == store.StateStopped {
+		if n == 0 && (row.State == store.StateStopped || row.State == store.StateSuspended) {
 			return nil
 		}
 	}

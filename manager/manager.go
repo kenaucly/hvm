@@ -29,8 +29,9 @@ var (
 	ErrBusy = errors.New("workspace busy")
 	// ErrState reports that the workspace is in the wrong state for the
 	// action; it is wrapped as "wrong workspace state: workspace is <state>",
-	// or by Start as "wrong workspace state: workspace has no host key;
-	// run hvm rebuild".
+	// by Rebuild and Resize as "wrong workspace state: workspace is
+	// suspended; run hvm stop first", or by Start as "wrong workspace state:
+	// workspace has no host key; run hvm rebuild".
 	ErrState = errors.New("wrong workspace state")
 	// ErrInvalid wraps spec validation and build context errors: the request
 	// itself is at fault.
@@ -183,7 +184,8 @@ func (m *Manager) List(ctx context.Context, ownerUID int, all bool) ([]api.Works
 	return out, nil
 }
 
-// stateError reports that the workspace is in state.
+// stateError reports that the workspace is in state: starting, running,
+// stopping, stopped, suspending or suspended.
 func stateError(state string) error {
 	return fmt.Errorf("%w: workspace is %s", ErrState, state)
 }

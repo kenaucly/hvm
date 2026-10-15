@@ -70,3 +70,20 @@ func TestLogsFollowEndsOnCancel(t *testing.T) {
 		t.Fatal("Logs did not return within 1 s of cancel")
 	}
 }
+
+func TestLogsFollowEndsWhenSuspended(t *testing.T) {
+	f := newFixture(t)
+	w := f.suspended(t, 1000, "demo")
+	path := filepath.Join(f.data, "vms", w.ID, "console.log")
+	require.NoError(t, os.WriteFile(path, []byte("one\n"), 0o600))
+	var buf bytes.Buffer
+	done := make(chan error, 1)
+	go func() { done <- f.m.Logs(ctx, 1000, "demo", true, &buf) }()
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(time.Second):
+		t.Fatal("Logs did not return within 1 s on a suspended workspace")
+	}
+	assert.Equal(t, "one\n", buf.String())
+}

@@ -9,11 +9,12 @@ import (
 	"github.com/kenaucly/hvm/store"
 )
 
-// Remove deletes ownerUID's stopped workspace called name: its directory,
-// its user image and its record. A workspace in any other state fails with
-// ErrState unless force is set, in which case it is stopped first, as by Stop
-// with the default grace period; if that stop fails, for instance with
-// ErrStuck, its error is returned and nothing is removed. A stopped workspace
+// Remove deletes ownerUID's stopped or suspended workspace called name: its
+// directory, a suspended one's snapshot with it, its user image and its
+// record. A workspace in any other state fails with ErrState unless force is
+// set, in which case it is stopped first, as by Stop with the default grace
+// period; if that stop fails, for instance with ErrStuck, its error is
+// returned and nothing is removed. A stopped workspace
 // whose unit outlived its kill (see Stop) fails with ErrStuck while that
 // unit is still active, force or not, since its jail and tap are in use.
 // Failing to remove the image is logged and otherwise ignored.
@@ -27,7 +28,7 @@ func (m *Manager) Remove(ctx context.Context, ownerUID int, name string, force b
 	if err != nil {
 		return err
 	}
-	if w.State != store.StateStopped {
+	if w.State != store.StateStopped && w.State != store.StateSuspended {
 		if !force {
 			return stateError(w.State)
 		}
