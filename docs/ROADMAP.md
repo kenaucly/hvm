@@ -181,8 +181,8 @@ Done; spec at
 `docs/superpowers/plans/2026-10-15-phase5a-snapshots.md`. 5a shipped
 `hvm suspend NAME`, which has the agent flush the guest's filesystems and
 freeze its data mount through a new `Freeze` request, pauses the VM, writes
-a full Firecracker snapshot, kills the unit and keeps the state and memory
-files under `vms/<id>/snapshot/`, leaving the workspace `suspended` with its
+a full Firecracker snapshot, keeps the state and memory files under
+`vms/<id>/snapshot/` and kills the unit, leaving the workspace `suspended` with its
 RAM and CPUs free. `hvm start` on a suspended workspace restores it instead
 of booting, loads the snapshot, thaws the data mount with `Thaw` and runs
 `Setup` and the sshd probe under the same 30 s budget. `hvm stop` discards
@@ -202,9 +202,14 @@ Decided during implementation:
 - A failed `Freeze` is followed by one best-effort `Thaw`, only logged, since
   the reply deadline can expire after the agent has frozen the mount; the
   workspace stays running.
-- A failure moving the snapshot out of the jail or recording it, after the
-  kill, cannot resume in place: the partial files are removed and the
-  workspace ends `stopped` with the error.
+- The snapshot leaves the jail and is recorded while the VM is still paused,
+  before the kill, so a failed move resumes the workspace in place.
+- A snapshot load that times out or loses its connection spends the
+  snapshot unless Firecracker reports `Not started`, as `Reconcile` does.
+- Every tap gets a fixed MAC, `06:01:` and the host address, so a resumed
+  guest reaches its gateway at once.
+- The `Freeze` reply is awaited for 60 s, for the guest's `sync`; `Setup`
+  and `Thaw` keep 5 s.
 - The snapshot quota also counts the owner's other `suspending` rows, the
   reservation that makes the check under `createMu` hold, and is its own
   check, `checkSnapshotQuota`, rather than a row in `checkQuota`'s table.
