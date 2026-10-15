@@ -212,7 +212,7 @@ A crash between the renames leaves a stopped workspace whose two disks come from
 
 Two rules join 5a's:
 
-- A `snapshotting` row: with an active unit, Firecracker is asked for its state under `Reconcile`'s own timeout; `Paused` gets `PatchVMState("Resumed")` and a best-effort `Thaw`, and the row ends `running` with an empty last error; `Running` ends `running` too, the pause never having happened; any other answer, or none, is handled as a dead running row is today, killed if needed, cleaned up and `stopped` with `interrupted during snapshot`. A dead or missing unit: `stopped` with `interrupted during snapshot` or `unit not found after restart`.
+- A `snapshotting` row: with an active unit, Firecracker is asked for its state under `Reconcile`'s own timeout; `Paused` gets `PatchVMState("Resumed")` and a best-effort `Thaw`, and the row ends `running` with an empty last error; `Running` ends `running` too, the pause never having happened; any other answer, or none, is handled as a dead running row is today, killed if needed, cleaned up and `stopped` with `interrupted during snapshot`. Amended in 5b: a row found Running is thawed best effort as well before it is adopted, since hvmd may have died between the freeze and the pause or between the resume and the thaw; the agent's thaw of a mount that is not frozen is a no-op. A dead or missing unit: `stopped` with `interrupted during snapshot` or `unit not found after restart`.
 - Every `creating` snapshot row is deleted with its directory, logged at info as `dropping interrupted snapshot`, and every `snapshots/<id>/` without a row is removed, logged the same way; every `*.new` under `vms/<id>/` of a stopped row is removed.
 
 ## Quota
