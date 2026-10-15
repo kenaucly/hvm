@@ -209,12 +209,12 @@ func TestPlaceSnapshotLinksOrCopies(t *testing.T) {
 	t.Cleanup(func() { linkFile = orig })
 	for _, exdev := range []bool{false, true} {
 		linkFile = orig
+		j := snapshotJail(t) // before the fake: PrepareJail refuses a disk link that fails with EXDEV
 		if exdev {
 			linkFile = func(oldname, newname string) error {
 				return &os.LinkError{Op: "link", Old: oldname, New: newname, Err: syscall.EXDEV}
 			}
 		}
-		j := snapshotJail(t)
 		dir := t.TempDir()
 		state, memory := SnapshotFiles(dir)
 		require.NoError(t, os.Mkdir(SnapshotDir(dir), 0o700))

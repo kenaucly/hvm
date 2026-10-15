@@ -125,28 +125,118 @@ func TestPrepareJailPlacesDataDisk(t *testing.T) {
 	assert.NoFileExists(t, filepath.Join(j.Root, "data.ext4"), "no data disk without DataPath")
 }
 
-func TestPrepareJailCopiesDataDiskWhenLinkFails(t *testing.T) {
+// fakeDevs makes fileDev report device 2 for every path in other and device
+// 1 for any other path, until the test ends.
+func fakeDevs(t *testing.T, other ...string) {
+	t.Helper()
+	orig := fileDev
+	t.Cleanup(func() { fileDev = orig })
+	fileDev = func(path string) (uint64, error) {
+		if _, err := os.Stat(path); err != nil {
+			return 0, err
+		}
+		for _, p := range other {
+			if path == p {
+				return 2, nil
+			}
+		}
+		return 1, nil
+	}
+}
+
+func TestPrepareJailRefusesRootfsOnAnotherFilesystem(t *testing.T) {
+	kernel, rootfs := writeSources(t)
+	fakeDevs(t, rootfs)
+	cfg := JailConfig{ID: "demo", FirecrackerBin: "/x/firecracker", ChrootBase: t.TempDir(), KernelPath: kernel, RootfsPath: rootfs}
+	_, err := PrepareJail(cfg)
+	require.ErrorIs(t, err, ErrJailFilesystem)
+	assert.EqualError(t, err, "rootfs.ext4: jail and disks on different filesystems; put --jailer-dir on the filesystem of --data-dir")
+	j, jerr := JailFor(cfg)
+	require.NoError(t, jerr)
+	assert.NoDirExists(t, j.Dir, "the refused jail is removed")
+}
+
+func TestPrepareJailRefusesDataDiskOnAnotherFilesystem(t *testing.T) {
+	kernel, rootfs := writeSources(t)
+	data := filepath.Join(t.TempDir(), "data.ext4")
+	require.NoError(t, os.WriteFile(data, []byte("d"), 0o600))
+	fakeDevs(t, data)
+	cfg := JailConfig{ID: "demo", FirecrackerBin: "/x/firecracker", ChrootBase: t.TempDir(), KernelPath: kernel, RootfsPath: rootfs, DataPath: data}
+	_, err := PrepareJail(cfg)
+	require.ErrorIs(t, err, ErrJailFilesystem)
+	assert.EqualError(t, err, "data.ext4: jail and disks on different filesystems; put --jailer-dir on the filesystem of --data-dir")
+	j, jerr := JailFor(cfg)
+	require.NoError(t, jerr)
+	assert.NoDirExists(t, j.Dir, "the refused jail is removed")
+}
+
+func TestPrepareJailRefusesDiskLinkAcrossMounts(t *testing.T) {
+	// Two mounts of one filesystem share a device, but link still fails
+	// with EXDEV; the disk is refused, not copied.
 	orig := linkFile
 	t.Cleanup(func() { linkFile = orig })
-	linkFile = func(oldname, newname string) error {
-		return &os.LinkError{Op: "link", Old: oldname, New: newname, Err: syscall.EXDEV}
-	}
 	kernel, rootfs := writeSources(t)
-	data := filepath.Join(filepath.Dir(rootfs), "data.ext4")
-	require.NoError(t, os.WriteFile(data, []byte("data bytes"), 0o600))
+	linkFile = func(oldname, newname string) error {
+		if oldname == rootfs {
+			return &os.LinkError{Op: "link", Old: oldname, New: newname, Err: syscall.EXDEV}
+		}
+		return orig(oldname, newname)
+	}
+	cfg := JailConfig{ID: "demo", FirecrackerBin: "/x/firecracker", ChrootBase: t.TempDir(), KernelPath: kernel, RootfsPath: rootfs}
+	_, err := PrepareJail(cfg)
+	require.ErrorIs(t, err, ErrJailFilesystem)
+	assert.True(t, strings.HasPrefix(err.Error(), "rootfs.ext4: "), err.Error())
+	j, jerr := JailFor(cfg)
+	require.NoError(t, jerr)
+	assert.NoDirExists(t, j.Dir)
+}
 
-	j, err := PrepareJail(JailConfig{ID: "demo", FirecrackerBin: "/x/firecracker", ChrootBase: t.TempDir(), KernelPath: kernel, RootfsPath: rootfs, DataPath: data})
+func TestPrepareJailCopiesKernelWhenLinkFails(t *testing.T) {
+	orig := linkFile
+	t.Cleanup(func() { linkFile = orig })
+	kernel, rootfs := writeSources(t)
+	linkFile = func(oldname, newname string) error {
+		if oldname == kernel {
+			return &os.LinkError{Op: "link", Old: oldname, New: newname, Err: syscall.EXDEV}
+		}
+		return orig(oldname, newname)
+	}
+	j, err := PrepareJail(JailConfig{ID: "demo", FirecrackerBin: "/x/firecracker", ChrootBase: t.TempDir(), KernelPath: kernel, RootfsPath: rootfs})
 	require.NoError(t, err)
-	inJail := filepath.Join(j.Root, DataInJail)
-	jailInfo, err := os.Lstat(inJail)
+	srcInfo, err := os.Stat(kernel)
 	require.NoError(t, err)
-	assert.True(t, jailInfo.Mode().IsRegular(), "the copy is a regular file")
-	srcInfo, err := os.Stat(data)
+	jailInfo, err := os.Lstat(filepath.Join(j.Root, KernelInJail))
 	require.NoError(t, err)
-	assert.False(t, os.SameFile(srcInfo, jailInfo), "a copy, not a link")
-	got, err := os.ReadFile(inJail)
+	assert.True(t, jailInfo.Mode().IsRegular())
+	assert.False(t, os.SameFile(srcInfo, jailInfo), "the read-only kernel is copied")
+}
+
+// TestPrepareJailRefusesRealSplitLayout puts the chroot base on /var/tmp
+// and the disks under the test's temp dir, and runs only when the two are
+// on different filesystems, as on a host whose /tmp is a tmpfs.
+func TestPrepareJailRefusesRealSplitLayout(t *testing.T) {
+	kernel, rootfs := writeSources(t)
+	data := filepath.Join(t.TempDir(), "data.ext4")
+	require.NoError(t, os.WriteFile(data, []byte("d"), 0o600))
+	base, err := os.MkdirTemp("/var/tmp", "hvm-jail-test-")
+	if err != nil {
+		t.Skipf("no /var/tmp: %v", err)
+	}
+	t.Cleanup(func() { os.RemoveAll(base) })
+	baseDev, err := fileDev(base)
 	require.NoError(t, err)
-	assert.Equal(t, "data bytes", string(got))
+	diskDev, err := fileDev(rootfs)
+	require.NoError(t, err)
+	if baseDev == diskDev {
+		t.Skip("/var/tmp and the test's temp dir are on one filesystem")
+	}
+	cfg := JailConfig{ID: "demo", FirecrackerBin: "/x/firecracker", ChrootBase: base, KernelPath: kernel, RootfsPath: rootfs, DataPath: data}
+	_, err = PrepareJail(cfg)
+	require.ErrorIs(t, err, ErrJailFilesystem)
+	assert.True(t, strings.HasPrefix(err.Error(), "rootfs.ext4: "), err.Error())
+	j, jerr := JailFor(cfg)
+	require.NoError(t, jerr)
+	assert.NoDirExists(t, j.Dir)
 }
 
 func TestPrepareJailMissingDataDisk(t *testing.T) {

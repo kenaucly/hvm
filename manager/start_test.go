@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -352,6 +353,36 @@ func TestStartFailsAtNetwork(t *testing.T) {
 	calls := f.r.calls()
 	assert.NotContains(t, strings.Join(calls, "\n"), "systemd-run")
 	assert.Contains(t, calls, "ip link del hvm0")
+}
+
+// TestStartRefusesJailOnAnotherFilesystem puts the chroot base on /var/tmp
+// and the data directory under the test's temp dir, and runs only when the
+// two are on different filesystems, as on a host whose /tmp is a tmpfs.
+func TestStartRefusesJailOnAnotherFilesystem(t *testing.T) {
+	f := newFixture(t)
+	base, err := os.MkdirTemp("/var/tmp", "hvm-jail-test-")
+	if err != nil {
+		t.Skipf("no /var/tmp: %v", err)
+	}
+	t.Cleanup(func() { os.RemoveAll(base) })
+	var baseStat, dataStat syscall.Stat_t
+	require.NoError(t, syscall.Stat(base, &baseStat))
+	require.NoError(t, syscall.Stat(f.data, &dataStat))
+	if baseStat.Dev == dataStat.Dev {
+		t.Skip("/var/tmp and the test's temp dir are on one filesystem")
+	}
+	f.chroot = base
+	f.m = New(f.cfgWith(func(c *Config) { c.ChrootBase = base }), f.st)
+	w := f.create(t, 1000, "demo")
+	_, err = f.m.Start(ctx, 1000, "demo")
+	require.ErrorIs(t, err, vmm.ErrJailFilesystem)
+	const want = "prepare jail: rootfs.ext4: jail and disks on different filesystems; put --jailer-dir on the filesystem of --data-dir"
+	assert.EqualError(t, err, want)
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, "stopped", row.State)
+	assert.Equal(t, want, row.LastError)
+	assert.NoDirExists(t, filepath.Join(base, "firecracker", w.ID))
+	assert.NotContains(t, strings.Join(f.r.calls(), "\n"), "systemd-run")
 }
 
 func TestStartFailsWhenUnitDiesBeforeReady(t *testing.T) {

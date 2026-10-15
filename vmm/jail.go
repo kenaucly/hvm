@@ -15,6 +15,11 @@ import (
 // jail directory somewhere other than its own <base>/<exec>/<id>.
 var ErrInvalidJail = errors.New("invalid jail")
 
+// ErrJailFilesystem reports a root or data disk on another filesystem than
+// the jail, which PrepareJail could only copy into it, losing the guest's
+// writes when the jail is removed.
+var ErrJailFilesystem = errors.New("jail and disks on different filesystems")
+
 // DefaultChrootBase is the jailer's chroot base when JailConfig.ChrootBase is empty.
 const DefaultChrootBase = "/srv/jailer"
 
@@ -117,21 +122,25 @@ func JailFor(cfg JailConfig) (*Jail, error) {
 	return cfg.jail(), nil
 }
 
-// PrepareJail lays out a fresh chroot for cfg, replacing any previous one, with
-// the kernel and root disk linked (or copied across filesystems) inside it
-// and an empty LogPath file, mode 0600. When cfg.DataPath is set, the data
-// disk is placed at DataInJail the same way as the root disk. When running as
-// root it hands the run directory, the root disk, the data disk and the log
-// file to cfg.UID:cfg.GID. The kernel is never chowned or chmodded: the link
-// shares its inode with the host copy every VM uses.
+// PrepareJail lays out a fresh chroot for cfg, replacing any previous one,
+// with the kernel linked (or copied across filesystems) inside it, the root
+// disk hard-linked inside it and an empty LogPath file, mode 0600. When
+// cfg.DataPath is set, the data disk is hard-linked at DataInJail the same
+// way as the root disk. When running as root it hands the run directory, the
+// root disk, the data disk and the log file to cfg.UID:cfg.GID. The kernel is
+// never chowned or chmodded: the link shares its inode with the host copy
+// every VM uses.
 //
-// The root and data disks, by contrast, are hard-linked when they can be, so
-// chowning them changes the owner of the caller's cfg.RootfsPath and
-// cfg.DataPath themselves. If PrepareJail fails part way it leaves Dir behind;
-// the next PrepareJail or RemoveJail for the same config removes it. A cfg
-// that fails validation returns ErrInvalidJail before anything on disk is
-// touched.
-func PrepareJail(cfg JailConfig) (*Jail, error) {
+// The root and data disks are hard-linked, never copied: the guest writes to
+// them and the jail is removed at stop and at suspend, so a copy would lose
+// every write. A disk on another filesystem than the jail, or one the kernel
+// refuses to link across mounts, is refused with ErrJailFilesystem. Chowning
+// the disks changes the owner of the caller's cfg.RootfsPath and cfg.DataPath
+// themselves. If PrepareJail fails after creating Dir it removes Dir again,
+// best effort; whatever is left the next PrepareJail or RemoveJail for the
+// same config removes. A cfg that fails validation returns ErrInvalidJail
+// before anything on disk is touched.
+func PrepareJail(cfg JailConfig) (_ *Jail, err error) {
 	j, err := JailFor(cfg)
 	if err != nil {
 		return nil, err
@@ -139,6 +148,11 @@ func PrepareJail(cfg JailConfig) (*Jail, error) {
 	if err := os.RemoveAll(j.Dir); err != nil {
 		return nil, fmt.Errorf("remove stale jail: %w", err)
 	}
+	defer func() {
+		if err != nil {
+			_ = os.RemoveAll(j.Dir)
+		}
+	}()
 	run := filepath.Join(j.Root, "run")
 	if err := os.MkdirAll(run, 0o755); err != nil {
 		return nil, fmt.Errorf("create jail: %w", err)
@@ -147,14 +161,14 @@ func PrepareJail(cfg JailConfig) (*Jail, error) {
 		return nil, fmt.Errorf("place kernel in jail: %w", err)
 	}
 	rootfs := filepath.Join(j.Root, RootfsInJail)
-	if err := linkOrCopy(cfg.RootfsPath, rootfs); err != nil {
-		return nil, fmt.Errorf("place rootfs in jail: %w", err)
+	if err := placeDisk("rootfs", cfg.RootfsPath, rootfs); err != nil {
+		return nil, err
 	}
 	owned := []string{run, rootfs}
 	if cfg.DataPath != "" {
 		data := filepath.Join(j.Root, DataInJail)
-		if err := linkOrCopy(cfg.DataPath, data); err != nil {
-			return nil, fmt.Errorf("place data disk in jail: %w", err)
+		if err := placeDisk("data disk", cfg.DataPath, data); err != nil {
+			return nil, err
 		}
 		owned = append(owned, data)
 	}
@@ -169,6 +183,46 @@ func PrepareJail(cfg JailConfig) (*Jail, error) {
 		}
 	}
 	return j, nil
+}
+
+// placeDisk hard-links the disk src to dst, whose directory exists. A src
+// on another filesystem than that directory, or one link refuses with EXDEV
+// as it does across two mounts of one filesystem, is ErrJailFilesystem,
+// prefixed with dst's base name and followed by the remedy; any other error
+// is prefixed with "place <what> in jail".
+func placeDisk(what, src, dst string) error {
+	refuse := fmt.Errorf("%s: %w; put --jailer-dir on the filesystem of --data-dir", filepath.Base(dst), ErrJailFilesystem)
+	jailDev, err := fileDev(filepath.Dir(dst))
+	if err != nil {
+		return fmt.Errorf("place %s in jail: %w", what, err)
+	}
+	diskDev, err := fileDev(src)
+	if err != nil {
+		return fmt.Errorf("place %s in jail: %w", what, err)
+	}
+	if jailDev != diskDev {
+		return refuse
+	}
+	if err := linkFile(src, dst); err != nil {
+		if errors.Is(err, syscall.EXDEV) {
+			return refuse
+		}
+		return fmt.Errorf("place %s in jail: %w", what, err)
+	}
+	return nil
+}
+
+// fileDev returns the device of the filesystem path is on; tests replace it.
+var fileDev = func(path string) (uint64, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return 0, err
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, fmt.Errorf("stat %s: no device", path)
+	}
+	return uint64(st.Dev), nil
 }
 
 // JailerArgs returns the jailer argv for cfg, the jailer binary first; the
@@ -219,14 +273,15 @@ func checkJail(j *Jail) error {
 	return nil
 }
 
-// linkFile is os.Link; tests replace it to take the copy path.
+// linkFile is os.Link; tests replace it to fail the link.
 var linkFile = os.Link
 
 // renameFile is os.Rename; tests replace it to take the copy path.
 var renameFile = os.Rename
 
 // linkOrCopy hard-links src to dst, falling back to a copy when they are on
-// different filesystems.
+// different filesystems. It places the read-only kernel and snapshot files,
+// never a disk the guest writes: see placeDisk.
 func linkOrCopy(src, dst string) error {
 	err := linkFile(src, dst)
 	if errors.Is(err, syscall.EXDEV) {
