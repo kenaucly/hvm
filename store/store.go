@@ -27,12 +27,16 @@ var (
 	ErrNoIndex = errors.New("no free network index")
 )
 
-// Workspace states.
+// Workspace states. A suspended workspace has no VM but keeps a snapshot
+// on disk that the next start resumes; suspending is the state while the
+// snapshot is written.
 const (
-	StateStopped  = "stopped"
-	StateStarting = "starting"
-	StateRunning  = "running"
-	StateStopping = "stopping"
+	StateStopped    = "stopped"
+	StateStarting   = "starting"
+	StateRunning    = "running"
+	StateStopping   = "stopping"
+	StateSuspending = "suspending"
+	StateSuspended  = "suspended"
 )
 
 // Workspace is one persisted workspace record.
@@ -50,6 +54,10 @@ type Workspace struct {
 	DefaultUser                              string    // the image's USER, "" when it sets none
 	DataMount                                string    // guest path of the data disk, "" for none
 	DataGiB                                  int       // data disk size, 0 for none
+	// SnapshotFirecracker and SnapshotKernel record the Firecracker version
+	// and host kernel release that took the workspace's snapshot, "" when
+	// it has none.
+	SnapshotFirecracker, SnapshotKernel string
 }
 
 // SpecUpdate is what a rebuild or resize writes back.
@@ -78,7 +86,8 @@ type Store struct {
 
 // columns lists the workspaces columns in the order scan reads them.
 const columns = `id, name, owner_uid, idx, state, last_error, vcpus, memory_mib, disk_gib,
-	dns, image_tag, firecracker_version, kernel_path, created_at, updated_at, default_user, data_mount, data_gib`
+	dns, image_tag, firecracker_version, kernel_path, created_at, updated_at, default_user, data_mount, data_gib,
+	snapshot_firecracker, snapshot_kernel`
 
 // Open opens the database at path, creating it with mode 0600 if needed,
 // and migrates it to the current schema.
@@ -207,10 +216,10 @@ func insert(ctx context.Context, tx *sql.Tx, w Workspace) error {
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, "INSERT INTO workspaces ("+columns+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+	_, err = tx.ExecContext(ctx, "INSERT INTO workspaces ("+columns+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
 		w.ID, w.Name, w.OwnerUID, w.Idx, w.State, w.LastError, w.VCPUs, w.MemoryMiB, w.DiskGiB,
 		string(dns), w.ImageTag, w.FirecrackerVersion, w.KernelPath, stamp(w.CreatedAt), stamp(w.UpdatedAt), w.DefaultUser,
-		w.DataMount, w.DataGiB)
+		w.DataMount, w.DataGiB, w.SnapshotFirecracker, w.SnapshotKernel)
 	return err
 }
 
@@ -322,6 +331,14 @@ func (s *Store) SetDefaultUser(ctx context.Context, id, user string) error {
 		user, stamp(time.Now()), id)
 }
 
+// SetSnapshot records the Firecracker version and host kernel release that
+// took the workspace's snapshot, "" for both when it has none, and bumps its
+// updated_at, or returns ErrNotFound.
+func (s *Store) SetSnapshot(ctx context.Context, id, firecracker, kernel string) error {
+	return s.exec(ctx, "UPDATE workspaces SET snapshot_firecracker = ?, snapshot_kernel = ?, updated_at = ? WHERE id = ?",
+		firecracker, kernel, stamp(time.Now()), id)
+}
+
 // UpdateSpec writes u to workspace id and bumps its updated_at, or returns
 // ErrNotFound.
 func (s *Store) UpdateSpec(ctx context.Context, id string, u SpecUpdate) error {
@@ -383,7 +400,7 @@ func scan(r scanner) (Workspace, error) {
 	var created, updated string
 	err := r.Scan(&w.ID, &w.Name, &w.OwnerUID, &w.Idx, &w.State, &w.LastError, &w.VCPUs, &w.MemoryMiB, &w.DiskGiB,
 		&dns, &w.ImageTag, &w.FirecrackerVersion, &w.KernelPath, &created, &updated, &w.DefaultUser,
-		&w.DataMount, &w.DataGiB)
+		&w.DataMount, &w.DataGiB, &w.SnapshotFirecracker, &w.SnapshotKernel)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Workspace{}, ErrNotFound
 	}
