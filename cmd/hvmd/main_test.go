@@ -17,6 +17,7 @@ func TestParseFlagsDefaults(t *testing.T) {
 	assert.Equal(t, "/opt/hvm/vmlinux", c.kernel)
 	assert.Equal(t, "/opt/hvm/bin/firecracker", c.firecracker)
 	assert.Equal(t, "/opt/hvm/bin/jailer", c.jailer)
+	assert.Equal(t, "/srv/jailer", c.jailerDir)
 	assert.Equal(t, 2*time.Second, c.pollInterval)
 	assert.Equal(t, int64(1<<30), c.maxContext)
 	assert.Equal(t, manager.Quota{Sessions: 32}, c.quota, "only the session cap by default")
@@ -51,6 +52,16 @@ func TestParseFlagsRejects(t *testing.T) {
 	} {
 		_, err := parseFlags(args)
 		assert.Error(t, err, "%q", args)
+	}
+}
+
+func TestParseFlagsJailerDir(t *testing.T) {
+	c, err := parseFlags([]string{"--jailer-dir", "/var/lib/hvm-jail"})
+	require.NoError(t, err)
+	assert.Equal(t, "/var/lib/hvm-jail", c.jailerDir)
+	for _, dir := range []string{"srv/jailer", "./jail", "", "/", "//", "/./"} {
+		_, err := parseFlags([]string{"--jailer-dir", dir})
+		assert.EqualError(t, err, "--jailer-dir must be an absolute path other than /", "%q", dir)
 	}
 }
 

@@ -40,6 +40,7 @@ type config struct {
 	kernel       string
 	firecracker  string
 	jailer       string
+	jailerDir    string
 	agent        string
 	pollInterval time.Duration
 	maxContext   int64
@@ -48,11 +49,12 @@ type config struct {
 }
 
 // parseFlags parses hvmd's command line, reporting errors and the usage to
-// stderr. It rejects positional arguments, a poll interval that is not
-// positive, a context limit below one byte or above 1 TiB and a negative
-// quota, --max-snapshot-gib excepted, whose -1 default stands for the value
-// of --max-disk-gib and which only rejects values below -1. With --version
-// it skips those checks, since hvmd only prints its version and exits.
+// stderr. It rejects positional arguments, a --jailer-dir that is not an
+// absolute path other than /, a poll interval that is not positive, a
+// context limit below one byte or above 1 TiB and a negative quota,
+// --max-snapshot-gib excepted, whose -1 default stands for the value of
+// --max-disk-gib and which only rejects values below -1. With --version it
+// skips those checks, since hvmd only prints its version and exits.
 func parseFlags(args []string) (config, error) {
 	var c config
 	fs := flag.NewFlagSet("hvmd", flag.ContinueOnError)
@@ -61,6 +63,7 @@ func parseFlags(args []string) (config, error) {
 	fs.StringVar(&c.kernel, "kernel", "/opt/hvm/vmlinux", "guest kernel for new workspaces")
 	fs.StringVar(&c.firecracker, "firecracker", "/opt/hvm/bin/firecracker", "Firecracker binary")
 	fs.StringVar(&c.jailer, "jailer", "/opt/hvm/bin/jailer", "jailer binary")
+	fs.StringVar(&c.jailerDir, "jailer-dir", vmm.DefaultChrootBase, "jailer chroot base, on the same filesystem as --data-dir")
 	fs.StringVar(&c.agent, "agent", "/opt/hvm/bin/hvm-agent", "guest agent binary baked into new images")
 	fs.DurationVar(&c.pollInterval, "poll-interval", 2*time.Second, "how often running VMs' units are polled")
 	fs.Int64Var(&c.maxContext, "max-context", 1<<30, "byte limit on an uploaded build context")
@@ -81,6 +84,8 @@ func parseFlags(args []string) (config, error) {
 	switch {
 	case fs.NArg() > 0:
 		err = fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	case !filepath.IsAbs(c.jailerDir) || filepath.Clean(c.jailerDir) == "/":
+		err = errors.New("--jailer-dir must be an absolute path other than /")
 	case c.pollInterval <= 0:
 		err = fmt.Errorf("--poll-interval must be positive, got %v", c.pollInterval)
 	case c.maxContext < 1:
@@ -166,6 +171,7 @@ func serve(ctx context.Context, c config) error {
 		Kernel:             c.kernel,
 		Firecracker:        c.firecracker,
 		Jailer:             c.jailer,
+		ChrootBase:         c.jailerDir,
 		FirecrackerVersion: fcVersion,
 		MaxContext:         c.maxContext,
 		PollInterval:       c.pollInterval,
