@@ -30,21 +30,21 @@ var snapshotTimeout = func(memoryMiB int) time.Duration {
 // Suspend snapshots ownerUID's running workspace called name to
 // <dir>/snapshot and returns it suspended, which it is once the guest
 // flushed its filesystems and froze its data mount, Firecracker paused the
-// VM and wrote its state and memory, the VM was killed, the two files left
-// the jail and the row recorded the Firecracker version and host kernel
-// release that took them. The checks run in this order: a workspace in any
-// other state fails with ErrState; one whose snapshot would take its owner
-// past Quota.SnapshotGiB fails with ErrQuota. In these cases nothing is
-// touched. Once the workspace is recorded suspending, the suspend runs to the
-// end even if ctx is cancelled. A failed freeze leaves the workspace running
-// as it was, after a best-effort thaw, and fails as "freeze: <message>". A
-// failed pause or create removes the partial files, resumes the VM in place
-// if it was paused, thaws the guest and leaves the workspace running with
-// the error, prefixed by its stage, returned; if the resume or the thaw
-// fails, the VM is killed and cleaned up and the workspace left stopped with
-// the errors as its last error. A failure to keep the files once the VM is
-// killed removes them and leaves the workspace stopped with the error as its
-// last error. Either way the error is returned.
+// VM and wrote its state and memory, the two files left the jail and the row
+// recorded the Firecracker version and host kernel release that took them,
+// all while the VM was paused, and then the VM was killed and cleaned up.
+// The checks run in this order: a workspace in any other state fails with
+// ErrState; one whose snapshot would take its owner past
+// Quota.SnapshotGiB fails with ErrQuota. In these cases nothing is touched.
+// Once the workspace is recorded suspending, the suspend runs to the end
+// even if ctx is cancelled. A failed freeze leaves the workspace running as
+// it was, after a best-effort thaw, and fails as "freeze: <message>". A
+// failed pause, create, move or column write removes the partial files,
+// resumes the VM in place if it was paused, thaws the guest and leaves the
+// workspace running with the error, prefixed by its stage, returned; if the
+// resume or the thaw fails, the VM is killed and cleaned up and the
+// workspace left stopped with the errors as its last error, and the error is
+// returned.
 func (m *Manager) Suspend(ctx context.Context, ownerUID int, name string) (api.Workspace, error) {
 	unlock, err := m.lock(ownerUID, name)
 	if err != nil {
@@ -93,18 +93,15 @@ func (m *Manager) Suspend(ctx context.Context, ownerUID int, name string) (api.W
 	if err := createSnapshot(bg, client, jail, jc, w.MemoryMiB); err != nil {
 		return api.Workspace{}, m.abandonSuspend(bg, r, w, jail, client, true, fmt.Errorf("snapshot: %w", err))
 	}
-
-	// The VM is paused and its state is on disk; Firecracker has no cleaner
-	// exit than the kill.
-	_, _ = killAndWait(bg, r, vmunit.UnitName(w.ID))
+	// Firecracker has written, synced and closed both files and touches
+	// them no more, so they leave the jail while the VM is still paused
+	// and can be resumed in place should the move fail.
 	if err := m.keepSnapshot(bg, jail, w); err != nil {
-		// The VM is gone, so it cannot be resumed in place: the workspace
-		// ends as a failed boot does.
-		err = fmt.Errorf("keep snapshot: %w", err)
-		m.removeSnapshotFiles(w, jail)
-		m.cleanup(bg, w)
-		return api.Workspace{}, errors.Join(err, m.st.SetState(bg, w.ID, store.StateStopped, err.Error()))
+		return api.Workspace{}, m.abandonSuspend(bg, r, w, jail, client, true, fmt.Errorf("keep snapshot: %w", err))
 	}
+
+	// The snapshot is kept; Firecracker has no cleaner exit than the kill.
+	_, _ = killAndWait(bg, r, vmunit.UnitName(w.ID))
 	m.cleanup(bg, w)
 	if err := m.st.SetState(bg, w.ID, store.StateSuspended, ""); err != nil {
 		return api.Workspace{}, err
@@ -145,7 +142,8 @@ func createSnapshot(ctx context.Context, client *fcapi.Client, jail *vmm.Jail, j
 }
 
 // keepSnapshot moves the snapshot out of w's jail into <dir>/snapshot and
-// records the Firecracker version and host kernel release that took it.
+// then records the Firecracker version and host kernel release that took it,
+// so that a failure of either leaves the row's snapshot columns empty.
 func (m *Manager) keepSnapshot(ctx context.Context, jail *vmm.Jail, w store.Workspace) error {
 	if err := vmm.TakeSnapshot(jail, m.dir(w.ID)); err != nil {
 		return err
@@ -154,7 +152,8 @@ func (m *Manager) keepSnapshot(ctx context.Context, jail *vmm.Jail, w store.Work
 }
 
 // abandonSuspend undoes a suspend of w that failed with cause after the
-// freeze and before the kill. It removes the partial snapshot files, resumes
+// freeze and before the kill, the snapshot columns being still empty. It
+// removes the partial snapshot files in the jail and in <dir>, resumes
 // the VM through client if paused is set, and thaws the guest. When both
 // succeed w is recorded running with an empty last error and cause is
 // returned. Otherwise the VM is killed and cleaned up, w is recorded stopped

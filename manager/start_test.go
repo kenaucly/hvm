@@ -840,3 +840,132 @@ func TestStartBootSendsNoThaw(t *testing.T) {
 	assert.NotContains(t, f.agent.Requests(), wire.TypeThaw)
 	assert.NotEmpty(t, f.agent.Requests())
 }
+
+// resumeOnMachine points f's Firecracker API at a fresh machine, as the
+// new unit of a resume brings, keeping f's store, runner and agent.
+func (f *fixture) resumeOnMachine(t *testing.T) {
+	t.Helper()
+	f.rec = fcapitest.NewMachine(t)
+	rec := f.rec
+	f.m = New(f.cfgWith(func(c *Config) { c.APISocket = func(*vmm.Jail) string { return rec.Socket } }), f.st)
+}
+
+func TestStartResumeLoadTimeoutSpendsSnapshot(t *testing.T) {
+	f := newFixture(t)
+	w := f.suspended(t, 1000, "demo")
+	f.resumeOnMachine(t)
+	ShortenConfigureTimeout(t, 200*time.Millisecond)
+	// The load runs the guest, but its answer comes too late.
+	f.rec.Hook("PUT /snapshot/load", func() { time.Sleep(time.Second) })
+	f.r.show = []string{showActive}
+	logs := captureLog(t)
+
+	_, err := f.m.Start(ctx, 1000, "demo")
+	require.Error(t, err)
+	assert.True(t, strings.HasPrefix(err.Error(), "restore: "), err.Error())
+	assert.Contains(t, logs.String(), "spending the snapshot")
+	assert.Contains(t, logs.String(), "instance_state=Running")
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, store.StateStopped, row.State, "the guest may have run: a failed boot")
+	assert.Equal(t, err.Error(), row.LastError)
+	assert.Empty(t, row.SnapshotFirecracker)
+	assert.Empty(t, row.SnapshotKernel)
+	assert.NoDirExists(t, vmm.SnapshotDir(filepath.Join(f.data, "vms", w.ID)))
+	assert.NoDirExists(t, f.jailDir(w))
+}
+
+func TestStartResumeLoadTimeoutNotStartedStaysSuspended(t *testing.T) {
+	f := newFixture(t)
+	w := f.suspended(t, 1000, "demo")
+	f.resumeOnMachine(t)
+	ShortenConfigureTimeout(t, 200*time.Millisecond)
+	// Firecracker never got as far as the load and answers too late.
+	f.rec.Refuse("PUT /snapshot/load", 500, `{"fault_message":"late"}`)
+	f.rec.Hook("PUT /snapshot/load", func() { time.Sleep(time.Second) })
+	f.r.show = []string{showActive}
+	logs := captureLog(t)
+
+	_, err := f.m.Start(ctx, 1000, "demo")
+	require.Error(t, err)
+	assert.True(t, strings.HasPrefix(err.Error(), "restore: "), err.Error())
+	assert.NotContains(t, err.Error(), "late", "the answer never arrived")
+	assert.Contains(t, logs.String(), "keeping the snapshot")
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, store.StateSuspended, row.State, "the guest never ran")
+	assert.Equal(t, err.Error(), row.LastError)
+	assert.Equal(t, f.cfg.FirecrackerVersion, row.SnapshotFirecracker)
+	state, memory := vmm.SnapshotFiles(filepath.Join(f.data, "vms", w.ID))
+	assert.FileExists(t, state)
+	assert.FileExists(t, memory)
+}
+
+func TestStartBootClearsStaleSnapshotColumns(t *testing.T) {
+	f := newFixture(t)
+	w := f.create(t, 1000, "demo")
+	require.NoError(t, f.st.SetSnapshot(ctx, w.ID, f.cfg.FirecrackerVersion, KernelRelease()))
+	stray := vmm.SnapshotDir(filepath.Join(f.data, "vms", w.ID))
+	require.NoError(t, os.Mkdir(stray, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(stray, "memory"), []byte("x"), 0o600))
+	f.r.show = []string{showActive}
+
+	got, err := f.m.Start(ctx, 1000, "demo")
+	require.NoError(t, err)
+	assert.Equal(t, "running", got.State)
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, store.StateRunning, row.State)
+	assert.Empty(t, row.SnapshotFirecracker)
+	assert.Empty(t, row.SnapshotKernel)
+	assert.NoDirExists(t, stray)
+	assert.NoDirExists(t, filepath.Join(f.jailDir(w), "root", "snapshot"))
+	assert.NotContains(t, f.rec.Lines(), "PUT /snapshot/load")
+	assert.Contains(t, f.rec.Lines(), "PUT /actions", "booted")
+}
+
+func TestStartResumeNetworkFailureStaysSuspended(t *testing.T) {
+	f := newFixture(t)
+	w := f.suspended(t, 1000, "demo")
+	n := len(f.r.calls())
+	f.r.fail("ip tuntap add", errors.New("RTNETLINK answers: Operation not permitted"))
+	f.r.show = []string{showActive}
+
+	_, err := f.m.Start(ctx, 1000, "demo")
+	require.Error(t, err)
+	assert.True(t, strings.HasPrefix(err.Error(), "network: "), err.Error())
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, store.StateSuspended, row.State)
+	assert.True(t, strings.HasPrefix(row.LastError, "network: "), row.LastError)
+	assert.Equal(t, f.cfg.FirecrackerVersion, row.SnapshotFirecracker)
+	assert.Equal(t, KernelRelease(), row.SnapshotKernel)
+	state, memory := vmm.SnapshotFiles(filepath.Join(f.data, "vms", w.ID))
+	assert.FileExists(t, state)
+	assert.FileExists(t, memory)
+	calls := strings.Join(f.r.calls()[n:], "\n")
+	assert.NotContains(t, calls, "systemctl kill")
+	assert.NotContains(t, calls, "systemd-run")
+	assert.NoDirExists(t, f.jailDir(w))
+}
+
+func TestStartRefusesSuspendedWithoutHostKey(t *testing.T) {
+	f := newFixture(t)
+	w := f.suspended(t, 1000, "demo")
+	require.NoError(t, os.Remove(filepath.Join(f.data, "vms", w.ID, "ssh_host_ed25519_key.pub")))
+	refusedResume(t, f, w, "wrong workspace state: workspace has no host key; run hvm rebuild")
+	state, memory := vmm.SnapshotFiles(filepath.Join(f.data, "vms", w.ID))
+	assert.FileExists(t, state)
+	assert.FileExists(t, memory)
+}
+
+func TestStartRefusesSuspendedWithoutDataDisk(t *testing.T) {
+	f := newFixture(t)
+	f.createWithData(t, 1000, "demo", "/home", 10)
+	f.r.show = []string{showActive}
+	w, err := f.m.Start(ctx, 1000, "demo")
+	require.NoError(t, err)
+	w = f.suspend(t, w)
+	require.NoError(t, os.Remove(filepath.Join(f.data, "vms", w.ID, "data.ext4")))
+	refusedResume(t, f, w, "wrong workspace state: data disk is missing; run hvm rebuild")
+	state, memory := vmm.SnapshotFiles(filepath.Join(f.data, "vms", w.ID))
+	assert.FileExists(t, state)
+	assert.FileExists(t, memory)
+	assert.Equal(t, f.cfg.FirecrackerVersion, storeRow(t, f, w.ID).SnapshotFirecracker)
+}

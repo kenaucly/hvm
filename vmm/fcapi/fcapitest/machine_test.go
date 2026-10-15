@@ -2,7 +2,9 @@ package fcapitest_test
 
 import (
 	"context"
+	"errors"
 	"testing"
+	"time"
 
 	"github.com/kenaucly/hvm/vmm/fcapi"
 	"github.com/kenaucly/hvm/vmm/fcapi/fcapitest"
@@ -121,5 +123,37 @@ func TestMachineRefuseLeavesStateAlone(t *testing.T) {
 	c := fcapi.New(m.Socket)
 	m.Refuse("PUT /actions", 400, `{"fault_message":"no kernel"}`)
 	require.EqualError(t, c.Start(ctx), "PUT /actions: firecracker API: status 400: no kernel")
+	assert.Equal(t, "Not started", m.State())
+}
+
+func TestHookRunsOnceAnsweredBeforeTheReply(t *testing.T) {
+	m := fcapitest.NewMachine(t)
+	c := fcapi.New(m.Socket)
+	resume := load
+	resume.ResumeVM = true
+	var seen string
+	m.Hook("PUT /snapshot/load", func() { seen = m.State() })
+	require.NoError(t, c.LoadSnapshot(ctx, resume))
+	assert.Equal(t, "Running", seen, "the state changed before the hook")
+
+	m.Hook("PUT /snapshot/load", nil)
+	seen = ""
+	requireStatus(t, c.LoadSnapshot(ctx, resume), 400)
+	assert.Empty(t, seen, "a removed hook is not called")
+}
+
+func TestHookHoldsARefusalBack(t *testing.T) {
+	m := fcapitest.NewMachine(t)
+	c := fcapi.New(m.Socket)
+	release := make(chan struct{})
+	m.Refuse("PUT /snapshot/load", 400, `{"fault_message":"bad snapshot"}`)
+	m.Hook("PUT /snapshot/load", func() { <-release })
+	short, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer cancel()
+	err := c.LoadSnapshot(short, load)
+	close(release)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	var apiErr *fcapi.APIError
+	assert.False(t, errors.As(err, &apiErr), "no answer reached the client")
 	assert.Equal(t, "Not started", m.State())
 }

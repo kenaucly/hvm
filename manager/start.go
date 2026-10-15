@@ -60,10 +60,13 @@ var agentReadyTimeout = 30 * time.Second
 // workspace is recorded starting, the start runs to the end even if ctx is
 // cancelled: it is bounded, and the VM outlives the request. A failed boot
 // is undone, the workspace is left stopped with the error, prefixed by its
-// stage, as its last error, and that error is returned. A resume that fails
-// before Firecracker loaded the snapshot is undone the same way but leaves
-// the workspace suspended, its snapshot untouched; once the load succeeded
-// the snapshot is spent, and a failure ends as a failed boot does.
+// stage, as its last error, and that error is returned. A stopped workspace
+// whose row still records a snapshot, or that has a <dir>/snapshot, has it
+// dropped before the boot. A resume that fails before Firecracker loaded the
+// snapshot is undone the same way but leaves the workspace suspended, its
+// snapshot untouched; once the load succeeded, or failed in a way that may
+// have let the guest run, the snapshot is spent, and a failure ends as a
+// failed boot does.
 func (m *Manager) Start(ctx context.Context, ownerUID int, name string) (api.Workspace, error) {
 	unlock, err := m.lock(ownerUID, name)
 	if err != nil {
@@ -90,6 +93,11 @@ func (m *Manager) Start(ctx context.Context, ownerUID int, name string) (api.Wor
 	}
 	if err := m.checkBootFiles(w); err != nil {
 		return api.Workspace{}, err
+	}
+	if !resuming {
+		if w, err = m.clearStaleSnapshot(ctx, w); err != nil {
+			return api.Workspace{}, fmt.Errorf("start: %w", err)
+		}
 	}
 	if err := m.st.SetState(ctx, w.ID, store.StateStarting, ""); err != nil {
 		return api.Workspace{}, err
@@ -154,6 +162,24 @@ func (m *Manager) checkSnapshot(w store.Workspace) error {
 	return nil
 }
 
+// clearStaleSnapshot drops the snapshot a stopped w should not have, its
+// row's columns set or a <dir>/snapshot left behind, as a removal or a
+// column write that failed after a resume or a reconcile leaves, and returns
+// the row as it is then. A boot never loads a snapshot, and a stale one
+// would count against the owner's snapshot quota for good. Only the store's
+// error is returned; a removal error is logged.
+func (m *Manager) clearStaleSnapshot(ctx context.Context, w store.Workspace) (store.Workspace, error) {
+	_, err := os.Lstat(vmm.SnapshotDir(m.dir(w.ID)))
+	if !hasSnapshot(w) && err != nil {
+		return w, nil
+	}
+	slog.Info("clearing stale snapshot", "workspace", w.ID)
+	if err := m.dropSnapshot(ctx, w); err != nil {
+		return w, err
+	}
+	return m.st.GetByID(ctx, w.ID)
+}
+
 // checkBootFiles checks, touching nothing, the files any start of w needs:
 // <dir>/ssh_host_ed25519_key.pub and, when the row has a data disk,
 // data.ext4. A missing one is ErrState; another stat error is returned as
@@ -177,18 +203,18 @@ func (m *Manager) checkBootFiles(w store.Workspace) error {
 }
 
 // launch runs the start stages a boot and a resume share: it prepares w's
-// jail, places w's snapshot in it when the row records one, sets up the
-// network, rotates the console log, launches the unit and waits for
-// Firecracker's API. It returns the jail, the network plan and the API
-// client, or the first error prefixed with its stage, and whether the unit
-// was launched by then.
-func (m *Manager) launch(ctx context.Context, r run.Runner, w store.Workspace) (jail *vmm.Jail, plan network.Plan, client *fcapi.Client, launched bool, err error) {
+// jail, places w's snapshot in it when resuming, sets up the network,
+// rotates the console log, launches the unit and waits for Firecracker's
+// API. It returns the jail, the network plan and the API client, or the
+// first error prefixed with its stage, and whether the unit was launched by
+// then.
+func (m *Manager) launch(ctx context.Context, r run.Runner, w store.Workspace, resuming bool) (jail *vmm.Jail, plan network.Plan, client *fcapi.Client, launched bool, err error) {
 	jc := m.jailConfig(w)
 	jail, err = vmm.PrepareJail(jc)
 	if err != nil {
 		return nil, plan, nil, false, fmt.Errorf("prepare jail: %w", err)
 	}
-	if hasSnapshot(w) {
+	if resuming {
 		if err := vmm.PlaceSnapshot(jail, m.dir(w.ID), jc.UID, jc.GID); err != nil {
 			return nil, plan, nil, false, fmt.Errorf("place snapshot: %w", err)
 		}
@@ -241,7 +267,7 @@ func (m *Manager) launch(ctx context.Context, r run.Runner, w store.Workspace) (
 // boot runs w's start stages in order, returning the first error prefixed
 // with its stage, and whether the unit was launched by then.
 func (m *Manager) boot(ctx context.Context, r run.Runner, w store.Workspace) (launched bool, err error) {
-	jail, plan, client, launched, err := m.launch(ctx, r, w)
+	jail, plan, client, launched, err := m.launch(ctx, r, w, false)
 	if err != nil {
 		return launched, err
 	}
@@ -276,12 +302,13 @@ func (m *Manager) boot(ctx context.Context, r run.Runner, w store.Workspace) (la
 // of w's data mount between the probe and the Setup. A successful load
 // spends the snapshot at once: <dir>/snapshot is removed and the row's
 // snapshot columns are cleared, the jail's links keeping the memory file
-// Firecracker maps for the VM's life. It returns the first error prefixed
-// with its stage, whether the unit was launched by then and whether the load
-// had succeeded, after which the guest has run and a failure cannot leave w
-// suspended.
+// Firecracker maps for the VM's life. A failed load after which the guest
+// may have run, as loadMayHaveRun decides, spends it too. It returns the
+// first error prefixed with its stage, whether the unit was launched by then
+// and whether the snapshot was spent, after which the guest may have run and
+// a failure cannot leave w suspended.
 func (m *Manager) resume(ctx context.Context, r run.Runner, w store.Workspace) (launched, spent bool, err error) {
-	jail, _, client, launched, err := m.launch(ctx, r, w)
+	jail, _, client, launched, err := m.launch(ctx, r, w, true)
 	if err != nil {
 		return launched, false, err
 	}
@@ -295,7 +322,14 @@ func (m *Manager) resume(ctx context.Context, r run.Runner, w store.Workspace) (
 	})
 	cancel()
 	if err != nil {
-		return true, false, fmt.Errorf("restore: %w", err)
+		err = fmt.Errorf("restore: %w", err)
+		if !m.loadMayHaveRun(ctx, w, err) {
+			return true, false, err
+		}
+		if serr := m.spendSnapshot(ctx, w); serr != nil {
+			err = errors.Join(err, fmt.Errorf("spend snapshot: %w", serr))
+		}
+		return true, true, err
 	}
 	if err := m.spendSnapshot(ctx, w); err != nil {
 		return true, true, fmt.Errorf("spend snapshot: %w", err)
@@ -310,6 +344,29 @@ func (m *Manager) resume(ctx context.Context, r run.Runner, w store.Workspace) (
 		return true, true, fmt.Errorf("agent: %w", err)
 	}
 	return true, true, nil
+}
+
+// loadMayHaveRun reports whether the guest of w may have run from its
+// snapshot although the load failed with err. A fault reply means
+// Firecracker refused the load, so the guest never ran. Any other failure,
+// a timeout or a lost connection, leaves it open, and w's Firecracker is
+// asked: only "Not started" says the guest never ran; any other state, or no
+// answer, counts as run, as Reconcile counts an interrupted resume. The
+// decision is logged.
+func (m *Manager) loadMayHaveRun(ctx context.Context, w store.Workspace, err error) bool {
+	var apiErr *fcapi.APIError
+	if errors.As(err, &apiErr) {
+		return false
+	}
+	state, serr := m.instanceState(ctx, w)
+	if serr == nil && state == "Not started" {
+		slog.Warn("snapshot load failed before the guest ran; keeping the snapshot",
+			"workspace", w.ID, "instance_state", state, "err", err)
+		return false
+	}
+	slog.Warn("snapshot load failed and the guest may have run; spending the snapshot",
+		"workspace", w.ID, "instance_state", state, "state_err", serr, "err", err)
+	return true
 }
 
 // clocksourcePath is the host's current clocksource, read by

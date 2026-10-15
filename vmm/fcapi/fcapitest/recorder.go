@@ -6,6 +6,7 @@ package fcapitest
 
 import (
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -33,6 +34,7 @@ type Server struct {
 	mu      sync.Mutex
 	reqs    []Request
 	refused map[string]answer // by request line, see Refuse
+	hooks   map[string]func() // by request line, see Hook
 
 	// The machine's state, kept only by a Server from NewMachine.
 	state      string
@@ -87,18 +89,51 @@ func start(t testing.TB, h func(s *Server, w http.ResponseWriter, r *http.Reques
 		s.mu.Lock()
 		s.reqs = append(s.reqs, req)
 		a, refused := s.refused[req.Line()]
+		hook := s.hooks[req.Line()]
 		s.mu.Unlock()
-		if refused {
-			w.WriteHeader(a.status)
-			_, _ = io.WriteString(w, a.body)
+		reply := func(w http.ResponseWriter) {
+			if refused {
+				w.WriteHeader(a.status)
+				_, _ = io.WriteString(w, a.body)
+				return
+			}
+			h(s, w, r, req.Body)
+		}
+		if hook == nil {
+			reply(w)
 			return
 		}
-		h(s, w, r, req.Body)
+		// Answer into a buffer, so that the hook runs once the answer,
+		// and any change of state, is made and before the client sees it.
+		buf := httptest.NewRecorder()
+		reply(buf)
+		hook()
+		maps.Copy(w.Header(), buf.Header())
+		w.WriteHeader(buf.Code)
+		_, _ = w.Write(buf.Body.Bytes())
 	}))
 	srv.Listener = ln
 	srv.Start()
 	t.Cleanup(srv.Close)
 	return s
+}
+
+// Hook makes every later request whose Line equals line call fn after it is
+// answered, as Refuse says or as usual, including any change to a machine's
+// state, and before the answer is sent, so a test can act at the moment the
+// request is handled or hold its answer back. fn runs outside the server's
+// lock. A nil fn removes the hook.
+func (s *Server) Hook(line string, fn func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if fn == nil {
+		delete(s.hooks, line)
+		return
+	}
+	if s.hooks == nil {
+		s.hooks = make(map[string]func())
+	}
+	s.hooks[line] = fn
 }
 
 // Lines returns every recorded request as "METHOD /path", in arrival order.
