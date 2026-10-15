@@ -13,13 +13,13 @@ go build ./... && go vet ./... && test -z "$(gofmt -l .)"   # what CI runs first
 go test -race ./...                       # full suite; runs without root, KVM or Docker (such tests skip)
 go test -race -short ./...                # skips TestRelease, which cross-builds seven binaries
 go test ./manager -run TestStart -v       # one test
-go test -count=1 ./scripts                # the shell-script tests; -count=1 after editing a script
+go test ./scripts                         # the shell-script tests; add -count=1 to run them again unchanged
 sh scripts/release.sh vtest               # pack a release into dist/ (DIST=... to redirect)
 sudo scripts/install.sh                   # build from source and (re)start hvmd on this host
 sudo scripts/fetch-firecracker.sh && sudo scripts/fetch-kernel.sh   # Firecracker v1.17.0 and the guest kernel
 ```
 
-Tests that need root, `mkfs.ext4`, a pty, `setsid`, vsock or `bash` skip themselves with a message; `go test ./scripts` runs the shell tests through a Go harness and the Go test cache does not see script edits, hence `-count=1`. `scripts/install-release.sh` (shipped in the release archive as `install.sh`) modifies `/opt`, `/etc` and systemd: only ever run it with `--check` in development.
+Tests that need root, `mkfs.ext4`, a pty, `setsid`, vsock or `bash` skip themselves with a message; `go test ./scripts` runs the shell tests through a Go harness; the tests stat the scripts, and `TestRelease` the sources it packs, so an edit invalidates the Go test cache, and `-count=1` is only for running them again unchanged, as when chasing a flake. `scripts/install-release.sh` (shipped in the release archive as `install.sh`) modifies `/opt`, `/etc` and systemd: only ever run it with `--check` in development.
 
 End-to-end checks are the numbered smoke checks in the README, run on a KVM host with Docker after `sudo scripts/install.sh`; `hvm create -f examples/ubuntu/hvm.yaml` is the standard workspace. A release is cut by pushing a `v*` tag: `.github/workflows/release.yml` runs the checks, `scripts/release.sh` and `gh release create`.
 
@@ -33,7 +33,7 @@ End-to-end checks are the numbered smoke checks in the README, run on a KVM host
 
 **Guest sessions.** `agent/wire` is the frame protocol (protocol 4) between hvmd and `hvm-agent`; `guest` is hvmd's side of the vsock link; `agent` runs the sessions inside the guest: exec with or without a pty, stdin credits, `Connect` sessions that pipe bytes to a loopback port, and `Setup`, which mounts the data disk and writes the workspace's secrets under `/run/hvm` at every start. `hvm exec` upgrades an HTTP connection to an exec session; `hvm ssh` runs the system `ssh` with `hvm dial-guest` as its `ProxyCommand`, which upgrades to a connect session to the guest's sshd on port 22. Pre-existing workspaces built by an older agent are refused at start; they are rebuilt with `hvm rebuild`.
 
-**Remote contexts.** `contexts` stores named hosts in `~/.config/hvm/contexts.yaml`; `tunnel` reaches a remote hvmd by running `hvm dial-stdio` on the host over the system `ssh`, one ssh session per command. `hvm ssh` and `hvm forward` hand over to the system `ssh` themselves, with `hvm dial-guest` as the `ProxyCommand`, so through a context they ride the same tunnel. The CLI's `endpoint` resolution picks `--socket`, `--context`, their environment variables or the current context; an explicit flag beats the other's variable.
+**Remote contexts.** `contexts` stores named hosts in `~/.config/hvm/contexts.yaml`; `tunnel` reaches a remote hvmd by running `hvm dial-stdio` on the host over the system `ssh`, one ssh session per command. `hvm ssh` and `hvm forward` hand over to the system `ssh` themselves, with `hvm dial-guest` as the `ProxyCommand`, so through a context each opens its own ssh session to the host through `tunnel`, from that `ProxyCommand`. The CLI's `endpoint` resolution picks `--socket`, `--context`, their environment variables or the current context; an explicit flag beats the other's variable.
 
 **Host commands.** `internal/run` is the single seam through which HVM executes host commands (`docker`, `nft`, `ip`, `systemctl`, `mkfs`, `tar`). Tests inject `run.Fake` with scripted outputs; `vmm/fcapi/fcapitest` fakes the Firecracker API and `guest/guesttest` fakes the agent's vsock socket, so `manager` tests exercise the whole start path without a VM.
 

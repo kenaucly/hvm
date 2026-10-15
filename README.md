@@ -116,19 +116,96 @@ user the context logs in as.
 The `data` key opts the workspace into a persistent data disk with `mount`,
 default `/home`, and `size_gib`, default 10, so `data: {}` takes both
 defaults; without the key there is none. The mount must be an absolute path
-outside the directories the image owns, such as `/etc`, `/usr` or `/tmp`. The
-disk is seeded from what the image has at that directory once, when it is
-made, at create or at the rebuild that adds the key, and never again: a later
-`hvm rebuild` makes a new root disk from a fresh build and keeps the data disk
-as it is, and a changed `mount` only moves where the same disk appears. A
-user added to the Dockerfile after the data disk was seeded has no home
-directory on it; create it by hand in the guest. `hvm rebuild` and
-`hvm resize` act on the stopped workspace the YAML's `name` picks, and
-neither starts it. Rebuild applies every change in
-the YAML and streams its build as create does; resize applies the vCPUs,
-memory, DNS, mount and disk sizes without a build, in seconds, and refuses a
-YAML that adds a data disk with `hvm.yaml adds a data disk; run hvm rebuild`.
-`hvm ls` shows DISK as `10+20 GiB` for a workspace with a data disk.
+outside the directories the image owns, such as `/etc`, `/usr`, `/tmp` or
+`/var/run`, a symlink into `/run`. The disk is seeded from what the image has
+at that directory once, when it is made, at create or at the rebuild that
+adds the key, and never again: a later `hvm rebuild` makes a new root disk
+from a fresh build and keeps the data disk as it is, and a changed `mount`
+only moves where the same disk appears. Every rebuild checks the new image's
+mount path as create does, failing with
+`data mount /home is not a directory in the image` before any disk is made
+when it is a file or a symlink there, and leaves that directory empty in the
+new root disk, so nothing hides under the mounted data disk. A user added to
+the Dockerfile after the data disk was seeded has no home directory on it;
+create it by hand in the guest. `hvm rebuild` and `hvm resize` act on the
+stopped workspace the YAML's `name` picks, and neither starts it. Rebuild
+applies every change in the YAML and streams its build as create does;
+resize applies the vCPUs, memory, DNS, mount and disk sizes without a build
+and without reading the build context or the Dockerfile, in seconds, and
+refuses a YAML that adds a data disk with
+`hvm.yaml adds a data disk; run hvm rebuild`. A workspace whose `data.ext4`
+is missing on the host refuses `hvm start` and `hvm resize` with
+`wrong workspace state: data disk is missing; run hvm rebuild`; the rebuild
+seeds a new data disk from the image. `hvm ls` shows DISK as `10+20 GiB` for
+a workspace with a data disk.
+
+`hvm start` returns once the guest agent has answered and the guest's sshd
+accepts a connection through it, within 30 s, so a `running` workspace takes
+`hvm ssh` at once; a command run right after it may find the network still
+coming up. An image whose sshd never answers fails the start with
+`agent: sshd did not answer within 30s`. The agent mounts a data disk and
+writes the secrets before that, so nobody logs in before they are there; a
+mount or a write that fails ends the start with
+`agent: setup failed: <message>`, and an agent that never answers the setup
+with `agent: setup did not answer within 30s`. `exec` runs the command
+without a terminal unless `-t` is given, which needs a terminal on `hvm`'s
+stdin and stdout. The command's flags are never parsed by `hvm` because `--`
+is required; `hvm` exits with the command's code, 125 when the agent refuses
+the command, the connection to the guest is lost or the stream breaks the
+protocol, 1 for any error before the stream starts, 2 for a usage error, 130
+silently when interrupted.
+
+`hvm ssh` logs into a running workspace with the system `ssh`, which must be
+on PATH, through `hvm dial-guest` as its `ProxyCommand`: the guest's sshd
+listens on its loopback only and is reached through the agent, never over the
+network. The first run fetches the owner's key from hvmd into
+`~/.config/hvm/ssh/<context>/id_ed25519`, `<context>` being `default` for the
+local daemon; delete the file to fetch it again. Every run rewrites the
+workspace's line in `~/.config/hvm/ssh/known_hosts` with its host key, so a
+re-created workspace just works and ssh never asks whether to trust a host;
+the rewrite holds a lock on `known_hosts.lock` beside it, so runs started
+together keep each other's lines. Under `--owner UID` the directory and the
+alias carry the uid: `~/.config/hvm/ssh/default_1000/id_ed25519` and
+`demo.default_1000.hvm`. The login user is `--user`, else the context's
+`user`, else the image's `USER`, else root; `hvm exec` without `--user` runs
+as the image's `USER` too. Terminal handling and the exit code are ssh's,
+255 on a connection failure; an error before ssh runs, such as
+`hvm: workspace is stopped`, exits 1. `hvm ssh-config [NAME...]` prints a
+`~/.ssh/config` stanza for the alias `NAME.<context>.hvm` of each named
+workspace, or of every one when none is named, after writing the same files;
+it writes absolute paths, hvm's and a relative `--socket` included, and pins
+the context in the `ProxyCommand`, so the stanza works from an editor
+whatever its environment. Both pass the key as `IdentityFile` and escape the
+paths they give ssh, a `%` doubled and a path with a space quoted, so a home
+directory holding either works. Both refuse a login user containing
+whitespace or a control character and a host key containing a line break
+before touching any file; `ssh-config` skips such a workspace, as it does one
+without a host key, and exits 1 after printing the others.
+
+### Port forwarding
+
+Port forwarding rides the same path as `hvm ssh`:
+`hvm forward demo 8080:3000` runs `ssh -N` through the same `ProxyCommand`,
+keys and login user, so the laptop's `127.0.0.1:8080` reaches the guest's
+`127.0.0.1:3000` until Ctrl-C. Each SPEC is one port, `PORT` for the same
+number on both ends or `LOCAL:REMOTE`, and a command takes several; both
+ends listen and connect on loopback only. `-R` turns every SPEC of the
+command around: `hvm forward -R demo 5432` lets the guest's `127.0.0.1:5432`
+reach a database on the laptop's `127.0.0.1:5432`, and `5432:15432` makes
+guest port 5432 reach laptop port 15432; run two commands to forward both
+ways. Arguments after `--` go to ssh after the host, as with `hvm ssh`, so
+ssh's own `-L` and `-R` forms, with a bind address or a Unix socket, stay
+available. Only ssh options are useful after `--`; a command word there is
+ignored because ssh runs with `-N`. A forward holds one connect session
+under `--max-sessions`, as an `hvm ssh` does, and one ssh session to the
+host through a context. hvm prints one
+`forwarding 127.0.0.1:8080 to demo:3000` line per SPEC on stderr and hands
+over to ssh, whose exit status is the command's: a port already in use makes
+ssh fail at once. A bad SPEC, such as `1:2:3`, `+8080` or port 0, or a
+stopped workspace exits 1 before ssh runs. The `ssh-config` stanzas give an
+editor's remote-SSH the same forwarding through its own settings.
+
+### Secrets
 
 The `secrets` key lists the secrets a workspace needs by name; `hvm.yaml`
 never holds a value, so it stays fit to commit and share:
@@ -200,9 +277,12 @@ laptop and resolves nothing. Values change only when `hvm create`,
 `secrets of demo updated` and, when the workspace is running, `delivered`
 once the guest has the new set; a stopped workspace gets it at its next
 start, and a running one that does not take it fails the command with
-`hvm: secrets stored; delivery failed: <message>; they apply at the next start`.
-`hvm resize` leaves secrets alone. `hvm inspect` lists the names and export
-flags under `secrets`; no command shows a value.
+`hvm: secrets stored; delivery failed: <message>; they apply at the next start`,
+or, when it still runs an agent older than hvmd's, with
+`secrets stored; the guest agent is too old to take them; stop the workspace and run hvm rebuild`.
+`hvm resize` takes no `--secrets`, reads no secrets file and leaves the
+stored secrets alone. `hvm inspect` lists the names and export flags under
+`secrets`; no command shows a value.
 
 In the guest each secret is the file `/run/hvm/secrets/NAME`, mode 0400 and
 owned by the default user, root when the image sets no `USER`, on a tmpfs
@@ -211,74 +291,24 @@ go to `/run/hvm/env` as `export NAME='value'` lines; that file is root's,
 with the default user's group and mode 0440, so the user can read it but not
 change it. `/etc/profile.d/hvm-secrets.sh` sources it in the login shells of
 root and the default user, `hvm ssh` and an editor's remote terminal among
-them, and `hvm exec` gets the variables as root or as the default user,
-mirroring the file's mode, and not as another user, so
+them, and `hvm exec` gets the variables as root or a member of the env
+file's group, mirroring the file's mode, and not as another user, so
 `hvm exec --user nobody` sees no secret. A non-login shell, such as
 `hvm ssh demo -- cmd` or a service's, sees them only through `bash -l` or by
-sourcing `/run/hvm/env` itself; a shell already open keeps the values it
-had at login after a rotation, while the files change at once; and a shell that does not read `/etc/profile.d`, such as fish, sources
-the file in its own config. A default user whose primary group is shared,
-such as `users`, lets the other members of that group read `/run/hvm/env`;
-Debian and Ubuntu give each user a group of its own.
+sourcing `/run/hvm/env` itself; a shell already open keeps the values it had
+at login after a rotation, while the files change at once; and a shell that
+does not read `/etc/profile.d`, such as fish, sources the file in its own
+config. A default user whose primary group is shared, such as `users`, lets
+the other members of that group read `/run/hvm/env`; Debian and Ubuntu give
+each user a group of its own.
 
-`hvm start` returns once the guest agent has answered and the guest's sshd
-accepts a connection through it, within 30 s, so a `running` workspace takes
-`hvm ssh` at once; a command run right after it may find the network still
-coming up. An image whose sshd never answers fails the start with
-`agent: sshd did not answer within 30s`. The agent mounts a data disk and
-writes the secrets before that, so nobody logs in before they are there; a
-mount or a write that fails ends the start with
-`agent: setup failed: <message>`, and an agent that never answers the setup
-with `agent: setup did not answer within 30s`. `exec` runs the command
-without a terminal unless `-t` is given, which needs a terminal on `hvm`'s
-stdin and stdout. The command's flags are never parsed by `hvm` because `--`
-is required; `hvm` exits with the command's code, 125 when the agent refuses
-the command, the connection to the guest is lost or the stream breaks the
-protocol, 1 for any error before the stream starts, 2 for a usage error, 130
-silently when interrupted.
-
-`hvm ssh` logs into a running workspace with the system `ssh`, which must be
-on PATH, through `hvm dial-guest` as its `ProxyCommand`: the guest's sshd
-listens on its loopback only and is reached through the agent, never over the
-network. The first run fetches the owner's key from hvmd into
-`~/.config/hvm/ssh/<context>/id_ed25519`, `<context>` being `default` for the
-local daemon; delete the file to fetch it again. Every run rewrites the
-workspace's line in `~/.config/hvm/ssh/known_hosts` with its host key, so a
-re-created workspace just works and ssh never asks whether to trust a host.
-Under `--owner UID` the directory and the alias carry the uid:
-`~/.config/hvm/ssh/default_1000/id_ed25519` and `demo.default_1000.hvm`. The
-login user is `--user`, else the context's `user`, else the image's `USER`,
-else root; `hvm exec` without `--user` runs as the image's `USER` too.
-Terminal handling and the exit code are ssh's, 255 on a connection failure;
-an error before ssh runs, such as `hvm: workspace is stopped`, exits 1.
-`hvm ssh-config [NAME...]` prints a `~/.ssh/config` stanza for the alias
-`NAME.<context>.hvm` of each named workspace, or of every one when none is
-named, after writing the same files; it writes absolute paths, hvm's
-included, and pins the context in the `ProxyCommand`, so the stanza works
-from an editor whatever its environment. Both refuse a login user containing
-whitespace or a control character and a host key containing a line break
-before touching any file; `ssh-config` skips such a workspace, as it does one
-without a host key, and exits 1 after printing the others.
-
-Port forwarding rides the same path: `hvm forward demo 8080:3000` runs
-`ssh -N` through the same `ProxyCommand`, keys and login user as `hvm ssh`,
-so the laptop's `127.0.0.1:8080` reaches the guest's `127.0.0.1:3000` until
-Ctrl-C. Each SPEC is one port, `PORT` for the same number on both ends or
-`LOCAL:REMOTE`, and a command takes several; both ends listen and connect on
-loopback only. `-R` turns every SPEC of the command around:
-`hvm forward -R demo 5432` lets the guest's `127.0.0.1:5432` reach a
-database on the laptop's `127.0.0.1:5432`, and `5432:15432` makes guest port
-5432 reach laptop port 15432; run two commands to forward both ways.
-Arguments after `--` go to ssh after the host, as with `hvm ssh`, so ssh's
-own `-L` and `-R` forms, with a bind address or a Unix socket, stay
-available. Only ssh options are useful after `--`; a command word there is
-ignored because ssh runs with `-N`. A forward holds one connect session under `--max-sessions`, as
-an `hvm ssh` does, and one ssh session to the host through a context. hvm
-prints one `forwarding 127.0.0.1:8080 to demo:3000` line per SPEC on stderr
-and hands over to ssh, whose exit status is the command's: a port already in
-use makes ssh fail at once. A bad SPEC, such as `1:2:3` or port 0, or a
-stopped workspace exits 1 before ssh runs. The `ssh-config` stanzas give an
-editor's remote-SSH the same forwarding through its own settings.
+The agent reads `/run/hvm/env` again for every `hvm exec`. A line it cannot
+parse there, such as one root added by hand, costs only that variable: the
+agent skips from it to the next line starting with `export `, gives the
+command the variables it could read, and logs a warning naming the line in
+its journal, `journalctl -u hvm-agent`, as
+`msg="env file" path=/run/hvm/env line=2`. The next start or `hvm secrets`
+writes the file afresh.
 
 ## Use from a laptop
 
@@ -314,7 +344,14 @@ Download or rebuild the laptop's `hvm` whenever the host is upgraded: hvmd
 refuses an older one at the exec upgrade.
 Contexts live in `~/.config/hvm/contexts.yaml` (`$XDG_CONFIG_HOME/hvm/` when
 set). The URL may carry a port (`ssh://me@box:2222`); identities, jump hosts
-and anything else belong in `~/.ssh/config` under a host alias.
+and anything else belong in `~/.ssh/config` under a host alias. A field of
+`contexts.yaml` this hvm does not know, one a newer hvm wrote or a typo in a
+context entry, is named by its path, such as `theme` or
+`contexts.box.color`, ignored with a warning on stderr and kept:
+`hvm: contexts file PATH: ignoring unknown fields: theme`. `hvm context add`,
+`use` and `rm` refuse to rewrite such a file, with
+`hvm: contexts file PATH: fields this hvm does not know: theme; upgrade hvm to change contexts`,
+so an older hvm never drops what a newer one wrote.
 
 Each command opens one ssh session, which runs `hvm dial-stdio` on the host to
 reach `/run/hvm/hvmd.sock` (`context add --socket PATH` names another). To pay
@@ -340,8 +377,8 @@ sshd's PATH gives `hvm: hvm is not installed on box`.
   0644 `.pub`, all root's): the owner's ssh key, generated on first use,
   handed to the owner through the API and never removed.
 - `/var/lib/hvm/vms/<id>/` (0700): `rootfs.ext4`, `data.ext4` when the
-  workspace has a data disk, and `console.log` (all 0600,
-  the log holding the latest boot with the previous one in `console.log.1`),
+  workspace has a data disk, and `console.log` (all 0600, the log holding
+  the latest boot with the previous one in `console.log.1`),
   `ssh_host_ed25519_key` and `.pub` (the guest's host key),
   `firecracker.log` (copied out of the jail when the VM stops) and `build/`
   while a create or a rebuild runs.
@@ -360,10 +397,11 @@ sshd's PATH gives `hvm: hvm is not installed on box`.
   `-i hvm+ -j ACCEPT` and
   `-o hvm+ -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT`.
 - One Docker image per workspace, `hvm/<uid>/<name>:user`, removed with it,
-  each with `/usr/local/sbin/hvm-agent` and `hvm-agent.service` enabled, and
+  each with `/usr/local/sbin/hvm-agent` and `hvm-agent.service` enabled;
   `openssh-server` listening on the guest's loopback only, with the
   workspace's host key and the owner's key under
-  `/etc/ssh/authorized_keys.d/`, and `/etc/profile.d/hvm-secrets.sh`.
+  `/etc/ssh/authorized_keys.d/`; and `/etc/profile.d/hvm-secrets.sh`, which
+  sources the exported secrets in login shells.
 
 Phase 1 left `/var/lib/hvm-spike` and `hvm-build/*` images behind; nothing
 uses them any more and they can be deleted by hand.
@@ -383,6 +421,15 @@ restarts ends with `connection to guest lost`; the VM keeps running, and so
 does the command until the agent sees the dropped connection and terminates
 it. On `hvm stop` the agent closes its sessions before the commands end, so an
 `hvm exec` in flight always ends with `connection to guest lost`.
+
+A VM that outlives `hvm stop`'s kill fails the stop with
+`hvm: stop: hvm-vm-<id>.service: unit still active after kill` and is
+recorded `stopped` with last error `still active after kill`. Until its unit
+is gone, `hvm start`, `hvm rebuild`, `hvm resize` and `hvm rm` refuse it
+before any other check, as in
+`hvm: start: hvm-vm-<id>.service: unit still active after kill`, so nothing
+touches disks the VM may still write; the first of them after that releases
+its jail and tap, clears the last error and goes on.
 
 ## Smoke checks
 
@@ -447,9 +494,9 @@ repository root:
 19. Killing the CLI during `hvm exec -t demo -- bash` with `sleep 100` running
     at its prompt leaves neither `bash` nor `sleep` in the guest:
     `hvm exec demo -- pgrep -x sleep` exits 1 within 3 s.
-20. `rm -rf /tmp/hvm-data && cp -r examples/ubuntu /tmp/hvm-data && cd /tmp/hvm-data`,
-    `hvm rm --force demo` if it exists, and uncomment the `data` block of
-    `hvm.yaml` with `size_gib: 2`; then
+20. `rm -rf /tmp/hvm-data && cp -r examples/ubuntu /tmp/hvm-data`,
+    `cd /tmp/hvm-data`, `hvm rm --force demo` if it exists, and uncomment
+    the `data` block of `hvm.yaml` with `size_gib: 2`; then
     `GITHUB_TOKEN=x hvm create -f hvm.yaml`, `hvm start demo`,
     `hvm exec demo -- touch /home/kept`, `hvm stop demo`, add
     `RUN apt-get update && apt-get install -y sl` to `Dockerfile.hvm`,
@@ -479,6 +526,33 @@ repository root:
     prints `y`.
 25. With `GITHUB_TOKEN` unset in the shell, `hvm stop demo; hvm start demo`,
     and the `cat` of check 23 still prints `y`.
+26. In `/tmp/hvm-data` from check 20, `hvm stop demo`, then
+    `sudo ls -l --time-style=full-iso /var/lib/hvm/vms/<id>/` with the `id`
+    of `hvm inspect demo`; append `RUN rm -rf /home && ln -s /srv /home` to
+    `Dockerfile.hvm`, and `GITHUB_TOKEN=x hvm rebuild -f hvm.yaml` streams the
+    build, then fails with
+    `hvm: invalid request: data mount /home is not a directory in the image`
+    and exit 1; the same `ls` shows `rootfs.ext4` and `data.ext4` with their
+    times unchanged, and `hvm start demo` still starts the workspace.
+27. `hvm stop demo`, delete the line check 26 added to `Dockerfile.hvm`,
+    `GITHUB_TOKEN=x hvm rebuild -f hvm.yaml` and `hvm start demo`; then
+    `hvm exec demo -- unshare -m sh -c 'umount /home && ls -A /home'` prints
+    nothing and exits 0: the rebuilt root disk has an empty `/home` under the
+    data disk, while `hvm exec demo -- ls /home` still lists `kept`.
+28. `hvm exec demo -- sh -c 'echo garbage >> /run/hvm/env'`, as root since
+    the example sets no `USER`; `hvm exec demo -- printenv GITHUB_TOKEN`
+    still prints `x`, and
+    `hvm exec demo -- journalctl -u hvm-agent --no-pager | grep 'env file'`
+    shows `msg="env file" path=/run/hvm/env line=2`.
+    `GITHUB_TOKEN=x hvm secrets -f hvm.yaml` writes the file afresh.
+29. A second workspace: `rm -rf /tmp/hvm-b && cp -r examples/ubuntu /tmp/hvm-b`,
+    change `name: demo` to `name: demo2` in `/tmp/hvm-b/hvm.yaml`,
+    `GITHUB_TOKEN=x hvm create -f /tmp/hvm-b/hvm.yaml` and
+    `hvm start demo2`. Then `rm ~/.config/hvm/ssh/known_hosts`, and in
+    `hvm ssh demo -- true </dev/null & hvm ssh demo2 -- true; wait` both
+    exit 0 with no host key warning, and `~/.config/hvm/ssh/known_hosts`
+    holds two lines, for `demo.default.hvm` and `demo2.default.hvm`. Repeat
+    it a few times; `hvm rm --force demo2` undoes it.
 
 ## Measured boot time
 
@@ -506,7 +580,10 @@ Measured in phase 1 on the development KVM host (Firecracker v1.17.0, kernel
 - Workspaces created before phase 4a-2 have no ssh host key; `hvm rebuild`
   gives them one, after which they start.
 - Disks only grow: `hvm rebuild` and `hvm resize` refuse a smaller `disk_gib`
-  or `size_gib`, and a YAML that drops `data`.
+  or `size_gib`, a `size_gib` below what `data.ext4` has on disk after an
+  interrupted resize, as in
+  `data.ext4 is 25 GiB on disk; refusing to shrink it to 22 GiB`, and a YAML
+  that drops `data`. A rebuild refuses the second before its build.
 - A successful `hvm rebuild` leaves the previous image on the host, untagged,
   until `docker image prune` removes it; HVM does not.
 - A numeric `USER`, such as `USER 1001`, is resolved to its name with
@@ -517,7 +594,10 @@ Measured in phase 1 on the development KVM host (Firecracker v1.17.0, kernel
 - Guests reach the host only through `hvm forward -R`, which lets a guest
   port reach a laptop port; nothing else on the host is reachable from a
   guest.
-- Quotas are host-wide per user; there is no per-user override.
+- Quotas are host-wide per user; there is no per-user override. Quota
+  checks run one at a time across the host, and a rebuild or resize keeps
+  its turn while it checks and grows a disk, so another user's create can
+  wait those seconds.
 - `hvm secrets` resolves again from the YAML and the secrets file on the
   machine it runs on; hvmd stores values, not sources, so there is no
   re-resolve from stored sources.

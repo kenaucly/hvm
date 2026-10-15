@@ -3,8 +3,9 @@
 This manual covers HVM through phase 4b: build, run, `hvm exec`, `hvm ssh`,
 remote contexts, data disks, port forwarding and secrets. It installs
 `hvmd`, the root daemon, on one Linux host, and the `hvm` command on that
-host and optionally on your laptop. The README in the repository describes how to use HVM once
-it is installed; this manual stops at a working first workspace.
+host and optionally on your laptop. The README in the repository describes
+how to use HVM once it is installed; this manual stops at a working first
+workspace.
 
 Re-creating a workspace discards everything inside it. A workspace whose
 `hvm.yaml` declares a `data` disk keeps that disk across `hvm rebuild`, which
@@ -377,8 +378,8 @@ A workspace built by an older agent does not start after the upgrade:
 `hvm start` fails with `agent: protocol N not supported; run hvm rebuild`.
 One that was running during the upgrade stays `running`, but every exec and
 ssh fails with `guest unreachable: protocol N not supported; run hvm rebuild`
-until it is stopped, rebuilt and started. Workspaces created before phase 4a-2 also have no ssh
-host key: `hvm start` fails at once with
+until it is stopped, rebuilt and started. Workspaces created before phase
+4a-2 also have no ssh host key: `hvm start` fails at once with
 `wrong workspace state: workspace has no host key; run hvm rebuild`. In both
 cases run `hvm rebuild -f hvm.yaml` on the stopped workspace, with the YAML it
 was created from; the rebuild bakes the current agent and gives it a host key

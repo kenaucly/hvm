@@ -17,6 +17,7 @@ earlier phases parked. Update it when a phase starts or ends.
 | 4a | Interactive shell: PTY exec, `hvm ssh`, guest user convention | Done 2026-10-13 |
 | 4b-1 | Durable disks: data disk, rebuild, resize | Done 2026-10-14 |
 | 4b-2 | Runtime: port forwarding, secrets | Done 2026-10-14 |
+| 4c | Consolidation of the follow-ups parked by the 3 to 4b-2 reviews | Done 2026-10-15 |
 | 5 | Later: snapshots, egress policies, `devcontainer.json`, prebuilt bases, multi-host | Not started |
 
 Each phase gets its own design spec under `docs/superpowers/specs/` and plan
@@ -132,6 +133,39 @@ and the exported ones reach login shells through `/etc/profile.d` and every
 
 Port forwarding rides the system ssh through `hvm forward`, one ssh session
 per command as `hvm ssh`, so yamux inside `dial-stdio` is not needed.
+
+### 4c: consolidation
+
+Done; spec at
+`docs/superpowers/specs/2026-10-15-phase4c-consolidation-design.md`, plan at
+`docs/superpowers/plans/2026-10-15-phase4c-consolidation.md`. 4c closed every
+follow-up the reviews of phases 3, 4a-1, 4a-2, release packaging, 4b-1 and
+4b-2 parked, with no new feature and the agent still at protocol 4, so a
+workspace built by v0.2.0 starts without a rebuild. Start, Rebuild and
+Resize release or refuse a stuck workspace before anything else; a rebuild
+with a data disk checks and empties the new image's mount path, refuses a
+data size below the file on disk before its build, and checks the quota
+again before it commits, as Resize does before it grows; a missing
+`data.ext4` says to run `hvm rebuild`; `/var/run` and `/var/lock` are
+refused as mount paths. `hvm secrets` to an older agent says to rebuild, the
+agent skips a line of `/run/hvm/env` it cannot parse and logs it,
+`contexts.yaml` is read leniently and written strictly, ssh options escape
+`%` and spaces, `known_hosts` is rewritten under a lock, a relative socket is
+pinned absolute, `hvm resize` takes no `--secrets`, the secrets file is kept
+out of the build context by file identity, and the interrupt grace applies
+only to a remote endpoint without a tty. Two flaky tests were fixed and CI
+moved to actions on Node 24 (README smoke checks 26 to 29).
+
+Closed without a change:
+
+- The agent's Credit write that can stall while the host does not read:
+  shutdown bounds it, as documented in 4a-1.
+- The N+1 reads of `hvm ls`, one host key file and one secrets query per
+  row: ruled acceptable in 4b-2.
+- Frames of up to 2 MiB of every type from both peers: ruled in 4b-2.
+- The old image left untagged after a rebuild: a documented limitation.
+- A failure after `PrepareSeed`'s rename leaving the work tree without its
+  mount directory: callers discard the tree.
 
 ### 5: later
 
