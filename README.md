@@ -474,11 +474,15 @@ nor suspended: a VM whose unit is active and whose Firecracker reports
 `Running` is adopted as running; anything else is killed if needed, cleaned
 up and recorded `stopped` with the reason in `last_error`. A suspended
 workspace has no VM and is left alone. A suspend the restart cut off ends
-`stopped` with `interrupted during suspend`, its partial snapshot removed. A
-resume it cut off before the guest ran goes back to `suspended` with
-`interrupted before restore`, its snapshot kept; one cut off later ends
-`stopped` with `interrupted during restore` and its snapshot removed, since
-the guest may have written to its disks. After a host reboot every workspace
+`stopped` with its partial snapshot removed, with `interrupted during
+suspend` while its unit is still there and `unit not found after restart`
+when the unit is gone, as after a host reboot. A resume the restart cut off
+goes back to `suspended` with `interrupted before restore`, its snapshot
+kept, only when its unit is active and its Firecracker reports
+`Not started`; any other resume, one whose unit was never launched or is
+gone included, ends `stopped` with `interrupted during restore` and its
+snapshot removed, since the guest may have written to its disks. After a
+host reboot every workspace
 comes back `stopped` except the suspended ones, which stay `suspended`; start
 them again with `hvm start`. A suspended workspace resumes after a reboot
 only when the host came back with the same Firecracker and kernel; otherwise
@@ -625,28 +629,31 @@ repository root:
     `~/.config/hvm/ssh/known_hosts` holds two lines, for `demo.default.hvm`
     and `demo2.default.hvm`. Repeat it a few times; `hvm rm --force demo2`
     undoes it.
-30. `hvm exec demo -- sh -c 'sleep 600 & echo $! > /tmp/pid'`, `hvm suspend demo` returns with
-    `hvm ls` showing `suspended`, `systemctl list-units 'hvm-vm-*'` showing none, and
-    `/var/lib/hvm/vms/<id>/snapshot/memory` as large as the VM's memory. `hvm start demo` returns
-    in under 2 s; `hvm exec demo -- sh -c 'kill -0 $(cat /tmp/pid)'` exits 0 and `hvm exec demo -- date`
-    is within a few seconds of the host's.
-31. `hvm exec demo -- sh -c 'echo kept > /home/ubuntu/kept; sync'` (as the image's user with a data disk
-    from check 20), `hvm suspend demo`, `hvm stop demo` prints nothing, `hvm ls` shows `stopped` and
+30. `hvm exec demo -- sh -c 'sleep 600 </dev/null >/dev/null 2>&1 & echo $! > /tmp/pid'`,
+    `hvm suspend demo` returns with `hvm ls` showing `suspended`, `systemctl list-units 'hvm-vm-*'`
+    showing none, and `/var/lib/hvm/vms/<id>/snapshot/memory` as large as the VM's memory.
+    `hvm start demo` returns in under 2 s; `hvm exec demo -- sh -c 'kill -0 $(cat /tmp/pid)'` exits 0
+    and `hvm exec demo -- date` is within a few seconds of the host's.
+31. `hvm exec demo -- sh -c 'echo kept > /home/ubuntu/kept; sync'` with a data disk from check 20,
+    `hvm suspend demo`, `hvm stop demo` prints nothing, `hvm ls` shows `stopped` and
     the `snapshot/` directory is gone; `hvm start demo` boots and `hvm exec demo -- cat /home/ubuntu/kept`
     prints `kept`.
-32. `hvm suspend demo` then `hvm rebuild -f hvm.yaml` and `hvm resize -f hvm.yaml` both print
+32. In `/tmp/hvm-data` from check 20, `hvm suspend demo`, then `GITHUB_TOKEN=x hvm rebuild -f hvm.yaml`
+    and `GITHUB_TOKEN=x hvm resize -f hvm.yaml` both print
     `hvm: wrong workspace state: workspace is suspended; run hvm stop first`; `hvm exec demo -- id`
     prints `hvm: wrong workspace state: workspace is suspended`.
 33. With hvmd restarted with `--max-snapshot-gib 1` and the example's 2048 MiB, `hvm suspend demo`
     prints `hvm: quota exceeded: snapshot_gib: 0 in use, 2 requested, limit 1` and the workspace stays
     `running`; `--max-disk-gib 1` alone, with no snapshot flag, gives the same.
-34. `hvm suspend demo`, then, with the `sqlite3` CLI installed,
+34. With hvmd restarted with its usual flags and the workspace running, after
+    `hvm stop demo; hvm start demo` if check 33's second half left it suspended,
+    `hvm suspend demo`, then, with the `sqlite3` CLI installed,
     `sudo sqlite3 /var/lib/hvm/hvm.db "update workspaces set snapshot_kernel='0.0.0'"`,
     then `hvm start demo` prints `hvm: wrong workspace state: snapshot was taken with firecracker
     <version> on kernel 0.0.0; run hvm stop, then hvm start` and `hvm ls` still shows `suspended`;
     `hvm stop demo` then `hvm start demo` boots.
 35. A workspace left from v0.2.0: `hvm start` prints `hvm: agent: protocol 4 not supported; run hvm rebuild`
-    and one `hvm rebuild -f hvm.yaml` makes it start.
+    and one `GITHUB_TOKEN=x hvm rebuild -f hvm.yaml` makes it start.
 
 ## Measured boot time
 
@@ -684,7 +691,7 @@ Measured in phase 1 on the development KVM host (Firecracker v1.17.0, kernel
   freeze times out in the agent is abandoned with the workspace running, and
   hvmd thaws the mount, but a thaw that does not reach the agent either can
   leave the guest with a frozen data mount, every write to it blocked, until
-  the next `hvm start` or a retry of `hvm suspend`.
+  `hvm stop` then `hvm start`, or a retried `hvm suspend`.
 - Workspaces created before phase 4a-2 have no ssh host key; `hvm rebuild`
   gives them one, after which they start.
 - Disks only grow: `hvm rebuild` and `hvm resize` refuse a smaller `disk_gib`
