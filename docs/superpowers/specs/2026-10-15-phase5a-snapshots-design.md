@@ -29,7 +29,7 @@ Two row states are added to `stopped`, `starting`, `running` and `stopping`: `su
 - **`hvm rm`** removes a suspended workspace as it removes a stopped one.
 - **`hvm rebuild`** and **`hvm resize`** refuse a suspended workspace with `wrong workspace state: workspace is suspended; run hvm stop first`, before any build or grow.
 - **`hvm secrets`** on a suspended workspace stores the values and reports, as for a stopped one, that they apply at the next start.
-- **`hvm exec`**, **`ssh`**, **`forward`** and **`logs -f`** fail on a suspended workspace as they do on a stopped one, `workspace is suspended`.
+- **`hvm exec`**, **`ssh`** and **`forward`** fail on a suspended workspace as they do on a stopped one, `workspace is suspended`. **`hvm logs -f`** ends on a suspended workspace, as it ends on a stopped one.
 
 `hvm suspend` works through a remote context like every other one-request command.
 
@@ -100,10 +100,10 @@ A frozen data mount blocks every write to it in the guest, in `D` state, until t
 
 1. The row must be `running`, else `ErrState`. The quota check runs under `createMu`: the owner's snapshot usage plus this workspace's memory within `Quota.SnapshotGiB`, else `ErrQuota`.
 2. State `suspending`. From here the action runs to the end even if the client goes away, as a start does: `context.WithoutCancel`.
-3. `guest.Freeze(ctx, path, owner, wire.Freeze{Paths})` under `guest.Setup`'s reply timeout. An error ends the suspend: the row goes back to `running` with an empty last error, the error is returned as `freeze: <message>`, and nothing else was touched. An agent of another protocol cannot occur here, since the workspace could not have started.
+3. `guest.Freeze(ctx, path, owner, wire.Freeze{Paths})` under `guest.Setup`'s reply timeout. An error ends the suspend: one best-effort `Thaw` is sent and its error only logged, since the reply timeout can expire after the agent has frozen the mount; the row goes back to `running` with an empty last error, the error is returned as `freeze: <message>`, and nothing else was touched. An agent of another protocol cannot occur here, since the workspace could not have started.
 4. `fcapi.PatchVMState(ctx, "Paused")`, then `fcapi.CreateSnapshot(ctx, fcapi.SnapshotCreate{SnapshotType: "Full", SnapshotPath: vmm.SnapshotStateInJail, MemFilePath: vmm.SnapshotMemoryInJail})`, the paths being `/snapshot/vmstate` and `/snapshot/memory` inside the jail. Before the create, `vmm.PrepareSnapshotDir(j, uid, gid)` makes `root/snapshot/`, 0700, owned by the VM's uid, since Firecracker writes there from inside the chroot; `PrepareJail` does not make it, so a boot's jail is unchanged. The create is bounded by `snapshotTimeout(memoryMiB)`, 60 s plus 10 s per GiB of memory: the memory file is written and fsynced at disk speed (`sync_snapshot_files` is left at its default, true). The pause is bounded by `configureTimeout`.
 5. On success: `killAndWait` on the unit (the VM is paused and its state is on disk; Firecracker has no cleaner exit); then `vmm.TakeSnapshot(j, dir)` moves `vmstate` and `memory` from the jail into `<dir>/snapshot/`, 0700, by rename, or by copy when the jail is on another filesystem, and leaves them 0600 root; then `SetSnapshot(id, m.cfg.FirecrackerVersion, kernelRelease())`, the kernel release from `uname(2)`; then `cleanup` (jail, tap, owner entry, unit reset), then state `suspended` with an empty last error. The order matters: the files leave the jail before `cleanup` removes it, and the row says `suspended` only once everything it implies is true.
-6. On a failure at step 4 or in the move: whatever is in the jail's `snapshot/` and in `<dir>/snapshot/` is removed; if the VM was paused it is resumed in place with `PatchVMState("Resumed")`; `Thaw` is sent; the row goes back to `running` and the stage-prefixed error is returned (`pause: ...`, `snapshot: ...`, `keep snapshot: ...`). If the resume in place or the thaw fails, the VM is killed, cleaned up and recorded `stopped` with the error as its last error, as a failed boot ends.
+6. On a failure at step 4: whatever is in the jail's `snapshot/` and in `<dir>/snapshot/` is removed; if the VM was paused it is resumed in place with `PatchVMState("Resumed")`; `Thaw` is sent; the row goes back to `running` and the stage-prefixed error is returned (`pause: ...`, `snapshot: ...`). If the resume in place or the thaw fails, the VM is killed, cleaned up and recorded `stopped` with the error as its last error, as a failed boot ends. A failure in the move or the `SetSnapshot` of step 5, the `keep snapshot: ...` stage, comes after the kill and cannot resume in place: the partial files are removed, `cleanup` runs and the row is recorded `stopped` with the error as its last error.
 
 While the VM is paused and until the kill, open sessions stall, then end with `connection to guest lost`. The sessions hvmd opens for `Freeze` and `Thaw` are its own and do not count against the owner's session cap, as the `Setup` session does not. A `suspending` row is skipped by `Watch`, which looks at running rows only, so the unit's death at step 5 is not reaped behind the suspend's back.
 
@@ -127,7 +127,7 @@ Failures: before the load answered success, the guest never ran, so the unit is 
 - `Remove` accepts `suspended` as it accepts `stopped`; the directory removal takes the snapshot with it.
 - `Rebuild` and `Resize` fail a `suspended` row with `ErrState` as `wrong workspace state: workspace is suspended; run hvm stop first`, before `releaseStuck`, the preflights and any build or grow.
 - `SetSecrets` on a `suspended` row stores and returns, the running-only delivery being unchanged.
-- `Exec`, `Connect` and `Logs -f` report `workspace is suspended` through the existing `stateError`.
+- `Exec` and `Connect` report `workspace is suspended` through the existing `stateError`. `Logs -f` ends once the row is `suspended` and no bytes remain, as it ends on `stopped`, rather than reporting `workspace is suspended`.
 
 ## Reconcile and Watch
 
@@ -142,7 +142,7 @@ Failures: before the load answered success, the guest never ran, so the unit is 
 
 ## Quota (`manager`)
 
-`Quota.SnapshotGiB` joins the struct. `checkQuota`'s table gains a `snapshot_gib` row whose usage is, over the owner's rows whose snapshot columns are set, which are the `suspended` ones plus one mid-resume, `memory_mib` rounded up to GiB each, and whose request is the suspending workspace's memory rounded up the same way; `Create`, `Rebuild` and `Resize` request 0 for it, so a create is never refused for snapshots. `Suspend` requests only that row: workspaces, vCPUs, memory and disk are already counted for a running workspace. The check runs under `createMu`, so two suspends by one owner cannot both pass with one GiB left; it is a reservation that the row's `suspended` state and columns hold until a resume or a stop clears them.
+`Quota.SnapshotGiB` joins the struct. The check is its own, `checkSnapshotQuota`, rather than a row in `checkQuota`'s table, so `Create`, `Rebuild` and `Resize` never see it and a create is never refused for snapshots. Its usage is, over the owner's other rows whose snapshot columns are set, which are the `suspended` ones plus one mid-resume, and over their other `suspending` rows, `memory_mib` rounded up to GiB each; its request is the suspending workspace's memory rounded up the same way. `Suspend` runs only this check: workspaces, vCPUs, memory and disk are already counted for a running workspace. The check and the write of the `suspending` state run together under `createMu`, so two suspends by one owner cannot both pass with one GiB left: the `suspending` row is the reservation, and the row's `suspended` state and columns hold it until a resume or a stop clears them.
 
 ## Files and trust (`vmm`, `manager`)
 
@@ -173,7 +173,8 @@ with `SnapshotCreate{SnapshotType, SnapshotPath, MemFilePath}` and `SnapshotLoad
 | `hvm suspend` on a workspace that is not running | `wrong workspace state: workspace is <state>` (409) |
 | `hvm suspend` past the snapshot quota | `quota exceeded: snapshot_gib: <n> in use, <m> requested, limit <l>` (403), nothing touched |
 | Agent fails the freeze | `freeze: <message>`, workspace back to `running`, nothing else touched |
-| Pause, create or move fails | `<stage>: <error>`, partial files removed, VM resumed in place and thawed, workspace `running` |
+| Pause or create fails | `<stage>: <error>`, partial files removed, VM resumed in place and thawed, workspace `running` |
+| Move or column write fails after the kill | `keep snapshot: <error>`, partial files removed, cleaned up, `stopped` with the error as last error |
 | Resume in place or thaw fails after that | VM killed, `stopped` with the error as last error |
 | `hvm start` on a suspended workspace, Firecracker or kernel changed | `wrong workspace state: snapshot was taken with firecracker <v> on kernel <k>; run hvm stop, then hvm start` (409), nothing touched |
 | `hvm start`, snapshot files missing | `wrong workspace state: snapshot is missing; run hvm stop, then hvm start` (409) |
@@ -181,7 +182,7 @@ with `SnapshotCreate{SnapshotType, SnapshotPath, MemFilePath}` and `SnapshotLoad
 | `hvm start`, failure after the load succeeded | stage-prefixed error, `stopped` with it as last error, snapshot gone |
 | `hvm start`, thaw refused by the agent | `agent: thaw failed: <message>`, as the row above |
 | `hvm rebuild`, `hvm resize` on a suspended workspace | `wrong workspace state: workspace is suspended; run hvm stop first` (409) |
-| `hvm exec`, `ssh`, `forward`, `logs -f` on a suspended workspace | `workspace is suspended` (409) |
+| `hvm exec`, `ssh`, `forward` on a suspended workspace | `workspace is suspended` (409) |
 | hvmd restarts during a suspend | `stopped`, `interrupted during suspend` |
 | hvmd restarts during a resume, guest never ran | `suspended`, `interrupted before restore` |
 | hvmd restarts during a resume, guest may have run | `stopped`, `interrupted during restore` |

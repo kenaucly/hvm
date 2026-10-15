@@ -70,7 +70,7 @@ Same framing. Two new frames:
 | `Setup` (13) | host → agent | JSON `{"mounts": [{"label": "hvm-data", "path": "/home"}]}` |
 | `Done` (14) | agent → host | none |
 
-`Setup` is a session kind like `Exec` and `Connect`: `Dial`, `Hello`, `Setup`, then `Done` or `Error`, then close. `Hello` announces protocol 3. The exec and connect streams are unchanged, so `hvm-exec/2` and `hvm-connect/1` stay.
+`Setup` is a session kind like `Exec` and `Connect`: `Dial`, `Hello`, `Setup`, then `Done` or `Error`, then close. `Hello` announces protocol 3. The exec and connect streams are unchanged, so `hvm-exec/2` and `hvm-connect/1` stay. Amended in 5a: protocol 5 adds Freeze and Thaw; see 2026-10-15-phase5a-snapshots-design.md.
 
 ## The agent (`agent`, `cmd/hvm-agent`)
 

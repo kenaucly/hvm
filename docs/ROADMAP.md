@@ -18,7 +18,8 @@ earlier phases parked. Update it when a phase starts or ends.
 | 4b-1 | Durable disks: data disk, rebuild, resize | Done 2026-10-14 |
 | 4b-2 | Runtime: port forwarding, secrets | Done 2026-10-14 |
 | 4c | Consolidation of the follow-ups parked by the 3 to 4b-2 reviews | Done 2026-10-15 |
-| 5 | Later: snapshots, egress policies, `devcontainer.json`, prebuilt bases, multi-host | Not started |
+| 5a | Snapshots: suspend and resume | Done 2026-10-15 |
+| 5 | Later: egress policies, `devcontainer.json`, prebuilt bases, multi-host | Not started |
 
 Each phase gets its own design spec under `docs/superpowers/specs/` and plan
 under `docs/superpowers/plans/` before implementation.
@@ -173,12 +174,50 @@ under the lock, grow outside it, and on a failed grow write back what is on
 disk. Whether a disk must grow is read from its ext4 superblock
 (`storage.NeedsGrow`), so rerunning a resize cut off halfway completes it.
 
+### 5a: snapshots
+
+Done; spec at
+`docs/superpowers/specs/2026-10-15-phase5a-snapshots-design.md`, plan at
+`docs/superpowers/plans/2026-10-15-phase5a-snapshots.md`. 5a shipped
+`hvm suspend NAME`, which has the agent flush the guest's filesystems and
+freeze its data mount through a new `Freeze` request, pauses the VM, writes
+a full Firecracker snapshot, kills the unit and keeps the state and memory
+files under `vms/<id>/snapshot/`, leaving the workspace `suspended` with its
+RAM and CPUs free. `hvm start` on a suspended workspace restores it instead
+of booting, loads the snapshot, thaws the data mount with `Thaw` and runs
+`Setup` and the sshd probe under the same 30 s budget. `hvm stop` discards
+the snapshot and is the step before `hvm rebuild` and `hvm resize`, which
+refuse a suspended workspace, and before a Firecracker or kernel upgrade,
+after which `hvm start` refuses the snapshot by the Firecracker version and
+host kernel the row records.
+`Freeze` and `Thaw` bumped the protocol to 5, so a workspace built by v0.2.0
+needs one `hvm rebuild`. Snapshots have their own per-user quota,
+`--max-snapshot-gib`, defaulting to `--max-disk-gib`'s value, and
+`Reconcile` leaves suspended rows alone, so they survive an hvmd restart and
+a host reboot, and resolves rows a restart cut off mid-suspend or mid-resume
+(README smoke checks 30 to 35).
+
+Decided during implementation:
+
+- A failed `Freeze` is followed by one best-effort `Thaw`, only logged, since
+  the reply deadline can expire after the agent has frozen the mount; the
+  workspace stays running.
+- A failure moving the snapshot out of the jail or recording it, after the
+  kill, cannot resume in place: the partial files are removed and the
+  workspace ends `stopped` with the error.
+- The snapshot quota also counts the owner's other `suspending` rows, the
+  reservation that makes the check under `createMu` hold, and is its own
+  check, `checkSnapshotQuota`, rather than a row in `checkQuota`'s table.
+- `hvm logs -f` ends on a suspended workspace, as on a stopped one, rather
+  than failing with `workspace is suspended`.
+- `hvm rm` removes a suspended workspace without `--force`, as a stopped
+  one.
+
 ### 5: later
 
-Suspend and resume via same-host snapshots, egress policies,
-`devcontainer.json` import, prebuilt base images, multi-host scheduling if
-ever needed. From phase 3: the embedded ssh client, Windows support for
-contexts, and the OpenAPI document.
+Egress policies, `devcontainer.json` import, prebuilt base images,
+multi-host scheduling if ever needed. From phase 3: the embedded ssh client,
+Windows support for contexts, and the OpenAPI document.
 
 ## Open ordering decision
 

@@ -19,7 +19,7 @@ From the architecture doc: shared multi-user hosts, Go, long-lived workspaces, j
 - **Transient systemd units via `systemd-run`**, all systemd interaction as argv through `run.Runner`. No D-Bus library, no unit files per VM.
 - **Hand-written Go client.** The OpenAPI document waits for phase 3, when the API gets an external audience.
 
-Out of scope: guest agent, `exec`, port forwarding, SSH transport and contexts, data disk, rebuild, secrets, snapshots, resource limits per user, host reboot persistence of running VMs (after a reboot every workspace is `stopped`).
+Out of scope: guest agent, `exec`, port forwarding, SSH transport and contexts, data disk, rebuild, secrets, snapshots, resource limits per user, host reboot persistence of running VMs (after a reboot every workspace is `stopped`). Amended in 5a: a suspended workspace stays suspended across a reboot.
 
 ## Components
 
