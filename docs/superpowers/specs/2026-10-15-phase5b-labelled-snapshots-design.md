@@ -112,7 +112,7 @@ func (s *Store) DeleteSnapshot(ctx context.Context, id string) error
 
 ## Files (`internal/fscopy`, `manager`)
 
-`snapshots/<id>/` under the data directory, 0700 root with 0600 files, holds `root.ext4`, `data.ext4` when `data_mount` is set, and `ssh_host_ed25519_key` with its `.pub`. `manager` gets `snapshotDir(id)` beside `dir(id)`.
+`snapshots/<id>/` under the data directory, 0700 root with 0600 files, holds `rootfs.ext4`, `data.ext4` when `data_mount` is set, and `ssh_host_ed25519_key` with its `.pub`. `manager` gets `snapshotDir(id)` beside `dir(id)`.
 
 A new package `internal/fscopy` takes `copySparse` out of `vmm/sparse.go` as `CopySparse(dst, src *os.File) error`, with its `seekData` seam and tests, and adds:
 
@@ -178,7 +178,7 @@ The files are the five `storage.Finalize` writes, rendered by one function the t
 
 1. The label must match `spec.namePattern`, else `label: must match <pattern>, got "<label>"` wrapping `manager.ErrInvalid`, which the daemon maps to 400. The row must be `running`, `stopped` or `suspended`, else `ErrState`. Under `createMu`: `checkSnapshotQuota`, extended (below), then `CreateSnapshot` in state `creating` with the row's spec, default user and `Secrets`, which claims the label or fails with `snapshot LABEL already exists`; the row is the reservation for the quota and the label.
 2. Running only: state `snapshotting`, `context.WithoutCancel` from here. `guest.Freeze` as `Suspend` sends it, under its 60 s, then `fcapi.PatchVMState("Paused")` under `configureTimeout`. A freeze failure ends the take: one best-effort `Thaw`, the row back to `running`, the snapshot row deleted, and `freeze: <message>` returned. A pause failure the same way, as `pause: <error>`.
-3. `fscopy.Clone` of `root.ext4`, of `data.ext4` when the row has a data mount, and of the host key pair, into `snapshots/<id>/`, made 0700 first.
+3. `fscopy.Clone` of `rootfs.ext4`, of `data.ext4` when the row has a data mount, and of the host key pair, into `snapshots/<id>/`, made 0700 first.
 4. Running only: `PatchVMState("Resumed")`, then `Thaw`, then state `running` with an empty last error. If the resume in place or the thaw fails, the VM is killed, cleaned up and recorded `stopped` with the errors on one line joined by `; `, as 5a ends a failed resume in place; the copies are complete by then and the snapshot is kept, so the user lost a running VM but not the snapshot they asked for.
 5. `SetSnapshotState(id, "ready")`; the result is the snapshot.
 
@@ -196,7 +196,7 @@ A failure at step 3 removes `snapshots/<id>/` and the row, then on a running wor
 
 1. The row must be `stopped`, else `wrong workspace state: workspace is <state>; run hvm stop first`; `releaseStuck` as `Rebuild` runs it; the snapshot must be `ready`, else `snapshot LABEL not found`.
 2. Under `createMu`: `checkQuota` with the snapshot's `DiskGiB` and `DataGiB` on the row, excluding the row itself, then `UpdateSpec` reserving them with the row's own vCPUs, memory and DNS, as `Rebuild` reserves through `reserve`. A failed restore writes back what is on disk through `restore` as `Rebuild` does.
-3. `fscopy.Clone` of the snapshot's `root.ext4` to `vms/<id>/root.ext4.new` and, when the snapshot has a data disk, of `data.ext4` to `data.ext4.new`; then the renames over the old files, data first then root; then a `data.ext4` the workspace had and the snapshot lacks is removed. `SetDefaultUser` writes the snapshot's. The host key stays the workspace's own: the restored root disk carries the snapshot source's key, and the identity `Setup` does not cover it, so after a restore from another workspace's snapshot `hvm ssh` sees a changed host key until the next `hvm rebuild`; a restore from the workspace's own snapshot, the common case, sees its own key. Documented as a limitation of a cross-workspace restore.
+3. `fscopy.Clone` of the snapshot's `rootfs.ext4` to `vms/<id>/rootfs.ext4.new` and, when the snapshot has a data disk, of `data.ext4` to `data.ext4.new`; then the renames over the old files, data first then root; then a `data.ext4` the workspace had and the snapshot lacks is removed. `SetDefaultUser` writes the snapshot's. The host key stays the workspace's own: the restored root disk carries the snapshot source's key, and the identity `Setup` does not cover it, so after a restore from another workspace's snapshot `hvm ssh` sees a changed host key until the next `hvm rebuild`; a restore from the workspace's own snapshot, the common case, sees its own key. Documented as a limitation of a cross-workspace restore.
 4. The row is returned, `stopped`.
 
 A crash between the renames leaves a stopped workspace whose two disks come from different points in time; both are valid filesystems and a repeated `hvm restore` completes it. A `.new` file left behind is removed at the start of the next restore and by `Reconcile`.
