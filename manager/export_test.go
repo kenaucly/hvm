@@ -34,6 +34,20 @@ func ShortenAgentTimeout(t testing.TB, d time.Duration) {
 	t.Cleanup(func() { agentReadyTimeout = was })
 }
 
+// ShortenSnapshotTimeout bounds a suspend's snapshot create by d, whatever
+// the memory size, until t ends.
+func ShortenSnapshotTimeout(t testing.TB, d time.Duration) {
+	was := snapshotTimeout
+	snapshotTimeout = func(int) time.Duration { return d }
+	t.Cleanup(func() { snapshotTimeout = was })
+}
+
+// SnapshotTimeout is snapshotTimeout.
+func SnapshotTimeout(memoryMiB int) time.Duration { return snapshotTimeout(memoryMiB) }
+
+// KernelRelease is kernelRelease.
+var KernelRelease = kernelRelease
+
 // Lock takes ownerUID's workspace lock as an action does.
 func Lock(m *Manager, ownerUID int, name string) (unlock func(), err error) {
 	return m.lock(ownerUID, name)

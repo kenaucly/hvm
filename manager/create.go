@@ -180,7 +180,8 @@ func snapshotGiB(memoryMiB int) int {
 
 // checkSnapshotQuota fails with ErrQuota if a snapshot of w would take its
 // owner's snapshots past the Manager's Quota.SnapshotGiB. The usage counts
-// every other workspace of the owner that holds a snapshot, w's own left out.
+// every other workspace of the owner that holds a snapshot or is being
+// suspended, w's own left out.
 func (m *Manager) checkSnapshotQuota(ctx context.Context, w store.Workspace) error {
 	limit := m.cfg.Quota.SnapshotGiB
 	if limit == 0 {
@@ -192,7 +193,7 @@ func (m *Manager) checkSnapshotQuota(ctx context.Context, w store.Workspace) err
 	}
 	used := 0
 	for _, r := range rows {
-		if r.SnapshotFirecracker != "" && r.ID != w.ID {
+		if (hasSnapshot(r) || r.State == store.StateSuspending) && r.ID != w.ID {
 			used += snapshotGiB(r.MemoryMiB)
 		}
 	}
