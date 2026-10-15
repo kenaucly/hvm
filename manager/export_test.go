@@ -42,6 +42,14 @@ func ShortenSnapshotTimeout(t testing.TB, d time.Duration) {
 	t.Cleanup(func() { snapshotTimeout = was })
 }
 
+// SetClocksourcePath points the host clocksource file a resume reads at path
+// until t ends.
+func SetClocksourcePath(t testing.TB, path string) {
+	was := clocksourcePath
+	clocksourcePath = path
+	t.Cleanup(func() { clocksourcePath = was })
+}
+
 // SnapshotTimeout is snapshotTimeout.
 func SnapshotTimeout(memoryMiB int) time.Duration { return snapshotTimeout(memoryMiB) }
 

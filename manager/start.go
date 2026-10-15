@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/kenaucly/hvm/agent/wire"
@@ -133,7 +134,9 @@ func (m *Manager) Start(ctx context.Context, ownerUID int, name string) (api.Wor
 // checkSnapshot checks, touching nothing, that suspended w can be resumed:
 // both files under <dir>/snapshot exist, and the row's snapshot was taken by
 // this Firecracker version on this host kernel release. Either failure is
-// ErrState; another stat error is returned as "start: <err>".
+// ErrState, the version named without the "Firecracker " that
+// firecracker --version prints before it; another stat error is returned as
+// "start: <err>".
 func (m *Manager) checkSnapshot(w store.Workspace) error {
 	state, memory := vmm.SnapshotFiles(m.dir(w.ID))
 	for _, p := range []string{state, memory} {
@@ -146,7 +149,7 @@ func (m *Manager) checkSnapshot(w store.Workspace) error {
 	}
 	if w.SnapshotFirecracker != m.cfg.FirecrackerVersion || w.SnapshotKernel != kernelRelease() {
 		return fmt.Errorf("%w: snapshot was taken with firecracker %s on kernel %s; run hvm stop, then hvm start",
-			ErrState, w.SnapshotFirecracker, w.SnapshotKernel)
+			ErrState, strings.TrimPrefix(w.SnapshotFirecracker, "Firecracker "), w.SnapshotKernel)
 	}
 	return nil
 }
@@ -268,7 +271,8 @@ func (m *Manager) boot(ctx context.Context, r run.Runner, w store.Workspace) (la
 
 // resume brings suspended w back from its snapshot: launch, then a snapshot
 // load under configureTimeout that resumes the VM, with no configuration
-// call, the snapshot carrying the machine, then the agent wait with a Thaw
+// call, the snapshot carrying the machine, and with clock_realtime when
+// clockRealtimeSupported, then the agent wait with a Thaw
 // of w's data mount between the probe and the Setup. A successful load
 // spends the snapshot at once: <dir>/snapshot is removed and the row's
 // snapshot columns are cleared, the jail's links keeping the memory file
@@ -286,8 +290,8 @@ func (m *Manager) resume(ctx context.Context, r run.Runner, w store.Workspace) (
 		SnapshotPath: vmm.SnapshotStateInJail,
 		MemBackend:   fcapi.MemBackend{BackendType: "File", BackendPath: vmm.SnapshotMemoryInJail},
 		ResumeVM:     true,
-		// kvmclock jumps by the time spent suspended; x86_64 only.
-		ClockRealtime: runtime.GOARCH == "amd64",
+		// kvmclock jumps by the time spent suspended.
+		ClockRealtime: clockRealtimeSupported(),
 	})
 	cancel()
 	if err != nil {
@@ -306,6 +310,27 @@ func (m *Manager) resume(ctx context.Context, r run.Runner, w store.Workspace) (
 		return true, true, fmt.Errorf("agent: %w", err)
 	}
 	return true, true, nil
+}
+
+// clocksourcePath is the host's current clocksource, read by
+// clockRealtimeSupported.
+var clocksourcePath = "/sys/devices/system/clocksource/clocksource0/current_clocksource"
+
+// clockRealtimeSupported reports whether a snapshot load may ask for
+// clock_realtime: on x86_64 only, and only when the host clocksource is tsc,
+// since Firecracker records a realtime clock in the snapshot only when KVM's
+// master clock is TSC based and refuses the load otherwise. A read error
+// counts as no.
+func clockRealtimeSupported() bool {
+	if runtime.GOARCH != "amd64" {
+		return false
+	}
+	b, err := os.ReadFile(clocksourcePath)
+	if err != nil {
+		slog.Debug("clocksource unreadable; resuming without clock_realtime", "path", clocksourcePath, "err", err)
+		return false
+	}
+	return strings.TrimSpace(string(b)) == "tsc"
 }
 
 // spendSnapshot removes w's <dir>/snapshot and clears the row's snapshot

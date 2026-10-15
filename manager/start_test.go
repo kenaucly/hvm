@@ -617,7 +617,16 @@ func nonGET(lines []string) []string {
 	return slices.DeleteFunc(slices.Clone(lines), func(l string) bool { return strings.HasPrefix(l, "GET ") })
 }
 
+// clocksource writes a host clocksource file holding content and points a
+// resume at it until t ends.
+func clocksource(t *testing.T, content string) {
+	path := filepath.Join(t.TempDir(), "current_clocksource")
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
+	SetClocksourcePath(t, path)
+}
+
 func TestStartResumesSuspended(t *testing.T) {
+	clocksource(t, "tsc\n")
 	f := newFixture(t)
 	w := f.suspended(t, 1000, "demo")
 	n := len(f.rec.Lines())
@@ -650,6 +659,31 @@ func TestStartResumesSuspended(t *testing.T) {
 
 	assert.Equal(t, []wire.Type{wire.TypeFreeze, wire.TypeThaw, wire.TypeSetup, wire.TypeConnect}, tail(f.agent.Requests(), 4))
 	assert.Len(t, f.agent.Setups(), setups+1, "a setup is sent at every start")
+}
+
+func TestStartResumeOmitsClockRealtimeWithoutTSC(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		setPath func(t *testing.T)
+	}{
+		{"kvm-clock", func(t *testing.T) { clocksource(t, "kvm-clock\n") }},
+		{"missing file", func(t *testing.T) { SetClocksourcePath(t, filepath.Join(t.TempDir(), "absent")) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.setPath(t)
+			f := newFixture(t)
+			f.suspended(t, 1000, "demo")
+			n := len(f.rec.Lines())
+			f.r.show = []string{showActive}
+
+			_, err := f.m.Start(ctx, 1000, "demo")
+			require.NoError(t, err)
+			load := slices.Index(f.rec.Lines()[n:], "PUT /snapshot/load")
+			require.GreaterOrEqual(t, load, 0)
+			assert.JSONEq(t, `{"snapshot_path":"/snapshot/vmstate","mem_backend":{"backend_type":"File","backend_path":"/snapshot/memory"},"resume_vm":true}`,
+				f.rec.At(n+load).Body)
+		})
+	}
 }
 
 func TestStartResumeDeliversSecretsStoredWhileSuspended(t *testing.T) {
@@ -686,7 +720,7 @@ func TestStartRefusesSnapshotFromAnotherFirecracker(t *testing.T) {
 	f := newFixture(t)
 	w := f.suspended(t, 1000, "demo")
 	require.NoError(t, f.st.SetSnapshot(ctx, w.ID, "Firecracker v1.16.0", KernelRelease()))
-	refusedResume(t, f, w, "wrong workspace state: snapshot was taken with firecracker Firecracker v1.16.0 on kernel "+
+	refusedResume(t, f, w, "wrong workspace state: snapshot was taken with firecracker v1.16.0 on kernel "+
 		KernelRelease()+"; run hvm stop, then hvm start")
 	state, memory := vmm.SnapshotFiles(filepath.Join(f.data, "vms", w.ID))
 	assert.FileExists(t, state)
@@ -697,7 +731,7 @@ func TestStartRefusesSnapshotFromAnotherKernel(t *testing.T) {
 	f := newFixture(t)
 	w := f.suspended(t, 1000, "demo")
 	require.NoError(t, f.st.SetSnapshot(ctx, w.ID, f.cfg.FirecrackerVersion, "0.0.0"))
-	refusedResume(t, f, w, "wrong workspace state: snapshot was taken with firecracker Firecracker v1.17.0 on kernel 0.0.0; run hvm stop, then hvm start")
+	refusedResume(t, f, w, "wrong workspace state: snapshot was taken with firecracker v1.17.0 on kernel 0.0.0; run hvm stop, then hvm start")
 }
 
 func TestStartRefusesMissingSnapshotFiles(t *testing.T) {

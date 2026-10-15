@@ -321,8 +321,9 @@ filesystems and freezes the data mount, Firecracker pauses the VM and writes
 its state and memory to disk, and the VM is killed. `hvm ls` then shows the
 workspace `suspended`. What ran in it is kept: processes, a `tmux` session or
 a `sleep` started before the suspend, and on amd64 the guest clock, which
-jumps forward by the time spent suspended. Exec, ssh and forward sessions
-open at the suspend end with `connection to guest lost`, as at `hvm stop`.
+jumps forward by the time spent suspended when the host clocksource is `tsc`.
+Exec, ssh and forward sessions open at the suspend end with
+`connection to guest lost`, as at `hvm stop`.
 
 The cost is disk: a memory file as large as the workspace's memory, counted
 against `--max-snapshot-gib`. A suspend that would take its owner past that
@@ -633,7 +634,8 @@ repository root:
     `hvm suspend demo` returns with `hvm ls` showing `suspended`, `systemctl list-units 'hvm-vm-*'`
     showing none, and `/var/lib/hvm/vms/<id>/snapshot/memory` as large as the VM's memory.
     `hvm start demo` returns in under 2 s; `hvm exec demo -- sh -c 'kill -0 $(cat /tmp/pid)'` exits 0
-    and `hvm exec demo -- date` is within a few seconds of the host's.
+    and `hvm exec demo -- date` is within a few seconds of the host's on a host whose
+    clocksource is `tsc`, and otherwise behind by the suspended time.
 31. `hvm exec demo -- sh -c 'echo kept > /home/ubuntu/kept; sync'` with a data disk from check 20,
     `hvm suspend demo`, `hvm stop demo` prints nothing, `hvm ls` shows `stopped` and
     the `snapshot/` directory is gone; `hvm start demo` boots and `hvm exec demo -- cat /home/ubuntu/kept`
@@ -684,7 +686,11 @@ Measured in phase 1 on the development KVM host (Firecracker v1.17.0, kernel
   in the workspace but nothing written to its disks before the suspend.
 - On arm64 the guest clock stays behind by the time spent suspended after a
   resume, until something in the guest corrects it: Firecracker's
-  `clock_realtime` adjustment is x86_64 only.
+  `clock_realtime` adjustment is x86_64 only. The same holds on an x86_64
+  host whose clocksource is not `tsc`, a host that is itself a VM on
+  `kvm-clock` for instance, since Firecracker records a realtime clock in the
+  snapshot only on `tsc`; check
+  `/sys/devices/system/clocksource/clocksource0/current_clocksource`.
 - A resumed workspace's jail keeps its snapshot's memory file, up to the
   VM's memory size of disk under `/srv/jailer`, until the next stop.
 - The data mount is frozen while a workspace is suspended. A suspend whose
