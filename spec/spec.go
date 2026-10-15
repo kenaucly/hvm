@@ -114,8 +114,10 @@ const (
 )
 
 var (
-	defaultDNS  = []string{"1.1.1.1"}
-	namePattern = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,29}[a-z0-9])?$`) // a DNS label of at most 31 characters
+	defaultDNS = []string{"1.1.1.1"}
+	// NamePattern bounds workspace names and snapshot labels: a DNS label of
+	// at most 31 characters.
+	NamePattern = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,29}[a-z0-9])?$`)
 	// imageOwned are the paths the image provides, which a data disk must
 	// neither replace nor sit under.
 	// /var/run and /var/lock are symlinks into /run on Debian and Ubuntu.
@@ -221,8 +223,8 @@ func resolve(base, p string) string {
 // prefixed with the field it concerns.
 func (w *Workspace) Validate() error {
 	var errs []error
-	if !namePattern.MatchString(w.Name) {
-		errs = append(errs, fmt.Errorf("name: must match %s, got %q", namePattern, w.Name))
+	if !NamePattern.MatchString(w.Name) {
+		errs = append(errs, fmt.Errorf("name: must match %s, got %q", NamePattern, w.Name))
 	}
 	if v := w.Resources.VCPUs; v < 1 || v > 32 {
 		errs = append(errs, fmt.Errorf("resources.vcpus: must be 1-32, got %d", v))

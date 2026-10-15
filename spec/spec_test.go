@@ -53,6 +53,12 @@ func TestValidateAcceptsNameBoundaries(t *testing.T) {
 	}
 }
 
+func TestNamePattern(t *testing.T) {
+	assert.True(t, NamePattern.MatchString("clean"))
+	assert.False(t, NamePattern.MatchString("Clean"))
+	assert.False(t, NamePattern.MatchString("a"+strings.Repeat("b", 31)))
+}
+
 func TestLoadRejectsExplicitZero(t *testing.T) {
 	_, err := Load("testdata/zero-vcpus/hvm.yaml") // resources: {vcpus: 0}
 	require.ErrorContains(t, err, "resources.vcpus: must not be 0")

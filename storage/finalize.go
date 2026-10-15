@@ -35,16 +35,35 @@ func ExtractTar(ctx context.Context, r run.Runner, tarPath, destDir string) erro
 // rootDir, so a symlinked directory in the image that points outside the tree
 // (such as an absolute etc -> /elsewhere) is an error, never a write on the host.
 func Finalize(rootDir string, id GuestIdentity) error {
+	root, err := os.OpenRoot(rootDir)
+	if err != nil {
+		return fmt.Errorf("finalize: %w", err)
+	}
+	defer root.Close()
+	for _, f := range IdentityFiles(id) {
+		if err := replaceFile(root, f.Rel, f.Content, f.Mode); err != nil {
+			return fmt.Errorf("finalize %s: %w", f.Rel, err)
+		}
+	}
+	return nil
+}
+
+// IdentityFile is one file under /etc that carries the guest's identity.
+type IdentityFile struct {
+	Rel     string // "etc/hostname"
+	Content string
+	Mode    fs.FileMode
+}
+
+// IdentityFiles renders the five files Finalize writes for id, in Finalize's order:
+// etc/hostname, etc/hosts, etc/resolv.conf, etc/machine-id, etc/systemd/network/10-eth0.network.
+func IdentityFiles(id GuestIdentity) []IdentityFile {
 	var resolv, dnsLines strings.Builder
 	for _, ip := range id.DNS {
 		fmt.Fprintf(&resolv, "nameserver %s\n", ip)
 		fmt.Fprintf(&dnsLines, "DNS=%s\n", ip)
 	}
-	files := []struct {
-		rel     string
-		content string
-		mode    fs.FileMode
-	}{
+	return []IdentityFile{
 		{"etc/hostname", id.Hostname + "\n", 0o644},
 		{"etc/hosts", "127.0.0.1 localhost\n::1 localhost ip6-localhost ip6-loopback\n127.0.1.1 " + id.Hostname + "\n", 0o644},
 		{"etc/resolv.conf", resolv.String(), 0o644},
@@ -52,17 +71,6 @@ func Finalize(rootDir string, id GuestIdentity) error {
 		{"etc/systemd/network/10-eth0.network",
 			"[Match]\nName=eth0\n\n[Network]\nAddress=" + id.Addr.String() + "\nGateway=" + id.Gateway.String() + "\n" + dnsLines.String(), 0o644},
 	}
-	root, err := os.OpenRoot(rootDir)
-	if err != nil {
-		return fmt.Errorf("finalize: %w", err)
-	}
-	defer root.Close()
-	for _, f := range files {
-		if err := replaceFile(root, f.rel, f.content, f.mode); err != nil {
-			return fmt.Errorf("finalize %s: %w", f.rel, err)
-		}
-	}
-	return nil
 }
 
 // replaceFile removes whatever is at rel under root (without following a

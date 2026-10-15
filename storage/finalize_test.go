@@ -5,6 +5,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/kenaucly/hvm/internal/run"
@@ -39,6 +40,39 @@ func TestFinalizeWritesGuestIdentity(t *testing.T) {
 	fi, err = os.Lstat(filepath.Join(root, "etc/machine-id"))
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o444), fi.Mode().Perm())
+}
+
+func TestIdentityFilesMatchFinalize(t *testing.T) {
+	two := GuestIdentity{Hostname: "demo", Addr: netip.MustParsePrefix("172.16.0.2/30"), Gateway: netip.MustParseAddr("172.16.0.1"), DNS: []string{"1.1.1.1", "9.9.9.9"}}
+	none := two
+	none.DNS = nil
+	for _, tc := range []struct {
+		name string
+		id   GuestIdentity
+		dns  int
+	}{{"two dns", two, 2}, {"no dns", none, 0}} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			require.NoError(t, Finalize(root, tc.id))
+			files := IdentityFiles(tc.id)
+			rels := make([]string, len(files))
+			for i, f := range files {
+				rels[i] = f.Rel
+				got, err := os.ReadFile(filepath.Join(root, f.Rel))
+				require.NoError(t, err)
+				assert.Equal(t, string(got), f.Content, f.Rel)
+				fi, err := os.Lstat(filepath.Join(root, f.Rel))
+				require.NoError(t, err)
+				assert.Equal(t, fi.Mode().Perm(), f.Mode, f.Rel)
+			}
+			require.Equal(t, []string{"etc/hostname", "etc/hosts", "etc/resolv.conf", "etc/machine-id", "etc/systemd/network/10-eth0.network"}, rels)
+			assert.Equal(t, tc.dns, strings.Count(files[2].Content, "nameserver "))
+			assert.Equal(t, tc.dns, strings.Count(files[4].Content, "DNS="))
+			if tc.dns == 0 {
+				assert.Empty(t, files[2].Content)
+			}
+		})
+	}
 }
 
 func TestFinalizeReplacesExistingReadOnlyMachineID(t *testing.T) {
