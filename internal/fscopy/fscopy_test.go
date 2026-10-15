@@ -2,6 +2,8 @@ package fscopy
 
 import (
 	"bytes"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -9,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 )
 
 // writeSparse writes a 64 MiB file holding 4 KiB of data at the start and at
@@ -122,4 +125,106 @@ func TestCopySparseOtherSeekErrorFails(t *testing.T) {
 	require.NoError(t, err)
 	defer out.Close()
 	assert.ErrorIs(t, CopySparse(out, in), syscall.EIO)
+}
+
+// writeClonable writes a 4 MiB file holding 4 KiB of data at the start and at
+// 3 MiB, the rest holes, and returns its path and contents.
+func writeClonable(t *testing.T) (string, []byte) {
+	t.Helper()
+	const size = 4 << 20
+	path := filepath.Join(t.TempDir(), "src")
+	f, err := os.Create(path)
+	require.NoError(t, err)
+	defer f.Close()
+	require.NoError(t, f.Truncate(size))
+	want := make([]byte, size)
+	for _, off := range []int64{0, 3 << 20} {
+		chunk := bytes.Repeat([]byte{byte(off>>20) + 1}, 4096)
+		_, err := f.WriteAt(chunk, off)
+		require.NoError(t, err)
+		copy(want[off:], chunk)
+	}
+	return path, want
+}
+
+// assertCloned checks that dst holds want, has mode 0600 and that no
+// "<dst>.tmp" is left.
+func assertCloned(t *testing.T, dst string, want []byte) {
+	t.Helper()
+	got, err := os.ReadFile(dst)
+	require.NoError(t, err)
+	assert.Equal(t, len(want), len(got))
+	assert.True(t, bytes.Equal(want, got), "contents differ")
+	info, err := os.Stat(dst)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	assert.NoFileExists(t, dst+".tmp")
+}
+
+// setClone replaces the clone seam for the rest of the test.
+func setClone(t *testing.T, f func(dst, src *os.File) error) {
+	t.Helper()
+	orig := clone
+	t.Cleanup(func() { clone = orig })
+	clone = f
+}
+
+func TestCloneKeepsHolesAndMode(t *testing.T) {
+	src, want := writeClonable(t)
+	dst := filepath.Join(t.TempDir(), "dst")
+	require.NoError(t, Clone(dst, src))
+
+	assertCloned(t, dst, want)
+	var st unix.Stat_t
+	require.NoError(t, unix.Stat(dst, &st))
+	assert.Less(t, st.Blocks, int64(len(want)/512), "holes stay holes")
+}
+
+func TestCloneRefusesExistingDst(t *testing.T) {
+	src, _ := writeClonable(t)
+	dst := filepath.Join(t.TempDir(), "dst")
+	require.NoError(t, os.WriteFile(dst, []byte("keep"), 0o644))
+
+	err := Clone(dst, src)
+	assert.ErrorIs(t, err, fs.ErrExist)
+	assert.EqualError(t, err, dst+": file exists")
+	got, err := os.ReadFile(dst)
+	require.NoError(t, err)
+	assert.Equal(t, "keep", string(got))
+	assert.NoFileExists(t, dst+".tmp")
+}
+
+func TestCloneFallsBackWhenUnsupported(t *testing.T) {
+	src, want := writeClonable(t)
+	for _, errno := range []unix.Errno{unix.EOPNOTSUPP, unix.EXDEV, unix.EINVAL, unix.ENOTTY} {
+		calls := 0
+		setClone(t, func(dst, src *os.File) error {
+			calls++
+			return errno
+		})
+		dst := filepath.Join(t.TempDir(), "dst")
+		require.NoError(t, Clone(dst, src), errno.Error())
+		assert.Equal(t, 1, calls, errno.Error())
+		assertCloned(t, dst, want)
+	}
+
+	setClone(t, func(dst, src *os.File) error { return unix.EIO })
+	dst := filepath.Join(t.TempDir(), "dst")
+	assert.EqualError(t, Clone(dst, src), "clone "+dst+": input/output error")
+	assert.NoFileExists(t, dst)
+	assert.NoFileExists(t, dst+".tmp")
+}
+
+func TestCloneUsesReflinkWhenItWorks(t *testing.T) {
+	src, want := writeClonable(t)
+	calls := 0
+	setClone(t, func(dst, src *os.File) error {
+		calls++
+		_, err := io.Copy(dst, src)
+		return err
+	})
+	dst := filepath.Join(t.TempDir(), "dst")
+	require.NoError(t, Clone(dst, src))
+	assert.Equal(t, 1, calls)
+	assertCloned(t, dst, want)
 }

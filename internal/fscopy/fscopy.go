@@ -4,8 +4,11 @@ package fscopy
 
 import (
 	"errors"
+	"fmt"
 	"io"
+	"io/fs"
 	"os"
+	"path/filepath"
 
 	"golang.org/x/sys/unix"
 )
@@ -62,4 +65,78 @@ func CopySparse(dst, src *os.File) error {
 		off = hole
 	}
 	return dst.Truncate(size)
+}
+
+// clone is the FICLONE ioctl, making dst share the extents of src, a variable
+// so that tests can take either branch on any filesystem.
+var clone = func(dst, src *os.File) error {
+	return unix.IoctlFileClone(int(dst.Fd()), int(src.Fd()))
+}
+
+// Clone copies src to dst, which must not exist, as a reflink (FICLONE) when the
+// filesystem supports it and otherwise sparsely. dst is written under a ".tmp"
+// suffix, fsynced, renamed into place, and its directory fsynced; dst gets 0600.
+func Clone(dst, src string) error {
+	if _, err := os.Lstat(dst); err == nil {
+		// EEXIST reads "file exists" and is fs.ErrExist to errors.Is.
+		return fmt.Errorf("%s: %w", dst, unix.EEXIST)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	tmp := dst + ".tmp"
+	out, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	if err := fill(out, in, dst); err != nil {
+		out.Close()
+		os.Remove(tmp)
+		return err
+	}
+	if err := out.Close(); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, dst); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return syncDir(filepath.Dir(dst))
+}
+
+// fill copies in into out, a reflink when the filesystem supports one and
+// otherwise with CopySparse, sets its mode to 0600 and fsyncs it. dst names
+// the final file in an error.
+func fill(out, in *os.File, dst string) error {
+	if err := clone(out, in); err != nil {
+		if !errors.Is(err, unix.EOPNOTSUPP) && !errors.Is(err, unix.EXDEV) &&
+			!errors.Is(err, unix.EINVAL) && !errors.Is(err, unix.ENOTTY) {
+			return fmt.Errorf("clone %s: %w", dst, err)
+		}
+		if err := CopySparse(out, in); err != nil {
+			return err
+		}
+	}
+	if err := out.Chmod(0o600); err != nil {
+		return err
+	}
+	return out.Sync()
+}
+
+// syncDir fsyncs the directory dir, making a rename in it durable.
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	if err := d.Sync(); err != nil {
+		d.Close()
+		return err
+	}
+	return d.Close()
 }
