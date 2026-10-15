@@ -48,6 +48,7 @@ type Manager interface {
 	Get(ctx context.Context, ownerUID int, name string) (api.Workspace, error)
 	List(ctx context.Context, ownerUID int, all bool) ([]api.Workspace, error)
 	Start(ctx context.Context, ownerUID int, name string) (api.Workspace, error)
+	Suspend(ctx context.Context, ownerUID int, name string) (api.Workspace, error)
 	Stop(ctx context.Context, ownerUID int, name string, grace time.Duration) (api.Workspace, error)
 	Remove(ctx context.Context, ownerUID int, name string, force bool) error
 	Logs(ctx context.Context, ownerUID int, name string, follow bool, w io.Writer) error
@@ -111,6 +112,7 @@ func New(m Manager, cfg Config) *Server {
 	s.handle("POST "+ws, s.create)
 	s.handle("GET "+ws+"/{name}", s.get)
 	s.handle("POST "+ws+"/{name}/start", s.start)
+	s.handle("POST "+ws+"/{name}/suspend", s.suspend)
 	s.handle("POST "+ws+"/{name}/stop", s.stop)
 	s.handle("POST "+ws+"/{name}/rebuild", s.rebuild)
 	s.handle("POST "+ws+"/{name}/resize", s.resize)
@@ -315,6 +317,20 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request, uid int) {
 		return
 	}
 	ws, err := s.m.Start(r.Context(), owner, r.PathValue("name"))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, ws)
+}
+
+func (s *Server) suspend(w http.ResponseWriter, r *http.Request, uid int) {
+	owner, _, err := resolveOwner(uid, r.URL.Query())
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	ws, err := s.m.Suspend(r.Context(), owner, r.PathValue("name"))
 	if err != nil {
 		writeError(w, r, err)
 		return

@@ -323,6 +323,8 @@ func TestUsage(t *testing.T) {
 		nil,                                 // no subcommand
 		{"frobnicate"},                      // unknown subcommand
 		{"stop"},                            // missing NAME
+		{"suspend"},                         // missing NAME
+		{"suspend", "a", "b"},               // extra argument
 		{"inspect", "a", "b"},               // extra argument
 		{"create"},                          // create without -f
 		{"rebuild"},                         // rebuild without -f
@@ -338,6 +340,7 @@ func TestUsage(t *testing.T) {
 		assert.Empty(t, out.String(), "%q", args)
 	}
 	assert.Contains(t, usage, "\n  exec [-t] [--user NAME] [--workdir DIR] [--stdin] NAME -- CMD [ARGS]  run a command in a workspace; -t gives it a terminal\n")
+	assert.Contains(t, usage, "\n  start NAME              boot a workspace\n  suspend NAME            snapshot a running workspace to disk and free its memory; hvm start resumes it\n  stop NAME [--grace 10s] shut a workspace down\n")
 	assert.Contains(t, usage, "\n       hvm --version\n")
 	assert.Contains(t, usage, "\n  create -f hvm.yaml [--secrets FILE]   build and register a workspace; secrets come from hvm.secrets.yaml next to it\n"+
 		"  rebuild -f hvm.yaml [--secrets FILE]  rebuild a stopped workspace from a fresh build; its data disk is kept\n"+
@@ -399,6 +402,20 @@ func TestStartPrintsNothing(t *testing.T) {
 	require.Equal(t, 0, run(ctx, []string{"--socket", stubServer(t, mux), "start", "demo"}, &out, &errb, noEnv), errb.String())
 	assert.Equal(t, "demo", started)
 	assert.Empty(t, out.String())
+}
+
+func TestSuspendPrintsNothing(t *testing.T) {
+	mux := http.NewServeMux()
+	var suspended string
+	mux.HandleFunc("POST /v1/workspaces/{name}/suspend", func(w http.ResponseWriter, r *http.Request) {
+		suspended = r.PathValue("name")
+		json.NewEncoder(w).Encode(api.Workspace{Name: suspended, State: "suspended"})
+	})
+	var out, errb bytes.Buffer
+	require.Equal(t, 0, run(ctx, []string{"--socket", stubServer(t, mux), "suspend", "demo"}, &out, &errb, noEnv), errb.String())
+	assert.Equal(t, "demo", suspended)
+	assert.Empty(t, out.String())
+	assert.Empty(t, errb.String())
 }
 
 func TestInspectJSON(t *testing.T) {

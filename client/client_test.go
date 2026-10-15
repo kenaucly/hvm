@@ -107,6 +107,23 @@ func TestGetEscapesName(t *testing.T) {
 	assert.Equal(t, "a/b c", w.Name)
 }
 
+func TestSuspendPostsAndDecodes(t *testing.T) {
+	mux := http.NewServeMux()
+	var gotName, gotOwner string
+	mux.HandleFunc("POST /v1/workspaces/{name}/suspend", func(w http.ResponseWriter, r *http.Request) {
+		gotName = r.PathValue("name")
+		gotOwner = r.URL.Query().Get("owner")
+		json.NewEncoder(w).Encode(api.Workspace{Name: gotName, State: "suspended"})
+	})
+	c := stub(t, mux)
+	c.Owner = "1000"
+	w, err := c.Suspend(ctx, "demo")
+	require.NoError(t, err)
+	assert.Equal(t, api.Workspace{Name: "demo", State: "suspended"}, w)
+	assert.Equal(t, "demo", gotName)
+	assert.Equal(t, "1000", gotOwner)
+}
+
 func TestErrorResponse(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/workspaces/{name}/start", func(w http.ResponseWriter, r *http.Request) {

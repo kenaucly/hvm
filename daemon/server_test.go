@@ -38,6 +38,7 @@ type fakeManager struct {
 	get       func(owner int, name string) (api.Workspace, error)
 	list      func(owner int, all bool) ([]api.Workspace, error)
 	start     func(owner int, name string) (api.Workspace, error)
+	suspend   func(owner int, name string) (api.Workspace, error)
 	stop      func(owner int, name string, grace time.Duration) (api.Workspace, error)
 	remove    func(owner int, name string, force bool) error
 	logs      func(owner int, name string, follow bool, w io.Writer) error
@@ -86,6 +87,13 @@ func (f *fakeManager) Start(_ context.Context, owner int, name string) (api.Work
 		f.unexpected("Start")
 	}
 	return f.start(owner, name)
+}
+
+func (f *fakeManager) Suspend(_ context.Context, owner int, name string) (api.Workspace, error) {
+	if f.suspend == nil {
+		f.unexpected("Suspend")
+	}
+	return f.suspend(owner, name)
 }
 
 func (f *fakeManager) Stop(_ context.Context, owner int, name string, grace time.Duration) (api.Workspace, error) {
@@ -317,6 +325,7 @@ func TestMissingPeerCredIsForbidden(t *testing.T) {
 		httptest.NewRequest(http.MethodPost, "/v1/workspaces", nil),
 		httptest.NewRequest(http.MethodGet, "/v1/workspaces/demo", nil),
 		httptest.NewRequest(http.MethodPost, "/v1/workspaces/demo/start", nil),
+		httptest.NewRequest(http.MethodPost, "/v1/workspaces/demo/suspend", nil),
 		httptest.NewRequest(http.MethodPost, "/v1/workspaces/demo/stop", nil),
 		httptest.NewRequest(http.MethodDelete, "/v1/workspaces/demo", nil),
 		httptest.NewRequest(http.MethodGet, "/v1/workspaces/demo/logs", nil),
@@ -389,6 +398,43 @@ func TestQuotaIsForbidden(t *testing.T) {
 	defer resp.Body.Close()
 	assert.Equal(t, 403, resp.StatusCode)
 	assert.Equal(t, "quota exceeded: vcpus: 4 in use, 2 requested, limit 4", decodeError(t, resp))
+}
+
+func TestSuspendAnswersTheWorkspace(t *testing.T) {
+	c := serve(t, &fakeManager{suspend: func(owner int, name string) (api.Workspace, error) {
+		assert.Equal(t, os.Getuid(), owner)
+		assert.Equal(t, "demo", name)
+		return api.Workspace{Name: "demo", State: "suspended"}, nil
+	}})
+	resp, err := c.Post("http://hvmd/v1/workspaces/demo/suspend", "", nil)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	assert.Equal(t, 200, resp.StatusCode)
+	assert.Equal(t, "application/json", resp.Header.Get("Content-Type"))
+	var ws api.Workspace
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&ws))
+	assert.Equal(t, api.Workspace{Name: "demo", State: "suspended"}, ws)
+}
+
+func TestSuspendErrorMapping(t *testing.T) {
+	for _, tc := range []struct {
+		err    error
+		status int
+	}{
+		{fmt.Errorf("%w: workspace is stopped", manager.ErrState), 409},
+		{fmt.Errorf("%w: snapshot: 8 GiB in use, 4 GiB requested, limit 8 GiB", manager.ErrQuota), 403},
+		{fmt.Errorf("%w: demo", manager.ErrBusy), 409},
+		{store.ErrNotFound, 404},
+	} {
+		c := serve(t, &fakeManager{suspend: func(int, string) (api.Workspace, error) {
+			return api.Workspace{}, tc.err
+		}})
+		resp, err := c.Post("http://hvmd/v1/workspaces/demo/suspend", "", nil)
+		require.NoError(t, err)
+		assert.Equal(t, tc.status, resp.StatusCode, tc.err)
+		assert.Equal(t, tc.err.Error(), decodeError(t, resp))
+		resp.Body.Close()
+	}
 }
 
 func TestSilentConnectionIsClosedAfterReadHeaderTimeout(t *testing.T) {

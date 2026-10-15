@@ -37,6 +37,7 @@ commands:
   ls                      list workspaces
   inspect NAME            show one workspace as JSON
   start NAME              boot a workspace
+  suspend NAME            snapshot a running workspace to disk and free its memory; hvm start resumes it
   stop NAME [--grace 10s] shut a workspace down
   rm NAME [--force]       remove a workspace
   logs NAME [-f]          print the console log
@@ -84,6 +85,7 @@ var commands = map[string]command{
 	"ls":         ls,
 	"inspect":    inspect,
 	"start":      start,
+	"suspend":    suspend,
 	"stop":       stop,
 	"rm":         rm,
 	"logs":       logs,

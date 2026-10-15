@@ -198,6 +198,14 @@ func (c *Client) Start(ctx context.Context, name string) (api.Workspace, error) 
 	return w, err
 }
 
+// Suspend snapshots the running workspace name to disk and returns it
+// suspended.
+func (c *Client) Suspend(ctx context.Context, name string) (api.Workspace, error) {
+	var w api.Workspace
+	err := c.call(ctx, http.MethodPost, workspacePath(name, "suspend"), nil, &w)
+	return w, err
+}
+
 // Stop shuts down the workspace name and returns it. A grace above zero is
 // how long the guest gets to power off before it is killed; zero leaves it
 // to hvmd.

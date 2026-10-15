@@ -242,6 +242,16 @@ func start(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.W
 	return err
 }
 
+// suspend snapshots a running workspace to disk.
+func suspend(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.Writer) error {
+	pos, err := parseArgs(newFlagSet("suspend", stderr), args, 1, stderr)
+	if err != nil {
+		return err
+	}
+	_, err = ep.client.Suspend(ctx, pos[0])
+	return err
+}
+
 // stop shuts a workspace down, giving the guest --grace to power off.
 func stop(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.Writer) error {
 	fs := newFlagSet("stop", stderr)

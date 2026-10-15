@@ -5,9 +5,9 @@ package api
 import "time"
 
 // API paths. Per-workspace routes append "/{name}", and "/{name}/start",
-// "/{name}/stop", "/{name}/rebuild", "/{name}/resize", "/{name}/secrets",
-// "/{name}/logs", "/{name}/exec" or "/{name}/connect" for actions, to
-// PathWorkspaces.
+// "/{name}/suspend", "/{name}/stop", "/{name}/rebuild", "/{name}/resize",
+// "/{name}/secrets", "/{name}/logs", "/{name}/exec" or "/{name}/connect"
+// for actions, to PathWorkspaces.
 const (
 	PathVersion    = "/v1/version"
 	PathWorkspaces = "/v1/workspaces"
