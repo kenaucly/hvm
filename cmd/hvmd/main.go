@@ -50,8 +50,9 @@ type config struct {
 // parseFlags parses hvmd's command line, reporting errors and the usage to
 // stderr. It rejects positional arguments, a poll interval that is not
 // positive, a context limit below one byte or above 1 TiB and a negative
-// quota. With --version it skips those checks, since hvmd only prints its
-// version and exits.
+// quota, --max-snapshot-gib excepted, whose -1 default stands for the value
+// of --max-disk-gib and which only rejects values below -1. With --version
+// it skips those checks, since hvmd only prints its version and exits.
 func parseFlags(args []string) (config, error) {
 	var c config
 	fs := flag.NewFlagSet("hvmd", flag.ContinueOnError)
@@ -67,6 +68,7 @@ func parseFlags(args []string) (config, error) {
 	fs.IntVar(&c.quota.VCPUs, "max-vcpus", 0, "vCPUs one user's workspaces may add up to (0: unlimited)")
 	fs.IntVar(&c.quota.MemoryMiB, "max-memory-mib", 0, "MiB of memory one user's workspaces may add up to (0: unlimited)")
 	fs.IntVar(&c.quota.DiskGiB, "max-disk-gib", 0, "GiB of disk one user's workspaces may add up to (0: unlimited)")
+	fs.IntVar(&c.quota.SnapshotGiB, "max-snapshot-gib", -1, "GiB of snapshots one user's suspended workspaces may add up to (unset: the value of --max-disk-gib; 0: unlimited)")
 	fs.IntVar(&c.quota.Sessions, "max-sessions", 32, "exec and connect sessions one user may have open (0: unlimited)")
 	fs.BoolVar(&c.showVersion, "version", false, "print hvmd's version and exit")
 	if err := fs.Parse(args); err != nil {
@@ -87,6 +89,10 @@ func parseFlags(args []string) (config, error) {
 		err = fmt.Errorf("--max-context must be at most %d (1 TiB), got %d", int64(maxContextLimit), c.maxContext)
 	case c.quota.Workspaces < 0 || c.quota.VCPUs < 0 || c.quota.MemoryMiB < 0 || c.quota.DiskGiB < 0 || c.quota.Sessions < 0:
 		err = errors.New("--max-workspaces, --max-vcpus, --max-memory-mib, --max-disk-gib and --max-sessions must not be negative")
+	case c.quota.SnapshotGiB < -1:
+		err = errors.New("--max-snapshot-gib must be at least -1")
+	case c.quota.SnapshotGiB == -1:
+		c.quota.SnapshotGiB = c.quota.DiskGiB
 	}
 	if err != nil {
 		fmt.Fprintln(fs.Output(), err)

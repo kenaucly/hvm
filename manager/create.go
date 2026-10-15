@@ -172,6 +172,36 @@ func (m *Manager) checkQuota(ctx context.Context, w store.Workspace, exclude str
 	return nil
 }
 
+// snapshotGiB is the GiB a snapshot's memory file of memoryMiB takes in the
+// snapshot quota, rounded up.
+func snapshotGiB(memoryMiB int) int {
+	return (memoryMiB + 1023) / 1024
+}
+
+// checkSnapshotQuota fails with ErrQuota if a snapshot of w would take its
+// owner's snapshots past the Manager's Quota.SnapshotGiB. The usage counts
+// every other workspace of the owner that holds a snapshot, w's own left out.
+func (m *Manager) checkSnapshotQuota(ctx context.Context, w store.Workspace) error {
+	limit := m.cfg.Quota.SnapshotGiB
+	if limit == 0 {
+		return nil
+	}
+	rows, err := m.st.List(ctx, w.OwnerUID, false)
+	if err != nil {
+		return err
+	}
+	used := 0
+	for _, r := range rows {
+		if r.SnapshotFirecracker != "" && r.ID != w.ID {
+			used += snapshotGiB(r.MemoryMiB)
+		}
+	}
+	if request := snapshotGiB(w.MemoryMiB); used+request > limit {
+		return fmt.Errorf("%w: snapshot_gib: %d in use, %d requested, limit %d", ErrQuota, used, request, limit)
+	}
+	return nil
+}
+
 // buildResult is what build leaves in <dir>/build.
 type buildResult struct {
 	DefaultUser string

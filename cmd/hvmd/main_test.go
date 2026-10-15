@@ -20,6 +20,7 @@ func TestParseFlagsDefaults(t *testing.T) {
 	assert.Equal(t, 2*time.Second, c.pollInterval)
 	assert.Equal(t, int64(1<<30), c.maxContext)
 	assert.Equal(t, manager.Quota{Sessions: 32}, c.quota, "only the session cap by default")
+	assert.Equal(t, 0, c.quota.SnapshotGiB, "no snapshot limit by default")
 	assert.Equal(t, "/opt/hvm/bin/hvm-agent", c.agent)
 	c, err = parseFlags([]string{"--poll-interval", "500ms", "--max-context", "1024",
 		"--max-workspaces", "3", "--max-vcpus", "8", "--max-memory-mib", "8192", "--max-disk-gib", "100",
@@ -27,7 +28,7 @@ func TestParseFlagsDefaults(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 500*time.Millisecond, c.pollInterval)
 	assert.Equal(t, int64(1024), c.maxContext)
-	assert.Equal(t, manager.Quota{Workspaces: 3, VCPUs: 8, MemoryMiB: 8192, DiskGiB: 100, Sessions: 4}, c.quota)
+	assert.Equal(t, manager.Quota{Workspaces: 3, VCPUs: 8, MemoryMiB: 8192, DiskGiB: 100, SnapshotGiB: 100, Sessions: 4}, c.quota)
 	assert.Equal(t, "/x", c.agent)
 }
 
@@ -44,11 +45,27 @@ func TestParseFlagsRejects(t *testing.T) {
 		{"--max-memory-mib", "-1"},
 		{"--max-disk-gib", "-1"},
 		{"--max-sessions", "-1"},
+		{"--max-snapshot-gib", "-2"},
 		{"--no-such-flag"},
 		{"extra"},
 	} {
 		_, err := parseFlags(args)
 		assert.Error(t, err, "%q", args)
+	}
+}
+
+func TestMaxSnapshotGibFollowsDisk(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want int
+	}{
+		{[]string{"--max-disk-gib", "8"}, 8},
+		{[]string{"--max-disk-gib", "8", "--max-snapshot-gib", "0"}, 0},
+		{[]string{"--max-snapshot-gib", "2"}, 2},
+	} {
+		c, err := parseFlags(tc.args)
+		require.NoError(t, err, "%q", tc.args)
+		assert.Equal(t, tc.want, c.quota.SnapshotGiB, "%q", tc.args)
 	}
 }
 

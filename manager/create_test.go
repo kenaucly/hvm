@@ -360,6 +360,33 @@ func TestCreateWithoutQuotaIsUnlimited(t *testing.T) {
 	}
 }
 
+func TestSnapshotQuotaRoundsUpAndIsPerOwner(t *testing.T) {
+	f := newFixture(t)
+	f.m = New(f.cfgWith(func(c *Config) { c.Quota = Quota{SnapshotGiB: 3} }), f.st)
+	create := func(owner int, name string, memoryMiB int) store.Workspace {
+		_, err := f.m.Create(ctx, owner, api.CreateSpec{Name: name, Resources: api.Resources{MemoryMiB: api.Int(memoryMiB)}}, contextTar(t), io.Discard)
+		require.NoError(t, err)
+		w, err := f.st.Get(ctx, owner, name)
+		require.NoError(t, err)
+		require.Equal(t, memoryMiB, w.MemoryMiB)
+		return w
+	}
+	a := create(1000, "a", 1536)
+	b := create(1000, "b", 1024)
+	c := create(1001, "c", 4096)
+	create(1000, "d", 1024) // no snapshot, so not counted
+	require.NoError(t, f.st.SetSnapshot(ctx, a.ID, "fc", "k"))
+	require.NoError(t, f.st.SetSnapshot(ctx, c.ID, "fc", "k"))
+	require.NoError(t, CheckSnapshotQuota(f.m, ctx, b), "1536 MiB rounds up to 2 GiB, plus 1 is exactly the limit; d without a snapshot and the other owner's snapshot do not count")
+	b.MemoryMiB = 2048
+	require.ErrorIs(t, CheckSnapshotQuota(f.m, ctx, b), ErrQuota)
+	assert.EqualError(t, CheckSnapshotQuota(f.m, ctx, b), "quota exceeded: snapshot_gib: 2 in use, 2 requested, limit 3")
+	require.NoError(t, CheckSnapshotQuota(f.m, ctx, a), "a's own snapshot is left out of the usage")
+	f.m = New(f.cfgWith(func(c *Config) { c.Quota = Quota{} }), f.st)
+	b.MemoryMiB = 65536
+	assert.NoError(t, CheckSnapshotQuota(f.m, ctx, b), "no limit without a quota")
+}
+
 // res builds a Resources with every field given.
 func res(vcpus, memoryMiB, diskGiB int) api.Resources {
 	return api.Resources{VCPUs: api.Int(vcpus), MemoryMiB: api.Int(memoryMiB), DiskGiB: api.Int(diskGiB)}

@@ -1,6 +1,7 @@
 package manager
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -46,6 +47,11 @@ func PlanUpdate(w store.Workspace, sp spec.Workspace) (u store.SpecUpdate, seed 
 // ApplyUpdate is applyUpdate.
 func ApplyUpdate(w store.Workspace, u store.SpecUpdate) store.Workspace {
 	return applyUpdate(w, u)
+}
+
+// CheckSnapshotQuota is m.checkSnapshotQuota.
+func CheckSnapshotQuota(m *Manager, ctx context.Context, w store.Workspace) error {
+	return m.checkSnapshotQuota(ctx, w)
 }
 
 // SetupFromRows is setupFromRows.

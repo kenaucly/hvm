@@ -58,13 +58,17 @@ var (
 // of them whatever their state: a stopped workspace keeps its disk and its
 // place. A zero limit is no limit. Sessions is the most exec and connect
 // sessions one owner may have open at once across all their workspaces,
-// checked by Exec and Connect, not Create.
+// checked by Exec and Connect, not Create. SnapshotGiB is checked by
+// Suspend, not Create.
 type Quota struct {
 	Workspaces int
 	VCPUs      int
 	MemoryMiB  int
 	DiskGiB    int
-	Sessions   int
+	// SnapshotGiB is the GiB the memory files of one owner's suspended
+	// workspaces may add up to, each rounded up to GiB.
+	SnapshotGiB int
+	Sessions    int
 }
 
 // uidBase is added to a workspace's network index to give its jailed
@@ -81,7 +85,7 @@ type Config struct {
 	ChrootBase         string        // default vmm.DefaultChrootBase; tests point it at a temp dir
 	MaxContext         int64         // byte limit on an uploaded build context's files
 	PollInterval       time.Duration // how often a VM's unit is polled
-	Quota              Quota         // per-owner limits checked by Create, Sessions by Exec and Connect
+	Quota              Quota         // per-owner limits checked by Create, Sessions by Exec and Connect, SnapshotGiB by Suspend
 	Agent              string        // host path of hvm-agent, handed to image.DockerBuildx
 	// NewRunner returns the runner for host commands, sending their output
 	// to stdout. Production uses run.Exec{Stdout: w, Stderr: w}. It is called
