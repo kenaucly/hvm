@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/kenaucly/hvm/agent/wire"
 	"github.com/kenaucly/hvm/storage"
@@ -21,6 +22,15 @@ const (
 	hostnameFile  = "etc/hostname"
 	networkFile   = "etc/systemd/network/10-eth0.network"
 )
+
+// systemBusSocket is the socket dbus.socket listens on, through which
+// networkctl reaches networkd.
+const systemBusSocket = "/run/dbus/system_bus_socket"
+
+// busWait bounds how long a reload waits for the system bus: the agent
+// starts before dbus.socket, so a first boot's Setup can arrive before the
+// bus is up, and hvmd awaits the Setup's answer for 5 s.
+const busWait = 3 * time.Second
 
 // Identifier applies a workspace's identity to the guest.
 type Identifier interface {
@@ -45,7 +55,8 @@ type OSIdentifier struct {
 	kernelHostname func() (string, error)
 	// sethostname sets the kernel hostname.
 	sethostname func(name string) error
-	// reload has networkd reload its configuration.
+	// reload has networkd reload its configuration, once the system bus is
+	// up.
 	reload func() error
 	// hostname is the hostname last applied, else the boot hostname once
 	// Hostname has read it.
@@ -82,7 +93,7 @@ func (o *OSIdentifier) Apply(id wire.Identity) error {
 		sethostname = setHostname
 	}
 	if reload == nil {
-		reload = networkctlReload
+		reload = reloadAfterBus(systemBusSocket, busWait, networkctlReload)
 	}
 	dir := o.root
 	if dir == "" {
@@ -159,6 +170,24 @@ func readRoot(root *os.Root, rel string) (string, error) {
 	defer f.Close()
 	b, err := io.ReadAll(f)
 	return string(b), err
+}
+
+// reloadAfterBus returns a reload that waits up to wait for the system bus
+// socket at bus to exist, then calls run. A bus not up by then fails it as
+// "system bus not up after <wait>" without calling run.
+func reloadAfterBus(bus string, wait time.Duration, run func() error) func() error {
+	return func() error {
+		deadline := time.Now().Add(wait)
+		for {
+			if _, err := os.Stat(bus); err == nil {
+				return run()
+			}
+			if !time.Now().Before(deadline) {
+				return fmt.Errorf("system bus not up after %s", wait)
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
 }
 
 // networkctlReload runs networkctl reload, its combined output in the error.

@@ -199,3 +199,37 @@ func TestOSIdentifierErrors(t *testing.T) {
 		assert.Empty(t, rewritten(t, root), "nothing is written for a bad identity")
 	}
 }
+
+// TestReloadAfterBus covers the reload a first boot needs: hvmd's Setup
+// arrives from early in boot, before dbus.socket listens, and networkctl
+// reload cannot reach networkd without the system bus, so the reload
+// waits for the bus socket first.
+func TestReloadAfterBus(t *testing.T) {
+	bus := filepath.Join(t.TempDir(), "system_bus_socket")
+	var runs int
+	var busAtRun bool
+	run := func() error {
+		runs++
+		_, err := os.Stat(bus)
+		busAtRun = err == nil
+		return nil
+	}
+
+	assert.EqualError(t, agent.ReloadAfterBus(bus, 100*time.Millisecond, run)(),
+		"system bus not up after 100ms")
+	assert.Zero(t, runs, "no networkctl without the bus")
+
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		_ = os.WriteFile(bus, nil, 0o666)
+	}()
+	require.NoError(t, agent.ReloadAfterBus(bus, 5*time.Second, run)())
+	assert.Equal(t, 1, runs)
+	assert.True(t, busAtRun, "networkctl runs once the bus is there")
+
+	assert.NoError(t, agent.ReloadAfterBus(bus, 0, run)(), "a bus already up needs no wait")
+	assert.Equal(t, 2, runs)
+
+	boom := errors.New("boom")
+	assert.Equal(t, boom, agent.ReloadAfterBus(bus, 0, func() error { return boom })())
+}

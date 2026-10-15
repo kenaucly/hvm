@@ -43,3 +43,7 @@ func NewFSFreezer(sync func(), ioctl func(path string, req uint) error) FSFreeze
 func NewOSIdentifier(root string, kernelHostname func() (string, error), sethostname func(name string) error, reload func() error) *OSIdentifier {
 	return &OSIdentifier{root: root, kernelHostname: kernelHostname, sethostname: sethostname, reload: reload}
 }
+
+// ReloadAfterBus is the reload of the real OSIdentifier over a bus socket
+// path, a wait and a networkctl of the test's.
+var ReloadAfterBus = reloadAfterBus
