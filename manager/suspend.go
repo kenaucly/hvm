@@ -194,8 +194,8 @@ func (m *Manager) abandonSuspend(ctx context.Context, r run.Runner, w store.Work
 	slog.Warn("suspend could not resume the workspace; killing it", "workspace", w.ID, "err", err)
 	_, _ = killAndWait(ctx, r, vmunit.UnitName(w.ID))
 	m.cleanup(ctx, w)
-	lastErr := cause.Error() + "; " + err.Error()
-	return errors.Join(cause, err, m.st.SetState(ctx, w.ID, store.StateStopped, lastErr))
+	joined := errors.Join(cause, err)
+	return errors.Join(joined, m.st.SetState(ctx, w.ID, store.StateStopped, oneLine(joined)))
 }
 
 // removeSnapshotFiles removes whatever a suspend of w left in its jail's

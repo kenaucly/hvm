@@ -128,7 +128,7 @@ func (m *Manager) Start(ctx context.Context, ownerUID int, name string) (api.Wor
 			_, _ = killAndWait(bg, r, vmunit.UnitName(w.ID))
 		}
 		m.cleanup(bg, w)
-		return api.Workspace{}, errors.Join(err, m.st.SetState(bg, w.ID, failed, err.Error()))
+		return api.Workspace{}, errors.Join(err, m.st.SetState(bg, w.ID, failed, oneLine(err)))
 	}
 	if err := m.st.SetState(bg, w.ID, store.StateRunning, ""); err != nil {
 		return api.Workspace{}, err

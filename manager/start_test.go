@@ -880,6 +880,37 @@ func TestStartResumeLoadTimeoutSpendsSnapshot(t *testing.T) {
 	assert.NoDirExists(t, f.jailDir(w))
 }
 
+func TestStartResumeFailedSpendStoresOneLine(t *testing.T) {
+	f := newFixture(t)
+	w := f.suspended(t, 1000, "demo")
+	f.r.afterKill = showKilled
+	f.resumeOnMachine(t)
+	ShortenConfigureTimeout(t, 200*time.Millisecond)
+	dir := filepath.Join(f.data, "vms", w.ID)
+	// The load runs the guest and answers too late; by then the snapshot
+	// sits in the jail and <dir> is a file, so the spend cannot remove
+	// <dir>/snapshot.
+	f.rec.Hook("PUT /snapshot/load", func() {
+		if err := os.Rename(dir, dir+".moved"); err != nil {
+			t.Errorf("move %s: %v", dir, err)
+		}
+		if err := os.WriteFile(dir, nil, 0o600); err != nil {
+			t.Errorf("write %s: %v", dir, err)
+		}
+		time.Sleep(time.Second)
+	})
+	f.r.show = []string{showActive}
+
+	_, err := f.m.Start(ctx, 1000, "demo")
+	require.Error(t, err)
+	assert.True(t, strings.HasPrefix(err.Error(), "restore: "), err.Error())
+	assert.Contains(t, err.Error(), "\nspend snapshot: ", "the returned error keeps both pieces")
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, store.StateStopped, row.State)
+	assert.NotContains(t, row.LastError, "\n", "hvm ls shows one line")
+	assert.Equal(t, strings.ReplaceAll(err.Error(), "\n", "; "), row.LastError)
+}
+
 func TestStartResumeLoadTimeoutNotStartedStaysSuspended(t *testing.T) {
 	f := newFixture(t)
 	w := f.suspended(t, 1000, "demo")

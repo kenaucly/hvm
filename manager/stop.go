@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -261,6 +262,12 @@ func lastError(s vmunit.Status) string {
 		return ""
 	}
 	return exitString(s)
+}
+
+// oneLine returns err's text for last_error on one line: the lines of a
+// joined error are separated by "; ", so hvm ls and hvm status show one line.
+func oneLine(err error) string {
+	return strings.ReplaceAll(err.Error(), "\n", "; ")
 }
 
 // exitString describes how a unit exited, as "<Result>, exit status <N>".
