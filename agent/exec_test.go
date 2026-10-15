@@ -1,8 +1,10 @@
 package agent_test
 
 import (
+	"bytes"
 	"context"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"os/user"
@@ -63,12 +65,15 @@ func collect(t *testing.T, p agent.Process) result {
 }
 
 // start runs req with an ExecRunner whose env file does not exist, so the
-// host's own /run/hvm/env never leaks into a test.
+// host's own /run/hvm/env never leaks into a test, and kills the command's
+// process group when the test ends.
 func start(t *testing.T, req wire.ExecRequest) agent.Process {
 	t.Helper()
 	r := agent.ExecRunner{Hostname: "ws", EnvFile: filepath.Join(t.TempDir(), "env")}
 	p, err := r.Start(context.Background(), req)
 	require.NoError(t, err)
+	// A test that fails before its command ends leaves no child behind.
+	t.Cleanup(func() { _ = p.Signal(syscall.SIGKILL) })
 	return p
 }
 
@@ -155,13 +160,27 @@ func TestExecRunnerEnvFileOrder(t *testing.T) {
 }
 
 func TestExecRunnerBadEnvFile(t *testing.T) {
-	envFile := filepath.Join(t.TempDir(), "env")
-	require.NoError(t, os.WriteFile(envFile, []byte("FOO=bar\n"), 0o400))
-	_, err := agent.ExecRunner{EnvFile: envFile}.Start(context.Background(), wire.ExecRequest{Argv: []string{"true"}, User: self(t)})
-	assert.EqualError(t, err, "secrets env: line 1: not an export line")
-
-	_, err = agent.ExecRunner{EnvFile: t.TempDir()}.Start(context.Background(), wire.ExecRequest{Argv: []string{"true"}, User: self(t)})
+	_, err := agent.ExecRunner{EnvFile: t.TempDir()}.Start(context.Background(), wire.ExecRequest{Argv: []string{"true"}, User: self(t)})
 	assert.ErrorContains(t, err, "secrets env: ")
+}
+
+func TestExecInjectsGoodLinesAndLogs(t *testing.T) {
+	var logs bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+
+	envFile := filepath.Join(t.TempDir(), "env")
+	content := agent.EnvLine("A", []byte("1")) + "garbage\n" + agent.EnvLine("B", []byte("2"))
+	require.NoError(t, os.WriteFile(envFile, []byte(content), 0o400))
+	p, err := agent.ExecRunner{EnvFile: envFile}.Start(context.Background(), wire.ExecRequest{Argv: []string{"sh", "-c", "echo $A $B"}, User: self(t)})
+	require.NoError(t, err)
+	r := collect(t, p)
+	require.NoError(t, r.err)
+	assert.Equal(t, "1 2\n", r.stdout, "the good lines are injected")
+
+	assert.Equal(t, 1, strings.Count(logs.String(), "level=WARN"), logs.String())
+	assert.Contains(t, logs.String(), `msg="env file" path=`+envFile+" line=2", logs.String())
 }
 
 func TestExecRunnerSignalIs128Plus(t *testing.T) {

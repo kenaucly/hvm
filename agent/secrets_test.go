@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 
 	"github.com/kenaucly/hvm/agent"
@@ -215,48 +216,163 @@ func TestWriteSecretsWriteError(t *testing.T) {
 	assert.True(t, strings.HasPrefix(err.Error(), "secrets: "), err.Error())
 }
 
+func TestWriteSecretsEmptySetMakesNoDir(t *testing.T) {
+	sw, root, l := secretsUnder(t)
+	require.NoError(t, sw.WriteSecrets("dev", nil))
+	assert.NoDirExists(t, filepath.Join(root, "secrets"), "an empty set creates nothing")
+	assert.Empty(t, l.chowns, "and chowns nothing")
+}
+
+func TestWriteSecretsEmptySetSweeps(t *testing.T) {
+	sw, root, _ := secretsUnder(t)
+	require.NoError(t, sw.WriteSecrets("dev", []wire.Secret{{Name: "TOKEN", Export: true, Value: []byte("t")}}))
+	require.FileExists(t, filepath.Join(root, "env"))
+
+	require.NoError(t, sw.WriteSecrets("dev", nil))
+	entries, err := os.ReadDir(filepath.Join(root, "secrets"))
+	require.NoError(t, err)
+	for _, e := range entries {
+		assert.False(t, e.Type().IsRegular(), "left behind: %s", e.Name())
+	}
+	assert.NoFileExists(t, filepath.Join(root, "env"))
+}
+
+func TestWriteSecretsWriteErrorLeavesNoTemp(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "hvm")
+	l := &fakeLookup{}
+	chown := func(f *os.File, uid, gid int) error {
+		fi, err := f.Stat()
+		if err != nil {
+			return err
+		}
+		if fi.IsDir() {
+			return nil
+		}
+		return errors.New("chown: operation not permitted")
+	}
+	err := agent.NewRunSecrets(root, yes, l.lookup, chown).WriteSecrets("dev", []wire.Secret{{Name: "A", Value: []byte("a")}})
+	assert.EqualError(t, err, "secret A: write: chown: operation not permitted")
+	assert.Empty(t, names(t, filepath.Join(root, "secrets")), "no temporary file is left")
+}
+
+func TestWriteSecretsRealChown(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("needs root to chown")
+	}
+	root := filepath.Join(t.TempDir(), "hvm")
+	l := &fakeLookup{}
+	// The fake lookup, the real default chown.
+	require.NoError(t, agent.NewRunSecrets(root, yes, l.lookup, nil).WriteSecrets("dev", []wire.Secret{{Name: "TOKEN", Export: true, Value: []byte("t")}}))
+	for path, want := range map[string][2]uint32{
+		filepath.Join(root, "secrets"):          {devUID, devGID},
+		filepath.Join(root, "secrets", "TOKEN"): {devUID, devGID},
+		filepath.Join(root, "env"):              {0, devGID},
+	} {
+		fi, err := os.Stat(path)
+		require.NoError(t, err)
+		st := fi.Sys().(*syscall.Stat_t)
+		assert.Equal(t, want, [2]uint32{st.Uid, st.Gid}, path)
+	}
+}
+
 func TestEnvLineAndParse(t *testing.T) {
 	assert.Equal(t, "export A='x'\\''y'\n", agent.EnvLine("A", []byte("x'y")))
-	got, err := agent.ParseEnvFile(strings.NewReader(agent.EnvLine("A", []byte("x'y")) + agent.EnvLine("B", nil)))
+	got, bad, err := agent.ParseEnvFile(strings.NewReader(agent.EnvLine("A", []byte("x'y")) + agent.EnvLine("B", nil)))
 	require.NoError(t, err)
+	assert.Empty(t, bad)
 	assert.Equal(t, []string{"A=x'y", "B="}, got)
 
 	multi := "line one\nit's 'quoted'\n\nend"
-	got, err = agent.ParseEnvFile(strings.NewReader(agent.EnvLine("K", []byte(multi)) + agent.EnvLine("Z", []byte("z"))))
+	got, bad, err = agent.ParseEnvFile(strings.NewReader(agent.EnvLine("K", []byte(multi)) + agent.EnvLine("Z", []byte("z"))))
 	require.NoError(t, err)
+	assert.Empty(t, bad)
 	assert.Equal(t, []string{"K=" + multi, "Z=z"}, got)
 
-	got, err = agent.ParseEnvFile(strings.NewReader(""))
+	got, bad, err = agent.ParseEnvFile(strings.NewReader(""))
 	require.NoError(t, err)
+	assert.Empty(t, bad)
 	assert.Empty(t, got)
 
-	got, err = agent.ParseEnvFile(strings.NewReader("export A='a'"))
+	got, bad, err = agent.ParseEnvFile(strings.NewReader("export A='a'"))
 	require.NoError(t, err)
+	assert.Empty(t, bad)
 	assert.Equal(t, []string{"A=a"}, got, "the last newline may be missing")
 }
 
 func TestParseEnvFileRejectsOtherFormats(t *testing.T) {
-	for in, want := range map[string]string{
-		"FOO=bar\n":                   "line 1: not an export line",
-		"export A='a'\nB=b\n":         "line 2: not an export line",
-		"export A=a\n":                "line 1: not an export line",
-		"export ='a'\n":               "line 1: not an export line",
-		"export A='a\n":               "line 1: unterminated value",
-		"export A='a'x\n":             "line 1: text after the value",
-		"export A='a'\nexport B='b'x": "line 2: text after the value",
+	for in, want := range map[string]struct {
+		vars []string
+		bad  []int
+	}{
+		"FOO=bar\n":                   {nil, []int{1}},
+		"export A='a'\nB=b\n":         {[]string{"A=a"}, []int{2}},
+		"export A=a\n":                {nil, []int{1}},
+		"export ='a'\n":               {nil, []int{1}},
+		"export A='a\n":               {nil, []int{1}},
+		"export A='a'x\n":             {nil, []int{1}},
+		"export A='a'\nexport B='b'x": {[]string{"A=a"}, []int{2}},
 	} {
-		_, err := agent.ParseEnvFile(strings.NewReader(in))
-		assert.EqualError(t, err, want, "%q", in)
+		vars, bad, err := agent.ParseEnvFile(strings.NewReader(in))
+		require.NoError(t, err, "%q", in)
+		assert.Equal(t, want.vars, vars, "%q", in)
+		assert.Equal(t, want.bad, bad, "%q", in)
 	}
 }
 
+func TestParseEnvFileSkipsBadLines(t *testing.T) {
+	for _, tc := range []struct {
+		name, in string
+		vars     []string
+		bad      []int
+	}{
+		{"bad line between good ones", "export A='1'\ngarbage\nexport B='2'\n", []string{"A=1", "B=2"}, []int{2}},
+		{"export inside a value is data", "export M='x\nexport X=y'\n", []string{"M=x\nexport X=y"}, nil},
+		{"numbering counts value lines", "export M='a\nb'\ngarbage\nexport B='2'\n", []string{"M=a\nb", "B=2"}, []int{3}},
+		{"unterminated value ends the parse", "export A='1'\nexport U='never\n", []string{"A=1"}, []int{2}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			vars, bad, err := agent.ParseEnvFile(strings.NewReader(tc.in))
+			require.NoError(t, err)
+			assert.Equal(t, tc.vars, vars)
+			assert.Equal(t, tc.bad, bad)
+		})
+	}
+}
+
+func TestParseEnvFileTooLarge(t *testing.T) {
+	line := agent.EnvLine("A", []byte("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))
+	var b strings.Builder
+	for b.Len() <= 2<<20 {
+		b.WriteString(line)
+	}
+	in := b.String()[:2<<20+1]
+	_, _, err := agent.ParseEnvFile(strings.NewReader(in))
+	assert.Error(t, err)
+
+	_, _, err = agent.ParseEnvFile(strings.NewReader(in[:2<<20]))
+	assert.NoError(t, err, "2 MiB itself is accepted")
+}
+
 func TestStatfsTmpfs(t *testing.T) {
+	mounts, err := os.ReadFile("/proc/mounts")
+	if err != nil {
+		t.Skip("no /proc/mounts:", err)
+	}
+	shm := false
+	for _, line := range strings.Split(string(mounts), "\n") {
+		if f := strings.Fields(line); len(f) >= 3 && f[1] == "/dev/shm" && f[2] == "tmpfs" {
+			shm = true
+		}
+	}
+	if !shm {
+		t.Skip("/dev/shm is not a tmpfs here")
+	}
 	tmpfs, err := agent.StatfsTmpfs("/proc")
 	require.NoError(t, err)
 	assert.False(t, tmpfs, "procfs is no tmpfs")
-	if tmpfs, err := agent.StatfsTmpfs("/dev/shm"); err == nil {
-		assert.True(t, tmpfs, "/dev/shm is a tmpfs")
-	}
+	tmpfs, err = agent.StatfsTmpfs("/dev/shm")
+	require.NoError(t, err)
+	assert.True(t, tmpfs, "/dev/shm is a tmpfs")
 	_, err = agent.StatfsTmpfs("/nonexistent-hvm")
 	assert.EqualError(t, err, "statfs /nonexistent-hvm: no such file or directory")
 }

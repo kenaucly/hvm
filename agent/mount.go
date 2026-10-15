@@ -93,13 +93,15 @@ func (m LabelMounter) Mount(label, path string) error {
 
 // mountedFrom reads a mount table in /proc/self/mountinfo format and returns
 // the source of the mount at path, the last one when mounts are stacked
-// there. Field 5 of a line is the mount point; past the "-" separator come
-// the filesystem type and the source.
+// there. Field 4 of a line is the root of the mount within its filesystem
+// and field 5 the mount point; past the "-" separator come the filesystem
+// type and the source. Only a line whose root is / counts: a bind mount of
+// a subdirectory at path is not the filesystem itself.
 func mountedFrom(r io.Reader, path string) (source string, ok bool) {
 	sc := bufio.NewScanner(r)
 	for sc.Scan() {
 		fields := strings.Fields(sc.Text())
-		if len(fields) < 5 || unescapeMountinfo(fields[4]) != path {
+		if len(fields) < 5 || fields[3] != "/" || unescapeMountinfo(fields[4]) != path {
 			continue
 		}
 		for i := 5; i+2 < len(fields); i++ {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -890,4 +891,48 @@ func TestServeBadSetupPayloadIsError(t *testing.T) {
 	assert.Contains(t, e.Message, "bad setup request: ")
 	assert.Error(t, waitDone(t, done))
 	assert.Empty(t, m.calls)
+}
+
+func TestServeSetupRefusesBadMount(t *testing.T) {
+	for _, mount := range []wire.Mount{
+		{Label: "bad label", Path: "/home"},
+		{Label: "", Path: "/home"},
+		{Label: "seventeen-chars-x", Path: "/home"},
+		{Label: "hvm-data", Path: "rel/x"},
+		{Label: "hvm-data", Path: "/"},
+		{Label: "hvm-data", Path: "/home/../etc"},
+		{Label: "hvm-data", Path: "/home/"},
+	} {
+		m := &fakeMounter{}
+		sw := &fakeSecrets{}
+		_, enc, dec, done := serveSession(t, context.Background(), nil, m, sw)
+		// A good mount first: nothing is mounted unless every mount is good.
+		mounts := []wire.Mount{{Label: "hvm-work", Path: "/work"}, mount}
+		require.NoError(t, enc.WriteJSON(wire.TypeSetup, wire.Setup{Mounts: mounts}))
+
+		f := readFrame(t, dec)
+		require.Equal(t, wire.TypeError, f.Type, "%+v: payload %q", mount, f.Payload)
+		var e wire.Error
+		require.NoError(t, f.Unmarshal(&e))
+		assert.True(t, strings.HasPrefix(e.Message, "bad setup request: "), e.Message)
+		assert.NoError(t, waitDone(t, done))
+		assert.Empty(t, m.calls, "%+v", mount)
+		assert.Empty(t, sw.calls, "%+v", mount)
+	}
+}
+
+func TestServeSetupNilMounter(t *testing.T) {
+	sw := &fakeSecrets{}
+	_, enc, dec, done := serveSession(t, context.Background(), nil, nil, sw)
+	require.NoError(t, enc.WriteJSON(wire.TypeSetup, wire.Setup{Mounts: []wire.Mount{{Label: "hvm-data", Path: "/home"}}}))
+	expectError(t, dec, "no mounter")
+	assert.NoError(t, waitDone(t, done))
+	assert.Empty(t, sw.calls)
+
+	_, enc, dec, done = serveSession(t, context.Background(), nil, nil, sw)
+	require.NoError(t, enc.WriteJSON(wire.TypeSetup, wire.Setup{User: "dev"}))
+	f := readFrame(t, dec)
+	assert.Equal(t, wire.TypeDone, f.Type, "payload %q", f.Payload)
+	assert.NoError(t, waitDone(t, done))
+	assert.Len(t, sw.calls, 1)
 }

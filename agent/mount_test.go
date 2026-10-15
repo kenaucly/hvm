@@ -112,3 +112,23 @@ func TestLabelMounterResolvesSymlinkedPath(t *testing.T) {
 	require.NoError(t, m.Mount("hvm-data", link))
 	assert.Empty(t, mounted, "the symlink's target is already mounted from that device")
 }
+
+func TestMountedFromIgnoresSubdirBind(t *testing.T) {
+	home := filepath.Join(tempDir(t), "home")
+	var mounted []string
+	mnt := func(dev, path string) error { mounted = append(mounted, dev+" "+path); return nil }
+	resolve := func(string) (string, error) { return "/dev/vdb", nil }
+	info := func(s string) func() (io.ReadCloser, error) {
+		return func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(s)), nil }
+	}
+
+	// A subdirectory of the data disk bound at the path is not the disk.
+	m := agent.NewLabelMounter(resolve, info("36 25 0:32 /sub "+home+" rw - ext4 /dev/vdb rw\n"), mnt)
+	require.NoError(t, m.Mount("hvm-data", home))
+	assert.Equal(t, []string{"/dev/vdb " + home}, mounted, "a bind of /sub is no match")
+
+	mounted = nil
+	m = agent.NewLabelMounter(resolve, info("36 25 0:32 / "+home+" rw - ext4 /dev/vdb rw\n"), mnt)
+	require.NoError(t, m.Mount("hvm-data", home))
+	assert.Empty(t, mounted, "the disk's root at the path is a match")
+}

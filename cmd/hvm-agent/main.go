@@ -12,6 +12,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net"
 	"os"
 	"os/signal"
 	"sync"
@@ -106,7 +107,14 @@ func serve(ctx context.Context, l acceptor, r agent.Runner, mnt agent.Mounter, s
 		sessions.Add(1)
 		go func() {
 			defer sessions.Done()
-			if err := agent.Serve(ctx, f, r, mnt, sw, version); err != nil {
+			err := agent.Serve(ctx, f, r, mnt, sw, version)
+			switch {
+			case err == nil:
+			case ctx.Err() != nil, errors.Is(err, net.ErrClosed), errors.Is(err, os.ErrClosed):
+				// The agent is stopping or the connection is gone: one
+				// warning per open session would only be noise.
+				log.Debug("session", "err", err)
+			default:
 				log.Warn("session", "err", err)
 			}
 		}()

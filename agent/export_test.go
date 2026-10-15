@@ -28,3 +28,6 @@ func NewRunSecrets(root string, isTmpfs func(dir string) (bool, error), lookup f
 
 // StatfsTmpfs is the real isTmpfs of RunSecrets.
 var StatfsTmpfs = statfsTmpfs
+
+// OpenPty is the pty opener of ExecRunner.
+var OpenPty = openPty

@@ -58,8 +58,11 @@ type RunSecrets struct {
 // are left alone. The exported secrets go to Root/env, one EnvLine each,
 // owned by root with user's group and mode 0440: user reads and sources it
 // but cannot change it, since root login shells source it and every exec,
-// root's included, takes its variables. With none, Root/env is removed. It
-// holds setupMu for its whole run.
+// root's included, takes its variables. With none, Root/env is removed.
+// An empty set creates and chowns no directory; it only removes Root/env
+// and sweeps Root/secrets when an earlier set left it. A failure partway
+// leaves a mixed set until the next Setup. It holds setupMu for its whole
+// run.
 func (s RunSecrets) WriteSecrets(user string, secrets []wire.Secret) error {
 	setupMu.Lock()
 	defer setupMu.Unlock()
@@ -96,14 +99,16 @@ func (s RunSecrets) WriteSecrets(user string, secrets []wire.Secret) error {
 	}
 
 	dir := filepath.Join(root, "secrets")
-	if err := makeDir(root, 0o755); err != nil {
-		return fmt.Errorf("secrets: %w", err)
-	}
-	if err := makeDir(dir, 0o700); err != nil {
-		return fmt.Errorf("secrets: %w", err)
-	}
-	if err := chownPath(dir, func(f *os.File) error { return chown(f, uid, gid) }); err != nil {
-		return fmt.Errorf("secrets: %w", err)
+	if len(secrets) > 0 {
+		if err := makeDir(root, 0o755); err != nil {
+			return fmt.Errorf("secrets: %w", err)
+		}
+		if err := makeDir(dir, 0o700); err != nil {
+			return fmt.Errorf("secrets: %w", err)
+		}
+		if err := chownPath(dir, func(f *os.File) error { return chown(f, uid, gid) }); err != nil {
+			return fmt.Errorf("secrets: %w", err)
+		}
 	}
 
 	keep := make(map[string]bool, len(secrets))
@@ -127,6 +132,9 @@ func (s RunSecrets) WriteSecrets(user string, secrets []wire.Secret) error {
 	}
 
 	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) && len(secrets) == 0 {
+		return nil
+	}
 	if err != nil {
 		return fmt.Errorf("secrets: %w", err)
 	}
@@ -161,9 +169,10 @@ func chownPath(path string, chown func(f *os.File) error) error {
 }
 
 // replaceFile writes data to dir/name with mode perm and the owner chown
-// sets on the open file, through a temporary file in dir renamed over it. An error leaves no
-// temporary file behind and names the failed step without the temporary
-// path, as in "no space left on device" or "chown: operation not permitted".
+// sets on the open file, through a temporary file in dir renamed over it.
+// An error leaves no temporary file behind and names the failed step
+// without the temporary path, as in "no space left on device" or
+// "chown: operation not permitted".
 func replaceFile(dir, name string, data []byte, perm os.FileMode, chown func(f *os.File) error) (err error) {
 	f, err := os.CreateTemp(dir, ".tmp-*")
 	if err != nil {
@@ -264,46 +273,79 @@ func EnvLine(name string, value []byte) string {
 	return "export " + name + "='" + strings.ReplaceAll(string(value), "'", `'\''`) + "'\n"
 }
 
-// ParseEnvFile reads EnvLine output back as NAME=VALUE strings, in order.
-// It accepts that format only: an entry that does not start with
-// "export NAME='", whose value has no closing quote, or whose closing quote
-// is followed by anything but a newline is an error naming its line, as in
-// "line 2: not an export line". The last newline may be missing.
-func ParseEnvFile(r io.Reader) ([]string, error) {
-	b, err := io.ReadAll(r)
+// maxEnvFile is the largest env file ParseEnvFile reads.
+const maxEnvFile = 2 << 20
+
+// ParseEnvFile returns the variables of an env file written by EnvLine.
+// An entry it cannot parse is skipped up to the next line starting with
+// "export " and its line number is added to bad; an unterminated value
+// ends the parse. err is a read error or a file over 2 MiB.
+//
+// It returns NAME=VALUE strings, in order. An entry parses when it starts
+// with "export NAME='", its value has a closing quote and that quote is
+// followed by a newline or the end of the file. A line starting with
+// "export " inside a value is part of the value: the parse looks for the
+// next entry there only after an error.
+func ParseEnvFile(r io.Reader) (vars []string, bad []int, err error) {
+	b, err := io.ReadAll(io.LimitReader(r, maxEnvFile+1))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	if len(b) > maxEnvFile {
+		return nil, nil, errors.New("over 2 MiB")
 	}
 	rest := string(b)
-	var vars []string
 	for line := 1; rest != ""; {
-		after, ok := strings.CutPrefix(rest, "export ")
-		eq := strings.Index(after, "='")
-		if !ok || eq < 0 || !validSecretName(after[:eq]) {
-			return nil, fmt.Errorf("line %d: not an export line", line)
+		v, n, ok := envEntry(rest)
+		if ok {
+			vars = append(vars, v)
+		} else {
+			bad = append(bad, line)
 		}
-		name := after[:eq]
-		rest = after[eq+2:]
-		var value strings.Builder
-		for {
-			i := strings.IndexByte(rest, '\'')
-			if i < 0 {
-				return nil, fmt.Errorf("line %d: unterminated value", line)
-			}
-			value.WriteString(rest[:i])
-			rest = rest[i+1:]
-			if !strings.HasPrefix(rest, `\''`) {
-				break
-			}
-			value.WriteByte('\'')
-			rest = rest[3:]
+		line += strings.Count(rest[:n], "\n")
+		rest = rest[n:]
+		if ok {
+			continue
 		}
-		if rest != "" && rest[0] != '\n' {
-			return nil, fmt.Errorf("line %d: text after the value", line+strings.Count(value.String(), "\n"))
+		i := strings.Index(rest, "\nexport ")
+		if i < 0 {
+			break
 		}
-		rest = strings.TrimPrefix(rest, "\n")
-		vars = append(vars, name+"="+value.String())
-		line += 1 + strings.Count(value.String(), "\n")
+		line += strings.Count(rest[:i+1], "\n")
+		rest = rest[i+1:]
 	}
-	return vars, nil
+	return vars, bad, nil
+}
+
+// envEntry parses the entry at the start of s. It returns NAME=VALUE and the
+// length of the entry with its newline, or, when the entry does not parse,
+// ok false and how far it got: the whole of s for a value with no closing
+// quote, so the parse ends there.
+func envEntry(s string) (v string, n int, ok bool) {
+	after, ok := strings.CutPrefix(s, "export ")
+	eq := strings.Index(after, "='")
+	if !ok || eq < 0 || !validSecretName(after[:eq]) {
+		return "", 0, false
+	}
+	name := after[:eq]
+	rest := after[eq+2:]
+	var value strings.Builder
+	for {
+		i := strings.IndexByte(rest, '\'')
+		if i < 0 {
+			return "", len(s), false
+		}
+		value.WriteString(rest[:i])
+		rest = rest[i+1:]
+		if !strings.HasPrefix(rest, `\''`) {
+			break
+		}
+		value.WriteByte('\'')
+		rest = rest[3:]
+	}
+	if rest != "" && rest[0] != '\n' {
+		return "", len(s) - len(rest), false
+	}
+	rest = strings.TrimPrefix(rest, "\n")
+	return name + "=" + value.String(), len(s) - len(rest), true
 }

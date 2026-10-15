@@ -12,19 +12,26 @@ import (
 // errNoDisk reports a label no block device carries.
 var errNoDisk = errors.New("no such disk")
 
+// sysBlock lists the block devices and devDir holds their nodes; tests
+// point them at a fake tree.
+var (
+	sysBlock = "/sys/block"
+	devDir   = "/dev"
+)
+
 // resolveLabel returns the device holding the filesystem labelled label:
 // the target of /dev/disk/by-label/<label> where udev made one, else the
 // first disk under /sys/block whose superblock carries that label.
 func resolveLabel(label string) (string, error) {
-	if dev, err := filepath.EvalSymlinks("/dev/disk/by-label/" + label); err == nil {
+	if dev, err := filepath.EvalSymlinks(filepath.Join(devDir, "disk", "by-label", label)); err == nil {
 		return dev, nil
 	}
-	disks, err := os.ReadDir("/sys/block")
+	disks, err := os.ReadDir(sysBlock)
 	if err != nil {
 		return "", err
 	}
 	for _, d := range disks {
-		dev := "/dev/" + d.Name()
+		dev := filepath.Join(devDir, d.Name())
 		sb, err := readHead(dev)
 		if err == nil && labelOf(sb) == label {
 			return dev, nil

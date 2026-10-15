@@ -117,3 +117,54 @@ func TestServeStopsOnOtherAcceptErrors(t *testing.T) {
 	}
 	assert.NotContains(t, logs.String(), "level=WARN", logs.String())
 }
+
+func TestShutdownLogsNoWarnPerSession(t *testing.T) {
+	var logs syncBuffer
+	log := slog.New(slog.NewTextHandler(&logs, nil))
+	agentA, testA := socketpair(t)
+	agentB, testB := socketpair(t)
+	l := &scriptedAcceptor{closed: make(chan struct{}), script: []func() (*os.File, error){
+		func() (*os.File, error) { return agentA, nil },
+		func() (*os.File, error) { return agentB, nil },
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- serve(ctx, l, agent.ExecRunner{Hostname: "ws"}, agent.LabelMounter{}, agent.RunSecrets{}, log)
+	}()
+
+	// Both sessions are open, waiting for their request.
+	for _, end := range []*os.File{testA, testB} {
+		f, err := wire.NewDecoder(end).Read()
+		require.NoError(t, err)
+		require.Equal(t, wire.TypeHello, f.Type)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		assert.NoError(t, err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("serve did not return after cancel")
+	}
+	assert.NotContains(t, logs.String(), "level=WARN", logs.String())
+	assert.Contains(t, logs.String(), "msg=stopped")
+}
+
+// syncBuffer is a bytes.Buffer safe for the concurrent writes of sessions.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}

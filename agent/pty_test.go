@@ -9,19 +9,22 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kenaucly/hvm/agent"
 	"github.com/kenaucly/hvm/agent/wire"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// needPty skips the test when no pty can be opened here.
+// needPty skips the test when no pty pair can be opened here, with the
+// opener ExecRunner uses.
 func needPty(t *testing.T) {
 	t.Helper()
-	f, err := os.OpenFile("/dev/ptmx", os.O_RDWR, 0)
+	master, slave, err := agent.OpenPty(os.Getuid(), os.Getgid())
 	if err != nil {
 		t.Skip("no pty:", err)
 	}
-	f.Close()
+	master.Close()
+	slave.Close()
 }
 
 // needStty skips the test without a pty or without stty.

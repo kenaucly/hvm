@@ -2,6 +2,7 @@ package agent_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -53,11 +54,17 @@ func closedPort(t *testing.T) int {
 	return port
 }
 
-// expectEOF fails the test unless conn reads EOF within a second.
+// expectEOF fails the test unless conn reads EOF within a second. A
+// net.Pipe whose far end has already closed fails SetReadDeadline with
+// io.ErrClosedPipe, which is that same end.
 func expectEOF(t *testing.T, conn net.Conn) {
 	t.Helper()
-	require.NoError(t, conn.SetReadDeadline(time.Now().Add(time.Second)))
-	_, err := io.ReadAll(conn)
+	err := conn.SetReadDeadline(time.Now().Add(time.Second))
+	if errors.Is(err, io.ErrClosedPipe) {
+		return
+	}
+	require.NoError(t, err)
+	_, err = io.ReadAll(conn)
 	assert.NoError(t, err, "the host end did not read EOF")
 }
 

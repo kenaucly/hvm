@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"os/exec"
 	"os/user"
@@ -122,7 +123,8 @@ func (r ExecRunner) Start(_ context.Context, req wire.ExecRequest) (Process, err
 // readEnvFile returns the variables of the env file at path, /run/hvm/env
 // when it is "", for a command running as uid with primary group gid and
 // supplementary groups; none when the file does not exist or envFileFor
-// says it is not for that command.
+// says it is not for that command. An entry ParseEnvFile cannot parse is
+// left out and logged as a warning naming its line.
 func readEnvFile(path string, uid, gid uint32, groups []uint32) ([]string, error) {
 	if path == "" {
 		path = defaultEnvFile
@@ -142,7 +144,14 @@ func readEnvFile(path string, uid, gid uint32, groups []uint32) ([]string, error
 	if !envFileFor(info, uid, gid, groups) {
 		return nil, nil
 	}
-	return ParseEnvFile(f)
+	vars, bad, err := ParseEnvFile(f)
+	if err != nil {
+		return nil, err
+	}
+	for _, n := range bad {
+		slog.Warn("env file", "path", path, "line", n)
+	}
+	return vars, nil
 }
 
 // envFileFor reports whether the env file described by info is for a

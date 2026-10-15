@@ -27,7 +27,8 @@ import (
 var (
 	// requestTimeout bounds the wait for the request after Hello.
 	requestTimeout = 10 * time.Second
-	// killDelay is the time between SIGTERM and SIGKILL after a disconnect.
+	// killDelay is the time between SIGTERM and SIGKILL after a disconnect;
+	// SIGTERM is sent as SIGHUP on a pty, see ptyProcess.Signal.
 	killDelay = 5 * time.Second
 )
 
@@ -82,10 +83,11 @@ type Mounter interface {
 
 // Serve runs one session on conn: Hello carrying version, then one request
 // within requestTimeout. An Exec runs the command through r and pumps it
-// until Exit; a Connect runs serveConnect; a Setup mounts each of its mounts
-// through mnt in order, then writes its secrets for its user through sw,
-// answers Done and ends the session, or answers Error with the first
-// failure. r may be nil for a session that is not an Exec. It
+// until Exit; a Connect runs serveConnect; a Setup checks every mount's
+// label and path before mounting any, mounts each through mnt in order,
+// then writes its secrets for its user through sw, answers Done and ends
+// the session, or answers Error with the first failure. r may be nil for a
+// session that is not an Exec, and mnt for one that mounts nothing. It
 // always closes conn, and ctx ending closes it early. It returns nil after a
 // normal Exit, after a connect relay that ended, after Done, after a probe
 // (the peer closed without a request) and after a request it answered with
@@ -143,6 +145,14 @@ func Serve(ctx context.Context, conn io.ReadWriteCloser, r Runner, mnt Mounter, 
 			return fmt.Errorf("bad setup request: %w", err)
 		}
 		for _, m := range req.Mounts {
+			if msg := checkMount(m); msg != "" {
+				return sendError(enc, "bad setup request: "+msg)
+			}
+		}
+		if mnt == nil && len(req.Mounts) > 0 {
+			return sendError(enc, "no mounter")
+		}
+		for _, m := range req.Mounts {
 			if err := mnt.Mount(m.Label, m.Path); err != nil {
 				return sendError(enc, err.Error())
 			}
@@ -193,6 +203,33 @@ func checkRequest(req wire.ExecRequest) string {
 		return fmt.Sprintf("dir must be absolute: %q", req.Dir)
 	}
 	return ""
+}
+
+// checkMount returns why m cannot be mounted, or "" when it is fine: the
+// path absolute, clean and not /, the label 1 to 16 letters, digits, _ or -.
+func checkMount(m wire.Mount) string {
+	if !filepath.IsAbs(m.Path) || filepath.Clean(m.Path) != m.Path || m.Path == "/" {
+		return fmt.Sprintf("mount path %q: want an absolute clean path other than /", m.Path)
+	}
+	if !validLabel(m.Label) {
+		return fmt.Sprintf("mount label %q: want 1 to 16 letters, digits, _ or -", m.Label)
+	}
+	return ""
+}
+
+// validLabel reports whether label matches ^[A-Za-z0-9_-]{1,16}$.
+func validLabel(label string) bool {
+	if label == "" || len(label) > 16 {
+		return false
+	}
+	for _, c := range label {
+		switch {
+		case c == '_', c == '-', c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c >= '0' && c <= '9':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // sendError writes an Error frame; the caller closes the connection.
@@ -262,7 +299,7 @@ func pump(enc *wire.Encoder, dec *wire.Decoder, p Process, closeConn func()) err
 	}()
 	go func() {
 		defer all.Done()
-		readInput(dec, input, p)
+		readInput(enc, dec, input, p)
 		// The reader only returns once the connection failed or carried a
 		// frame that has no place here: drop what stdin has not taken yet
 		// and close it, which also ends a write blocked on a command that
@@ -305,10 +342,10 @@ func pump(enc *wire.Encoder, dec *wire.Decoder, p Process, closeConn func()) err
 // readInput hands Stdin frames to in, ends it on StdinEOF and passes the
 // size of each Resize to p, until the connection fails, a frame of another
 // type arrives or the host sends more Stdin than in has granted, which it
-// answers with an Error frame. It never waits on the command, so a command
-// that does not read its input cannot hide a disconnect. A Resize whose
-// payload does not decode, or that p cannot apply, is ignored.
-func readInput(dec *wire.Decoder, in *stdinQueue, p Process) {
+// answers with an Error frame on enc. It never waits on the command, so a
+// command that does not read its input cannot hide a disconnect. A Resize
+// whose payload does not decode, or that p cannot apply, is ignored.
+func readInput(enc *wire.Encoder, dec *wire.Decoder, in *stdinQueue, p Process) {
 	for {
 		f, err := dec.Read()
 		if err != nil {
@@ -318,7 +355,7 @@ func readInput(dec *wire.Decoder, in *stdinQueue, p Process) {
 		case wire.TypeStdin:
 			if err := in.push(f.Payload); err != nil {
 				in.stopCredits()
-				_ = sendError(in.enc, err.Error())
+				_ = sendError(enc, err.Error())
 				return
 			}
 		case wire.TypeStdinEOF:
@@ -494,9 +531,10 @@ func copyOutput(enc *wire.Encoder, t wire.Type, r io.Reader) {
 	}
 }
 
-// terminate sends SIGTERM to p's process group, SIGKILL killDelay later if p
-// has not exited by then, closes reap another killDelay after that if p has
-// still not exited, and returns once p has exited.
+// terminate sends SIGTERM to p's process group, sent as SIGHUP on a pty,
+// see ptyProcess.Signal, then SIGKILL killDelay later if p has not exited by
+// then, closes reap another killDelay after that if p has still not exited,
+// and returns once p has exited.
 func terminate(p Process, exited <-chan struct{}, reap chan<- struct{}) {
 	_ = p.Signal(syscall.SIGTERM)
 	timer := time.NewTimer(killDelay)
