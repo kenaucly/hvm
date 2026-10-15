@@ -1,4 +1,4 @@
-package vmm
+package fscopy
 
 import (
 	"bytes"
@@ -31,7 +31,7 @@ func writeSparse(t *testing.T) (string, []byte) {
 	return path, want
 }
 
-// copyWithSparse copies src into a new file with copySparse and returns the
+// copyWithSparse copies src into a new file with CopySparse and returns the
 // new file's path.
 func copyWithSparse(t *testing.T, src string) string {
 	t.Helper()
@@ -41,7 +41,7 @@ func copyWithSparse(t *testing.T, src string) string {
 	dst := filepath.Join(t.TempDir(), "dst")
 	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	require.NoError(t, err)
-	require.NoError(t, copySparse(out, in))
+	require.NoError(t, CopySparse(out, in))
 	require.NoError(t, out.Close())
 	return dst
 }
@@ -121,5 +121,5 @@ func TestCopySparseOtherSeekErrorFails(t *testing.T) {
 	out, err := os.Create(filepath.Join(t.TempDir(), "dst"))
 	require.NoError(t, err)
 	defer out.Close()
-	assert.ErrorIs(t, copySparse(out, in), syscall.EIO)
+	assert.ErrorIs(t, CopySparse(out, in), syscall.EIO)
 }

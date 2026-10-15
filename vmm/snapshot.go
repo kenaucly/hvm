@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+
+	"github.com/kenaucly/hvm/internal/fscopy"
 )
 
 // Paths of the snapshot state and memory files as Firecracker sees them
@@ -190,7 +192,7 @@ func copyRegular(src, dst, name string) error {
 	if err != nil {
 		return err
 	}
-	if err := copySparse(out, in); err != nil {
+	if err := fscopy.CopySparse(out, in); err != nil {
 		out.Close()
 		return err
 	}

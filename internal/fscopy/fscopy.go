@@ -1,4 +1,6 @@
-package vmm
+// Package fscopy copies files, as reflinks where the filesystem shares
+// extents and otherwise keeping holes.
+package fscopy
 
 import (
 	"errors"
@@ -14,12 +16,12 @@ var seekData = func(f *os.File, off int64) (int64, error) {
 	return f.Seek(off, unix.SEEK_DATA)
 }
 
-// copySparse copies src, read from offset 0, into dst, written from offset 0,
+// CopySparse copies src, read from offset 0, into dst, written from offset 0,
 // leaving the holes of src as holes in dst: it walks the data extents with
 // SEEK_DATA and SEEK_HOLE, copies each at its own offset and truncates dst to
 // the length of src, so that a trailing hole keeps the length. On a
 // filesystem without SEEK_DATA it copies everything once with io.Copy.
-func copySparse(dst, src *os.File) error {
+func CopySparse(dst, src *os.File) error {
 	info, err := src.Stat()
 	if err != nil {
 		return err

@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	"github.com/kenaucly/hvm/internal/fscopy"
 )
 
 // ErrInvalidJail reports a jail ID or Firecracker binary that would put the
@@ -319,7 +321,7 @@ func copyFile(src, dst string) error {
 	if err != nil {
 		return err
 	}
-	if err := copySparse(out, in); err != nil {
+	if err := fscopy.CopySparse(out, in); err != nil {
 		out.Close()
 		return err
 	}
