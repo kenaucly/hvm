@@ -8,15 +8,19 @@ import (
 	"github.com/kenaucly/hvm/internal/run"
 )
 
-// Setup (re)creates the VM's tap device, owned by ownerUID, with the host
-// address assigned, and enables IPv4 forwarding. Any existing tap of the same
-// name is removed first. It does not roll back on failure.
+// Setup (re)creates the VM's tap device, owned by ownerUID, with p.HostMAC as
+// its address and the host address assigned, and enables IPv4 forwarding.
+// Any existing tap of the same name is removed first. The tap's MAC is fixed
+// rather than random because a guest resumed from a snapshot keeps the
+// gateway's MAC in its neighbour table: a tap with a new one would drop the
+// guest's frames until that entry expired. It does not roll back on failure.
 func Setup(ctx context.Context, r run.Runner, p Plan, ownerUID int) error {
 	if err := Teardown(ctx, r, p); err != nil {
 		return err
 	}
 	cmds := [][]string{
 		{"ip", "tuntap", "add", "dev", p.Tap, "mode", "tap", "user", strconv.Itoa(ownerUID)},
+		{"ip", "link", "set", "dev", p.Tap, "address", p.HostMAC},
 		{"ip", "addr", "add", p.HostAddr.String(), "dev", p.Tap},
 		{"ip", "link", "set", "dev", p.Tap, "up"},
 		{"sysctl", "-w", "net.ipv4.ip_forward=1"},

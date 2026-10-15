@@ -694,8 +694,8 @@ Measured in phase 1 on the development KVM host (Firecracker v1.17.0, kernel
 - A resumed workspace's jail keeps its snapshot's memory file, up to the
   VM's memory size of disk under `/srv/jailer`, until the next stop.
 - The data mount is frozen while a workspace is suspended. A suspend whose
-  freeze times out in the agent is abandoned with the workspace running, and
-  hvmd thaws the mount, but a thaw that does not reach the agent either can
+  freeze does not answer within 60 s, the guest's `sync` included, is
+  abandoned with the workspace running, and hvmd thaws the mount, but a thaw that does not reach the agent either can
   leave the guest with a frozen data mount, every write to it blocked, until
   `hvm stop` then `hvm start`, or a retried `hvm suspend`.
 - Workspaces created before phase 4a-2 have no ssh host key; `hvm rebuild`

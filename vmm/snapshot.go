@@ -63,9 +63,11 @@ func PrepareSnapshotDir(j *Jail, uid, gid int) error {
 // each file 0600, all owned by root when running as root. Each file is
 // renamed, or copied when the rename crosses filesystems. Anything but a
 // regular file at either jail path fails with "<name>: not a regular file";
-// a symlink is never followed. On any failure SnapshotDir(dir) is removed; on
-// success root/snapshot is. It returns ErrInvalidJail, touching nothing, for
-// a Jail RemoveJail would refuse.
+// a symlink is never followed. On any failure SnapshotDir(dir) is removed. On
+// success the emptied root/snapshot is removed too, best effort: a failure
+// there is ignored, since the snapshot is complete by then and removing the
+// jail removes the directory anyway. It returns ErrInvalidJail, touching
+// nothing, for a Jail RemoveJail would refuse.
 func TakeSnapshot(j *Jail, dir string) (err error) {
 	if err := checkJail(j); err != nil {
 		return err
@@ -96,8 +98,13 @@ func TakeSnapshot(j *Jail, dir string) (err error) {
 			return err
 		}
 	}
-	return os.RemoveAll(jailSnapshotDir(j))
+	_ = removeAll(jailSnapshotDir(j))
+	return nil
 }
+
+// removeAll is os.RemoveAll for TakeSnapshot's final removal, a variable so
+// that tests can make it fail.
+var removeAll = os.RemoveAll
 
 // PlaceSnapshot links, or copies across filesystems, SnapshotFiles(dir) into
 // j's root/snapshot, made afresh as PrepareSnapshotDir does, and hands the

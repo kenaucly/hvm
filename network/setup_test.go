@@ -19,6 +19,7 @@ func TestSetupTearsDownFirst(t *testing.T) {
 	assert.Equal(t, []string{
 		"ip link del hvm0",
 		"ip tuntap add dev hvm0 mode tap user 10000",
+		"ip link set dev hvm0 address 06:01:AC:10:00:01",
 		"ip addr add 172.16.0.1/30 dev hvm0",
 		"ip link set dev hvm0 up",
 		"sysctl -w net.ipv4.ip_forward=1",

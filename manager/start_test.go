@@ -52,6 +52,7 @@ func TestStartHappyPath(t *testing.T) {
 		" --cgroup-version 2 -- --api-sock /run/firecracker.socket --log-path /firecracker.log --level Warning", calls[i])
 	assert.Equal(t, "systemctl reset-failed hvm-vm-"+w.ID+".service", calls[i-1], "a leftover failed unit is unloaded before launch")
 	assert.Contains(t, calls[:i], "ip tuntap add dev hvm0 mode tap user 10000")
+	assert.Contains(t, calls[:i], "ip link set dev hvm0 address 06:01:AC:10:00:01", "the tap's MAC survives a resume")
 	assert.Contains(t, calls[:i], "nft add table ip hvm")
 	assert.Contains(t, calls[:i], "nft list chain ip hvm output")
 	assert.Contains(t, calls[:i], `nft add element ip hvm owners { "hvm0" . 1000 }`)

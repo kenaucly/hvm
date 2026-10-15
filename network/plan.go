@@ -21,6 +21,7 @@ type Plan struct {
 	GuestAddr netip.Prefix // base + 4*Index + 2, /30
 	Gateway   netip.Addr   // HostAddr.Addr()
 	MAC       string       // "06:00:" + the 4 guest IPv4 bytes as uppercase hex, colon-separated
+	HostMAC   string       // the tap's: "06:01:" + the 4 host IPv4 bytes, as MAC
 }
 
 // PlanFor returns the network plan for VM index (0..MaxIndex).
@@ -30,7 +31,7 @@ func PlanFor(index int) (Plan, error) {
 	}
 	host := offset(4*index + 1)
 	guest := offset(4*index + 2)
-	g := guest.As4()
+	g, h := guest.As4(), host.As4()
 	return Plan{
 		Index:     index,
 		Tap:       fmt.Sprintf("hvm%d", index),
@@ -38,6 +39,7 @@ func PlanFor(index int) (Plan, error) {
 		GuestAddr: netip.PrefixFrom(guest, 30),
 		Gateway:   host,
 		MAC:       fmt.Sprintf("06:00:%02X:%02X:%02X:%02X", g[0], g[1], g[2], g[3]),
+		HostMAC:   fmt.Sprintf("06:01:%02X:%02X:%02X:%02X", h[0], h[1], h[2], h[3]),
 	}, nil
 }
 

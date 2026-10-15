@@ -61,6 +61,21 @@ func TestTakeSnapshotCopiesAcrossFilesystems(t *testing.T) {
 	assertTakenSnapshot(t, j, dir)
 }
 
+func TestTakeSnapshotKeepsSnapshotWhenJailDirStays(t *testing.T) {
+	orig := removeAll
+	t.Cleanup(func() { removeAll = orig })
+	removeAll = func(string) error { return syscall.EACCES }
+	j := snapshotJail(t)
+	dir := t.TempDir()
+	writeJailSnapshot(t, j)
+
+	require.NoError(t, TakeSnapshot(j, dir))
+	state, memory := SnapshotFiles(dir)
+	assert.FileExists(t, state)
+	assert.FileExists(t, memory)
+	assert.DirExists(t, filepath.Join(j.Root, "snapshot"), "left for the jail's removal")
+}
+
 func TestTakeSnapshotRefusesSymlinkAndFIFO(t *testing.T) {
 	j := snapshotJail(t)
 	dir := t.TempDir()

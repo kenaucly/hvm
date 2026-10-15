@@ -29,9 +29,13 @@ import (
 )
 
 // replyTimeout bounds the wait for Firecracker's CONNECT reply, for the
-// agent's Hello and for its answer to a Connect, a Setup, a Freeze or a
-// Thaw.
+// agent's Hello and for its answer to a Connect, a Setup or a Thaw.
 const replyTimeout = 5 * time.Second
+
+// freezeTimeout bounds the wait for the agent's answer to a Freeze, whose
+// sync(2) flushes every dirty page in the guest and can take far longer than
+// replyTimeout on a host whose disks are busy.
+const freezeTimeout = 60 * time.Second
 
 // ErrProtocol is matched (errors.Is) by a Hello whose protocol is not
 // wire.Protocol.
@@ -290,7 +294,7 @@ func (e *SetupError) Error() string { return e.Message }
 // <type>" on anything else. ctx's cancellation ends the wait with ctx's
 // error.
 func Setup(ctx context.Context, socketPath string, uid int, req wire.Setup) error {
-	msg, err := dialRequest(ctx, socketPath, uid, wire.TypeSetup, req, "setup")
+	msg, err := dialRequest(ctx, socketPath, uid, wire.TypeSetup, req, "setup", replyTimeout)
 	if msg != nil {
 		return &SetupError{Message: *msg}
 	}
@@ -305,11 +309,13 @@ func (e *FreezeError) Error() string { return e.Message }
 
 // Freeze is Dial, Hello, Freeze, Close: it sends req, asking the agent to
 // sync every filesystem and freeze the ones at its paths in order, and waits
-// under replyTimeout, or ctx's deadline if earlier, for the answer: nil on
-// Done, a *FreezeError on Error, "freeze: expected done, got <type>" on
-// anything else. ctx's cancellation ends the wait with ctx's error.
+// under freezeTimeout, 60 s rather than the 5 s of the other requests, or
+// ctx's deadline if earlier, for the answer: nil on Done, a *FreezeError on
+// Error, "freeze: expected done, got <type>" on anything else. ctx's
+// cancellation ends the wait with ctx's error. The Dial and the Hello keep
+// their 5 s.
 func Freeze(ctx context.Context, socketPath string, uid int, req wire.Freeze) error {
-	msg, err := dialRequest(ctx, socketPath, uid, wire.TypeFreeze, req, "freeze")
+	msg, err := dialRequest(ctx, socketPath, uid, wire.TypeFreeze, req, "freeze", freezeTimeout)
 	if msg != nil {
 		return &FreezeError{Message: *msg}
 	}
@@ -328,18 +334,18 @@ func (e *ThawError) Error() string { return e.Message }
 // Error, "thaw: expected done, got <type>" on anything else. ctx's
 // cancellation ends the wait with ctx's error.
 func Thaw(ctx context.Context, socketPath string, uid int, req wire.Thaw) error {
-	msg, err := dialRequest(ctx, socketPath, uid, wire.TypeThaw, req, "thaw")
+	msg, err := dialRequest(ctx, socketPath, uid, wire.TypeThaw, req, "thaw", replyTimeout)
 	if msg != nil {
 		return &ThawError{Message: *msg}
 	}
 	return err
 }
 
-// dialRequest is Dial, Hello, oneRequest, Close. It returns the agent's
-// message when the answer is Error, nil and nil when it is Done, and an
-// error otherwise: Dial's and Hello's as they are, the others prefixed with
-// what.
-func dialRequest(ctx context.Context, socketPath string, uid int, typ wire.Type, req any, what string) (*string, error) {
+// dialRequest is Dial, Hello, oneRequest under budget, Close. It returns the
+// agent's message when the answer is Error, nil and nil when it is Done, and
+// an error otherwise: Dial's and Hello's as they are, the others prefixed
+// with what.
+func dialRequest(ctx context.Context, socketPath string, uid int, typ wire.Type, req any, what string, budget time.Duration) (*string, error) {
 	conn, err := Dial(ctx, socketPath, uid, wire.Port)
 	if err != nil {
 		return nil, err
@@ -348,7 +354,7 @@ func dialRequest(ctx context.Context, socketPath string, uid int, typ wire.Type,
 	if _, err := Hello(ctx, conn); err != nil {
 		return nil, err
 	}
-	f, err := oneRequest(ctx, conn, typ, req, what)
+	f, err := oneRequest(ctx, conn, typ, req, what, budget)
 	if err != nil || f.Type == wire.TypeDone {
 		return nil, err
 	}
@@ -360,12 +366,12 @@ func dialRequest(ctx context.Context, socketPath string, uid int, typ wire.Type,
 }
 
 // oneRequest sends req as a frame of type typ on conn, past its Hello, and
-// waits under replyTimeout, or ctx's deadline if earlier, for the answer,
+// waits under budget, or ctx's deadline if earlier, for the answer,
 // which it returns when it is Done or Error. Any other answer is "<what>:
 // expected done, got <type>", and a failure to send or read is prefixed with
 // what too. ctx's cancellation ends the wait with ctx's error.
-func oneRequest(ctx context.Context, conn net.Conn, typ wire.Type, req any, what string) (wire.Frame, error) {
-	if err := conn.SetDeadline(deadline(ctx, replyTimeout)); err != nil {
+func oneRequest(ctx context.Context, conn net.Conn, typ wire.Type, req any, what string, budget time.Duration) (wire.Frame, error) {
+	if err := conn.SetDeadline(deadline(ctx, budget)); err != nil {
 		return wire.Frame{}, fmt.Errorf("%s: %w", what, err)
 	}
 	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })
