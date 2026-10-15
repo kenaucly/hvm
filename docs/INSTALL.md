@@ -395,7 +395,11 @@ sudo ./fetch-kernel.sh            # scripts/fetch-kernel.sh in a clone
 sudo systemctl restart hvmd
 ```
 
-Restart workspaces afterwards to boot them on the new kernel.
+Restart workspaces afterwards to boot them on the new kernel. A suspended
+workspace does not resume on a different Firecracker or kernel: `hvm start`
+refuses it, and `hvm stop` then `hvm start` boots it cold, losing what ran in
+it. Resume suspended workspaces with `hvm start` before the upgrade to keep
+what runs in them, or stop them to discard it.
 
 ## 9. Uninstalling
 
