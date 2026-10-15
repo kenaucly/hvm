@@ -23,6 +23,17 @@ ALTER TABLE workspaces ADD COLUMN data_gib INTEGER NOT NULL DEFAULT 0;`,
 	`CREATE TABLE secrets (workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, name TEXT NOT NULL, export INTEGER NOT NULL, value BLOB NOT NULL, PRIMARY KEY (workspace_id, name));`,
 	`ALTER TABLE workspaces ADD COLUMN snapshot_firecracker TEXT NOT NULL DEFAULT '';
 ALTER TABLE workspaces ADD COLUMN snapshot_kernel TEXT NOT NULL DEFAULT '';`,
+	`CREATE TABLE snapshots (
+    id TEXT PRIMARY KEY, owner_uid INTEGER NOT NULL, label TEXT NOT NULL,
+    source TEXT NOT NULL, state TEXT NOT NULL,
+    vcpus INTEGER NOT NULL, memory_mib INTEGER NOT NULL, disk_gib INTEGER NOT NULL,
+    dns TEXT NOT NULL, data_mount TEXT NOT NULL, data_gib INTEGER NOT NULL,
+    default_user TEXT NOT NULL, created_at TEXT NOT NULL,
+    UNIQUE (owner_uid, label));
+CREATE TABLE snapshot_secrets (
+    snapshot_id TEXT NOT NULL REFERENCES snapshots(id) ON DELETE CASCADE,
+    name TEXT NOT NULL, export INTEGER NOT NULL, value BLOB NOT NULL,
+    PRIMARY KEY (snapshot_id, name));`,
 }
 
 // migrate applies every migration newer than the database's schema version,

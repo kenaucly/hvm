@@ -48,7 +48,7 @@ func TestOpenMigratesAndIsIdempotent(t *testing.T) {
 	require.NoError(t, err)
 	v, err := s.schemaVersion(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, 5, v)
+	assert.Equal(t, 6, v)
 	var mode string
 	require.NoError(t, s.db.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&mode))
 	assert.Equal(t, "wal", mode)
@@ -180,7 +180,7 @@ func TestMigrationAddsDefaultUser(t *testing.T) {
 	defer s.Close()
 	v, err := s.schemaVersion(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, 5, v)
+	assert.Equal(t, 6, v)
 	w, err := s.GetByID(ctx, "abc")
 	require.NoError(t, err)
 	assert.Equal(t, "", w.DefaultUser, "existing rows have no default user")
@@ -222,7 +222,7 @@ func TestMigrationAddsDataDisk(t *testing.T) {
 	defer s.Close()
 	v, err := s.schemaVersion(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, 5, v)
+	assert.Equal(t, 6, v)
 	w, err := s.Get(ctx, 1000, "old")
 	require.NoError(t, err)
 	assert.Equal(t, "", w.DataMount, "existing rows have no data disk")
@@ -279,7 +279,7 @@ func TestMigrationAddsSecrets(t *testing.T) {
 	defer s.Close()
 	v, err := s.schemaVersion(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, 5, v)
+	assert.Equal(t, 6, v)
 	w, err := s.Get(ctx, 1000, "old")
 	require.NoError(t, err)
 	assert.Equal(t, "abc", w.ID)
@@ -388,7 +388,7 @@ func TestMigrationAddsSnapshot(t *testing.T) {
 	defer s.Close()
 	v, err := s.schemaVersion(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, 5, v)
+	assert.Equal(t, 6, v)
 	w, err := s.Get(ctx, 1000, "old")
 	require.NoError(t, err)
 	assert.Equal(t, "abc", w.ID)
@@ -438,4 +438,51 @@ func TestSuspendedStatesListAsNotStopped(t *testing.T) {
 	ns, err := s.NotStopped(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, []string{a.ID, b.ID}, ids(ns))
+}
+
+func TestMigrationAddsSnapshots(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hvm.db")
+	db, err := sql.Open("sqlite", path)
+	require.NoError(t, err)
+	for _, m := range migrations[:5] {
+		_, err = db.ExecContext(ctx, m)
+		require.NoError(t, err)
+	}
+	_, err = db.ExecContext(ctx, "INSERT INTO schema_version (version) VALUES (5)")
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `INSERT INTO workspaces (id, name, owner_uid, idx, state, last_error, vcpus, memory_mib, disk_gib,
+		dns, image_tag, firecracker_version, kernel_path, created_at, updated_at, default_user, data_mount, data_gib,
+		snapshot_firecracker, snapshot_kernel)
+		VALUES ('abc', 'old', 1000, 0, 'suspended', '', 2, 2048, 10, '["1.1.1.1"]', 'hvm/1000/old', 'v', '/k', '2026-10-14T00:00:00Z', '2026-10-14T00:00:00Z', 'dev', '/home', 20, 'Firecracker v1.17.0', '6.12')`)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+
+	s, err := Open(path)
+	require.NoError(t, err)
+	defer s.Close()
+	v, err := s.schemaVersion(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 6, v)
+	w, err := s.Get(ctx, 1000, "old")
+	require.NoError(t, err)
+	assert.Equal(t, "abc", w.ID)
+	assert.Equal(t, "Firecracker v1.17.0", w.SnapshotFirecracker)
+	sns, err := s.ListSnapshots(ctx, 0, true)
+	require.NoError(t, err)
+	assert.Empty(t, sns)
+}
+
+func TestSnapshottingStateListsAsNotStopped(t *testing.T) {
+	s := open(t)
+	a, err := s.Create(ctx, demo("a", 1), nil)
+	require.NoError(t, err)
+	_, err = s.Create(ctx, demo("b", 1), nil)
+	require.NoError(t, err)
+	require.NoError(t, s.SetState(ctx, a.ID, StateSnapshotting, ""))
+	got, err := s.GetByID(ctx, a.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "snapshotting", got.State)
+	ns, err := s.NotStopped(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, []string{a.ID}, ids(ns))
 }

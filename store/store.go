@@ -25,18 +25,32 @@ var (
 	ErrExists = errors.New("workspace already exists")
 	// ErrNoIndex reports that every network index is taken.
 	ErrNoIndex = errors.New("no free network index")
+	// ErrSnapshotNotFound reports that no snapshot matches the lookup.
+	ErrSnapshotNotFound = errors.New("snapshot not found")
+	// ErrSnapshotExists reports that the owner already has a snapshot with
+	// that label.
+	ErrSnapshotExists = errors.New("snapshot already exists")
 )
 
 // Workspace states. A suspended workspace has no VM but keeps a snapshot
 // on disk that the next start resumes; suspending is the state while the
-// snapshot is written.
+// snapshot is written. Snapshotting is the state of a running workspace
+// while its disks are copied into a labelled snapshot.
 const (
-	StateStopped    = "stopped"
-	StateStarting   = "starting"
-	StateRunning    = "running"
-	StateStopping   = "stopping"
-	StateSuspending = "suspending"
-	StateSuspended  = "suspended"
+	StateStopped      = "stopped"
+	StateStarting     = "starting"
+	StateRunning      = "running"
+	StateStopping     = "stopping"
+	StateSuspending   = "suspending"
+	StateSuspended    = "suspended"
+	StateSnapshotting = "snapshotting"
+)
+
+// Snapshot states. A creating snapshot holds its label and its quota while
+// its disks are copied; a ready one can be cloned and restored.
+const (
+	SnapshotStateCreating = "creating"
+	SnapshotStateReady    = "ready"
 )
 
 // Workspace is one persisted workspace record.
@@ -151,7 +165,7 @@ func (s *Store) Create(ctx context.Context, w Workspace, secrets []Secret) (Work
 	if err := insert(ctx, tx, w); err != nil {
 		return Workspace{}, err
 	}
-	if err := insertSecrets(ctx, tx, w.ID, secrets); err != nil {
+	if err := insertSecrets(ctx, tx, "secrets", "workspace_id", w.ID, secrets); err != nil {
 		return Workspace{}, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -223,8 +237,9 @@ func insert(ctx context.Context, tx *sql.Tx, w Workspace) error {
 	return err
 }
 
-// insertSecrets writes secrets as rows of workspace id.
-func insertSecrets(ctx context.Context, tx *sql.Tx, id string, secrets []Secret) error {
+// insertSecrets writes secrets as rows of table whose owning row, a
+// workspace or a snapshot, is id in column.
+func insertSecrets(ctx context.Context, tx *sql.Tx, table, column, id string, secrets []Secret) error {
 	for _, sec := range secrets {
 		export := 0
 		if sec.Export {
@@ -234,7 +249,7 @@ func insertSecrets(ctx context.Context, tx *sql.Tx, id string, secrets []Secret)
 		if value == nil {
 			value = []byte{}
 		}
-		if _, err := tx.ExecContext(ctx, "INSERT INTO secrets (workspace_id, name, export, value) VALUES (?,?,?,?)",
+		if _, err := tx.ExecContext(ctx, "INSERT INTO "+table+" ("+column+", name, export, value) VALUES (?,?,?,?)",
 			id, sec.Name, export, value); err != nil {
 			return fmt.Errorf("secret %s: %w", sec.Name, err)
 		}
@@ -264,7 +279,7 @@ func (s *Store) ReplaceSecrets(ctx context.Context, id string, secrets []Secret)
 	if _, err := tx.ExecContext(ctx, "DELETE FROM secrets WHERE workspace_id = ?", id); err != nil {
 		return err
 	}
-	if err := insertSecrets(ctx, tx, id, secrets); err != nil {
+	if err := insertSecrets(ctx, tx, "secrets", "workspace_id", id, secrets); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -273,7 +288,13 @@ func (s *Store) ReplaceSecrets(ctx context.Context, id string, secrets []Secret)
 // Secrets returns workspace id's secrets in name order, an empty slice when
 // it has none or does not exist.
 func (s *Store) Secrets(ctx context.Context, id string) ([]Secret, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT name, export, value FROM secrets WHERE workspace_id = ? ORDER BY name", id)
+	return s.querySecrets(ctx, "secrets", "workspace_id", id)
+}
+
+// querySecrets returns the rows of table whose column is id in name order,
+// an empty slice when there are none.
+func (s *Store) querySecrets(ctx context.Context, table, column, id string) ([]Secret, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT name, export, value FROM "+table+" WHERE "+column+" = ? ORDER BY name", id)
 	if err != nil {
 		return nil, err
 	}
@@ -312,8 +333,8 @@ func (s *Store) List(ctx context.Context, ownerUID int, all bool) ([]Workspace, 
 }
 
 // NotStopped returns every workspace whose state is not stopped, ordered by
-// owner and name. Suspended and suspending rows are among them, so they reach
-// the manager's Reconcile.
+// owner and name. Suspended, suspending and snapshotting rows are among them,
+// so they reach the manager's Reconcile.
 func (s *Store) NotStopped(ctx context.Context) ([]Workspace, error) {
 	return s.query(ctx, "SELECT "+columns+" FROM workspaces WHERE state != ? ORDER BY owner_uid, name", StateStopped)
 }
