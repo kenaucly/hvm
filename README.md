@@ -545,7 +545,8 @@ repository root:
     `hvm exec demo -- journalctl -u hvm-agent --no-pager | grep 'env file'`
     shows `msg="env file" path=/run/hvm/env line=2`.
     `GITHUB_TOKEN=x hvm secrets -f hvm.yaml` writes the file afresh.
-29. A second workspace: `rm -rf /tmp/hvm-b && cp -r examples/ubuntu /tmp/hvm-b`,
+29. From the repository root, a second workspace:
+    `rm -rf /tmp/hvm-b && cp -r examples/ubuntu /tmp/hvm-b`,
     change `name: demo` to `name: demo2` in `/tmp/hvm-b/hvm.yaml`,
     `GITHUB_TOKEN=x hvm create -f /tmp/hvm-b/hvm.yaml` and
     `hvm start demo2`. Then `rm ~/.config/hvm/ssh/known_hosts`, and in
