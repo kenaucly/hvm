@@ -329,3 +329,93 @@ func TestReconcileResumeStuckUnitKeepsStuck(t *testing.T) {
 	assert.NotContains(t, strings.Join(calls, "\n"), "ip link del")
 	assert.Contains(t, calls, "systemctl reset-failed hvm-vm-"+w.ID+".service")
 }
+
+func TestReconcileRecordedSuspendKeepsSuspended(t *testing.T) {
+	f := newFixtureWithRecorder(t, fcapitest.NewRecorderBody(t, 200, instancePaused))
+	w := f.seedSuspended(t, "demo", store.StateSuspending)
+	f.r.show = []string{showActive}
+	f.r.afterKill = showKilled
+	require.NoError(t, f.m.Reconcile(ctx))
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, store.StateSuspended, row.State, "the snapshot was recorded before the crash")
+	assert.Empty(t, row.LastError)
+	f.assertSnapshotKept(t, w)
+	assert.Empty(t, f.rec.Lines(), "the recorded snapshot decides, not firecracker")
+	calls := f.r.calls()
+	assert.Contains(t, calls, "systemctl kill --signal=KILL hvm-vm-"+w.ID+".service")
+	assert.Contains(t, calls, "ip link del hvm0")
+	assert.NoDirExists(t, filepath.Join(f.chroot, "firecracker", w.ID))
+}
+
+func TestReconcileRecordedSuspendNoUnitKeepsSuspended(t *testing.T) {
+	f := newFixture(t)
+	w := f.seedSuspended(t, "demo", store.StateSuspending)
+	f.r.show = []string{showExited0} // LoadState=not-found
+	require.NoError(t, f.m.Reconcile(ctx))
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, store.StateSuspended, row.State, "the crash fell after the kill")
+	assert.Empty(t, row.LastError)
+	f.assertSnapshotKept(t, w)
+	assert.NotContains(t, strings.Join(f.r.calls(), "\n"), "systemctl kill")
+	assert.NoDirExists(t, filepath.Join(f.chroot, "firecracker", w.ID))
+}
+
+func TestReconcileRecordedSuspendMissingFileStops(t *testing.T) {
+	f := newFixtureWithRecorder(t, fcapitest.NewRecorderBody(t, 200, instancePaused))
+	w := f.seedSuspended(t, "demo", store.StateSuspending)
+	_, memory := vmm.SnapshotFiles(filepath.Join(f.data, "vms", w.ID))
+	require.NoError(t, os.Remove(memory))
+	f.r.show = []string{showActive}
+	f.r.afterKill = showKilled
+	require.NoError(t, f.m.Reconcile(ctx))
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, store.StateStopped, row.State)
+	assert.Equal(t, "interrupted during suspend", row.LastError)
+	f.assertSnapshotDropped(t, w)
+	assert.Contains(t, f.r.calls(), "systemctl kill --signal=KILL hvm-vm-"+w.ID+".service")
+}
+
+func TestReconcileInterruptedSuspendLoadedInactiveStops(t *testing.T) {
+	f := newFixture(t)
+	w := f.seedSuspended(t, "demo", store.StateSuspending)
+	require.NoError(t, f.st.SetSnapshot(ctx, w.ID, "", ""))
+	f.r.show = []string{showKilled} // loaded, failed
+	require.NoError(t, f.m.Reconcile(ctx))
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, store.StateStopped, row.State)
+	assert.Equal(t, "interrupted during suspend", row.LastError)
+	f.assertSnapshotDropped(t, w)
+	assert.NotContains(t, strings.Join(f.r.calls(), "\n"), "systemctl kill")
+	assert.NoDirExists(t, filepath.Join(f.chroot, "firecracker", w.ID))
+}
+
+func TestReconcileResumeLoadedInactiveStops(t *testing.T) {
+	f := newFixture(t)
+	w := f.seedSuspended(t, "demo", store.StateStarting)
+	f.r.show = []string{showKilled} // loaded, failed
+	require.NoError(t, f.m.Reconcile(ctx))
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, store.StateStopped, row.State)
+	assert.Equal(t, "interrupted during restore", row.LastError)
+	f.assertSnapshotDropped(t, w)
+	assert.NotContains(t, strings.Join(f.r.calls(), "\n"), "systemctl kill")
+	assert.NoDirExists(t, filepath.Join(f.chroot, "firecracker", w.ID))
+}
+
+func TestReconcileResumeUnreachableSocketStops(t *testing.T) {
+	f := newFixture(t)
+	f.m = New(f.cfgWith(func(c *Config) {
+		c.APISocket = func(*vmm.Jail) string { return filepath.Join(t.TempDir(), "none.sock") }
+	}), f.st)
+	w := f.seedSuspended(t, "demo", store.StateStarting)
+	f.r.show = []string{showActive}
+	f.r.afterKill = showKilled
+	require.NoError(t, f.m.Reconcile(ctx))
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, store.StateStopped, row.State)
+	assert.Equal(t, "interrupted during restore", row.LastError)
+	f.assertSnapshotDropped(t, w)
+	calls := f.r.calls()
+	assert.Contains(t, calls, "systemctl kill --signal=KILL hvm-vm-"+w.ID+".service")
+	assert.Contains(t, calls, "ip link del hvm0")
+}

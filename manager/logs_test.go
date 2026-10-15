@@ -87,3 +87,23 @@ func TestLogsFollowEndsWhenSuspended(t *testing.T) {
 	}
 	assert.Equal(t, "one\n", buf.String())
 }
+
+func TestLogsFollowEndsWhenSuspendedMidStream(t *testing.T) {
+	f := newFixture(t)
+	w := f.create(t, 1000, "demo")
+	require.NoError(t, f.st.SetState(ctx, w.ID, store.StateRunning, ""))
+	path := filepath.Join(f.data, "vms", w.ID, "console.log")
+	require.NoError(t, os.WriteFile(path, []byte("one\n"), 0o600))
+	var buf bytes.Buffer
+	done := make(chan error, 1)
+	go func() { done <- f.m.Logs(ctx, 1000, "demo", true, &buf) }()
+	time.Sleep(300 * time.Millisecond)
+	require.NoError(t, f.st.SetState(ctx, w.ID, store.StateSuspended, ""))
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("Logs did not return within 5 s of the suspend")
+	}
+	assert.Equal(t, "one\n", buf.String())
+}

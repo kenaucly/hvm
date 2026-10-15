@@ -54,12 +54,18 @@ func TestParseFlagsRejects(t *testing.T) {
 	}
 }
 
+func TestParseFlagsRejectsSnapshotBelowSentinel(t *testing.T) {
+	_, err := parseFlags([]string{"--max-snapshot-gib", "-2"})
+	assert.EqualError(t, err, "--max-snapshot-gib must be at least -1")
+}
+
 func TestMaxSnapshotGibFollowsDisk(t *testing.T) {
 	for _, tc := range []struct {
 		args []string
 		want int
 	}{
 		{[]string{"--max-disk-gib", "8"}, 8},
+		{[]string{"--max-disk-gib", "8", "--max-snapshot-gib", "-1"}, 8},
 		{[]string{"--max-disk-gib", "8", "--max-snapshot-gib", "0"}, 0},
 		{[]string{"--max-snapshot-gib", "2"}, 2},
 	} {

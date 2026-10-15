@@ -267,6 +267,7 @@ func TestSuspendThawFailureAfterCreateErrorStops(t *testing.T) {
 	row := storeRow(t, f, w.ID)
 	assert.Equal(t, store.StateStopped, row.State)
 	assert.Equal(t, strings.ReplaceAll(err.Error(), "\n", "; "), row.LastError)
+	assert.NotContains(t, row.LastError, "\n", "hvm ls shows one line")
 	assert.Contains(t, f.r.calls(), "systemctl kill --signal=KILL hvm-vm-"+w.ID+".service")
 	assert.NoDirExists(t, f.jailDir(w))
 	assert.NoDirExists(t, vmm.SnapshotDir(filepath.Join(f.data, "vms", w.ID)))
@@ -376,4 +377,29 @@ func TestSuspendTimeoutScales(t *testing.T) {
 	assert.Equal(t, 70*time.Second, SnapshotTimeout(1024))
 	assert.Equal(t, 100*time.Second, SnapshotTimeout(4096))
 	assert.Equal(t, 80*time.Second, SnapshotTimeout(1536))
+}
+
+func TestSuspendRecordsUnitSurvivingKill(t *testing.T) {
+	ShortenStopTimings(t, 300*time.Millisecond)
+	f := newFixtureWithRecorder(t, fcapitest.NewMachine(t))
+	w := f.running(t, 1000, "demo")
+	f.writeSnapshotOnCreate(t, w)
+	f.r.show = []string{showActive}
+	f.r.afterKill = showActive // SIGKILL does not take
+
+	_, err := f.m.Suspend(ctx, 1000, "demo")
+	require.ErrorIs(t, err, ErrStuck)
+	assert.EqualError(t, err, "suspend: hvm-vm-"+w.ID+": unit still active after kill")
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, store.StateStopped, row.State)
+	assert.Equal(t, "still active after kill", row.LastError)
+	assert.Empty(t, row.SnapshotFirecracker, "a stopped row keeps no snapshot")
+	assert.Empty(t, row.SnapshotKernel)
+	assert.NoDirExists(t, vmm.SnapshotDir(filepath.Join(f.data, "vms", w.ID)))
+	assert.DirExists(t, f.jailDir(w), "the jail stays under the live VM")
+	calls := f.r.calls()
+	kill := slices.Index(calls, "systemctl kill --signal=KILL hvm-vm-"+w.ID+".service")
+	require.GreaterOrEqual(t, kill, 0)
+	assert.NotContains(t, strings.Join(calls[kill:], "\n"), "ip link del", "the tap stays")
+	assert.Contains(t, calls[kill:], "systemctl reset-failed hvm-vm-"+w.ID+".service")
 }

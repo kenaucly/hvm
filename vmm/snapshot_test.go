@@ -176,6 +176,27 @@ func TestPlaceSnapshotLinksOrCopies(t *testing.T) {
 	}
 }
 
+func TestPlaceSnapshotNamesStateFirst(t *testing.T) {
+	j := snapshotJail(t)
+	dir := t.TempDir()
+	state, memory := SnapshotFiles(dir)
+	require.NoError(t, os.Mkdir(SnapshotDir(dir), 0o700))
+	require.NoError(t, os.WriteFile(state, []byte("state"), 0o600))
+	require.NoError(t, os.WriteFile(memory, []byte("memory"), 0o600))
+	orig := linkFile
+	t.Cleanup(func() { linkFile = orig })
+	linkFile = func(oldname, newname string) error {
+		return &os.LinkError{Op: "link", Old: oldname, New: newname, Err: syscall.EIO}
+	}
+
+	for range 10 {
+		err := PlaceSnapshot(j, dir, 10007, 10007)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), state, "the state file is placed first")
+		assert.NotContains(t, err.Error(), memory)
+	}
+}
+
 func TestSnapshotRejectsHandBuiltJail(t *testing.T) {
 	dir := t.TempDir()
 	for _, j := range []*Jail{nil, {Dir: "/tmp/x"}, {Dir: "/tmp/x", Root: "/tmp/x/root"}} {

@@ -137,6 +137,20 @@ func TestErrorResponse(t *testing.T) {
 	assert.EqualError(t, err, "wrong workspace state: workspace is running")
 }
 
+func TestSuspendErrorResponse(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/workspaces/{name}/suspend", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(409)
+		json.NewEncoder(w).Encode(api.ErrorResponse{Error: "wrong workspace state: workspace is stopped"})
+	})
+	w, err := stub(t, mux).Suspend(ctx, "demo")
+	var e *Error
+	require.ErrorAs(t, err, &e)
+	assert.Equal(t, 409, e.Status)
+	assert.EqualError(t, err, "wrong workspace state: workspace is stopped")
+	assert.Equal(t, api.Workspace{}, w)
+}
+
 func TestErrorResponseNotJSON(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/workspaces/{name}", func(w http.ResponseWriter, r *http.Request) {
