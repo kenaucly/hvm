@@ -49,15 +49,8 @@ func (r *Resources) UnmarshalYAML(node *yaml.Node) error {
 	if err := node.Decode(&raw); err != nil {
 		return err
 	}
-	// node.Decode does not know the decoder's KnownFields setting.
-	if node.Kind == yaml.MappingNode {
-		for i := 0; i+1 < len(node.Content); i += 2 {
-			switch k := node.Content[i].Value; k {
-			case "vcpus", "memory_mib", "disk_gib":
-			default:
-				return fmt.Errorf("line %d: field %s not found in type spec.Resources", node.Content[i].Line, k)
-			}
-		}
+	if err := knownKeys(node, "spec.Resources", "vcpus", "memory_mib", "disk_gib"); err != nil {
+		return err
 	}
 	for _, f := range []struct {
 		key string
@@ -92,15 +85,8 @@ func (d *Data) UnmarshalYAML(node *yaml.Node) error {
 	if err := node.Decode(&raw); err != nil {
 		return err
 	}
-	// node.Decode does not know the decoder's KnownFields setting.
-	if node.Kind == yaml.MappingNode {
-		for i := 0; i+1 < len(node.Content); i += 2 {
-			switch k := node.Content[i].Value; k {
-			case "mount", "size_gib":
-			default:
-				return fmt.Errorf("line %d: field %s not found in type spec.Data", node.Content[i].Line, k)
-			}
-		}
+	if err := knownKeys(node, "spec.Data", "mount", "size_gib"); err != nil {
+		return err
 	}
 	d.Mount = raw.Mount
 	if raw.SizeGiB != nil {
@@ -132,7 +118,8 @@ var (
 	namePattern = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,29}[a-z0-9])?$`) // a DNS label of at most 31 characters
 	// imageOwned are the paths the image provides, which a data disk must
 	// neither replace nor sit under.
-	imageOwned = []string{"/etc", "/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/boot", "/dev", "/proc", "/sys", "/run", "/tmp"}
+	// /var/run and /var/lock are symlinks to /run on Debian and Ubuntu.
+	imageOwned = []string{"/etc", "/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/boot", "/dev", "/proc", "/sys", "/run", "/tmp", "/var/run", "/var/lock"}
 )
 
 // Load reads the hvm.yaml at path, rejects unknown keys, applies defaults,
@@ -165,11 +152,8 @@ func Load(path string) (*Workspace, error) {
 	}
 
 	w.ApplyDefaults()
-	if err := w.resolvePaths(filepath.Dir(abs)); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
-	}
-
-	if err := w.Validate(); err != nil {
+	pathErr := w.resolvePaths(filepath.Dir(abs))
+	if err := errors.Join(pathErr, w.Validate()); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	return &w, nil
@@ -209,18 +193,21 @@ func (w *Workspace) ApplyDefaults() {
 }
 
 // resolvePaths makes the build paths absolute and resolves each secret's
-// file against specDir after expanding a leading ~.
+// file against specDir after expanding a leading ~. It returns every
+// secret's error joined, leaving that secret's file as given.
 func (w *Workspace) resolvePaths(specDir string) error {
 	w.Build.Context = resolve(specDir, w.Build.Context)
 	w.Build.Dockerfile = resolve(w.Build.Context, w.Build.Dockerfile)
+	var errs []error
 	for i := range w.Secrets {
 		f, err := resolveFile(w.Secrets[i].Name, specDir, w.Secrets[i].File)
 		if err != nil {
-			return err
+			errs = append(errs, err)
+			continue
 		}
 		w.Secrets[i].File = f
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 func resolve(base, p string) string {

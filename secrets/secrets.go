@@ -8,9 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
-	"slices"
 
 	"github.com/kenaucly/hvm/api"
 	"github.com/kenaucly/hvm/spec"
@@ -22,24 +22,42 @@ const MaxValue = 64 << 10
 // MaxTotal is the largest sum of a workspace's secret values in bytes.
 const MaxTotal = 1 << 20
 
-// maxName is the longest secret name in bytes, as spec checks it.
-const maxName = 64
+// maxCommand is the most of a command's output kept: MaxValue+1 bytes after
+// the trailing newline is trimmed, enough for Check to see a value over
+// MaxValue without the rest being held.
+const maxCommand = MaxValue + 2
 
 // Runner runs a command source: sh -c command in dir, returning stdout.
 type Runner func(command, dir string) ([]byte, error)
 
 // ShellRunner returns the Runner production uses, stderr passed to w and
-// stdin from /dev/null; a non-zero exit is an *exec.ExitError.
+// stdin from /dev/null; a non-zero exit is an *exec.ExitError. It keeps the
+// first maxCommand bytes of stdout and discards the rest, so the command
+// still runs to its end.
 func ShellRunner(w io.Writer) Runner {
 	return func(command, dir string) ([]byte, error) {
-		var out bytes.Buffer
+		out := &cappedBuffer{max: maxCommand}
 		cmd := exec.Command("sh", "-c", command)
 		cmd.Dir = dir
-		cmd.Stdout = &out
+		cmd.Stdout = out
 		cmd.Stderr = w
 		err := cmd.Run()
-		return out.Bytes(), err
+		return out.buf.Bytes(), err
 	}
+}
+
+// cappedBuffer keeps the first max bytes written to it and takes the rest
+// without keeping it.
+type cappedBuffer struct {
+	buf bytes.Buffer
+	max int
+}
+
+func (c *cappedBuffer) Write(p []byte) (int, error) {
+	if room := c.max - c.buf.Len(); room > 0 {
+		c.buf.Write(p[:min(room, len(p))])
+	}
+	return len(p), nil
 }
 
 // Resolve resolves every declared secret, overrides first, then the
@@ -80,7 +98,12 @@ func resolveOne(src spec.Source, dir string, env func(string) string, run Runner
 		}
 		return []byte(v), nil
 	case "file":
-		return os.ReadFile(src.File)
+		f, err := os.Open(src.File)
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		return io.ReadAll(io.LimitReader(f, MaxValue+1))
 	case "command":
 		out, err := run(src.Command, dir)
 		var exit *exec.ExitError
@@ -89,7 +112,7 @@ func resolveOne(src spec.Source, dir string, env func(string) string, run Runner
 		} else if err != nil {
 			return nil, fmt.Errorf("command: %w", err)
 		}
-		out = bytes.TrimSuffix(out, []byte("\n"))
+		out = bytes.TrimSuffix(out[:min(len(out), maxCommand)], []byte("\n"))
 		if len(out) == 0 {
 			return nil, errors.New("command printed nothing")
 		}
@@ -106,14 +129,9 @@ func Check(list []api.Secret) error {
 	seen := map[string]bool{}
 	total := 0
 	for i, s := range list {
-		switch {
-		case !spec.SecretNamePattern.MatchString(s.Name):
-			errs = append(errs, fmt.Errorf("secrets[%d].name: %q is not a valid name; use letters, digits and _", i, s.Name))
-		case len(s.Name) > maxName:
-			errs = append(errs, fmt.Errorf("secrets[%d].name: %s is longer than %d bytes", i, s.Name, maxName))
-		case slices.Contains(spec.ReservedNames, s.Name):
-			errs = append(errs, fmt.Errorf("secrets[%d].name: %s is reserved", i, s.Name))
-		case seen[s.Name]:
+		if err := spec.CheckSecretName(i, s.Name); err != nil {
+			errs = append(errs, err)
+		} else if seen[s.Name] {
 			errs = append(errs, fmt.Errorf("secrets[%d].name: %s is declared twice", i, s.Name))
 		}
 		seen[s.Name] = true
@@ -126,7 +144,9 @@ func Check(list []api.Secret) error {
 		total += len(s.Value)
 	}
 	if total > MaxTotal {
-		errs = append(errs, fmt.Errorf("secrets: %.1f MiB in all is over the %d MiB limit", float64(total)/(1<<20), MaxTotal>>20))
+		// Rounded up, so a total just over the limit does not print 1.0.
+		mib := math.Ceil(float64(total)*10/(1<<20)) / 10
+		errs = append(errs, fmt.Errorf("secrets: %.1f MiB in all is over the %d MiB limit", mib, MaxTotal>>20))
 	}
 	return errors.Join(errs...)
 }

@@ -182,4 +182,16 @@ func TestCheckOverrides(t *testing.T) {
 	assert.NoError(t, CheckOverrides(decls, nil))
 	err := CheckOverrides(decls, map[string]Source{"GITHUB_TOKEN": {Env: "X"}, "DEPLOY_KEY": {Value: "k"}})
 	assert.EqualError(t, err, "hvm.secrets.yaml: secret DEPLOY_KEY is not declared in hvm.yaml")
+	err = CheckOverrides(decls, map[string]Source{"B": {Env: "X"}, "A": {Env: "Y"}})
+	assert.EqualError(t, err, "hvm.secrets.yaml: secret A is not declared in hvm.yaml\n"+
+		"hvm.secrets.yaml: secret B is not declared in hvm.yaml")
+}
+
+func TestCheckSecretName(t *testing.T) {
+	long := strings.Repeat("A", MaxSecretName+1)
+	assert.NoError(t, CheckSecretName(0, "GITHUB_TOKEN"))
+	assert.NoError(t, CheckSecretName(0, strings.Repeat("A", MaxSecretName)))
+	assert.EqualError(t, CheckSecretName(2, "my-token"), `secrets[2].name: "my-token" is not a valid name; use letters, digits and _`)
+	assert.EqualError(t, CheckSecretName(1, long), "secrets[1].name: "+long+" is longer than 64 bytes")
+	assert.EqualError(t, CheckSecretName(0, "PATH"), "secrets[0].name: PATH is reserved")
 }

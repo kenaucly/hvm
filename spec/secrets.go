@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -21,8 +20,22 @@ var ReservedNames = []string{"PATH", "HOME", "USER", "LANG", "TERM", "HVM_WORKSP
 // SecretNamePattern is what a secret name must match.
 var SecretNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-// maxSecretName is the longest secret name in bytes.
-const maxSecretName = 64
+// MaxSecretName is the longest secret name in bytes.
+const MaxSecretName = 64
+
+// CheckSecretName returns the first of the invalid-name, too-long and
+// reserved errors for the name at index i, or nil.
+func CheckSecretName(i int, name string) error {
+	switch {
+	case !SecretNamePattern.MatchString(name):
+		return fmt.Errorf("secrets[%d].name: %q is not a valid name; use letters, digits and _", i, name)
+	case len(name) > MaxSecretName:
+		return fmt.Errorf("secrets[%d].name: %s is longer than %d bytes", i, name, MaxSecretName)
+	case slices.Contains(ReservedNames, name):
+		return fmt.Errorf("secrets[%d].name: %s is reserved", i, name)
+	}
+	return nil
+}
 
 // Source says where a secret's value comes from; exactly one field is set.
 type Source struct {
@@ -126,14 +139,9 @@ func validateSecrets(secrets []Secret) []error {
 	var errs []error
 	seen := map[string]bool{}
 	for i, s := range secrets {
-		switch {
-		case !SecretNamePattern.MatchString(s.Name):
-			errs = append(errs, fmt.Errorf("secrets[%d].name: %q is not a valid name; use letters, digits and _", i, s.Name))
-		case len(s.Name) > maxSecretName:
-			errs = append(errs, fmt.Errorf("secrets[%d].name: %s is longer than %d bytes", i, s.Name, maxSecretName))
-		case slices.Contains(ReservedNames, s.Name):
-			errs = append(errs, fmt.Errorf("secrets[%d].name: %s is reserved", i, s.Name))
-		case seen[s.Name]:
+		if err := CheckSecretName(i, s.Name); err != nil {
+			errs = append(errs, err)
+		} else if seen[s.Name] {
 			errs = append(errs, fmt.Errorf("secrets[%d].name: %s is declared twice", i, s.Name))
 		}
 		seen[s.Name] = true
@@ -197,7 +205,7 @@ func LoadSecrets(path string) (map[string]Source, error) {
 	for name := range m {
 		names = append(names, name)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	var errs []error
 	for _, name := range names {
 		s := m[name]
@@ -237,7 +245,7 @@ func CheckOverrides(decls []Secret, overrides map[string]Source) error {
 			undeclared = append(undeclared, name)
 		}
 	}
-	sort.Strings(undeclared)
+	slices.Sort(undeclared)
 	var errs []error
 	for _, name := range undeclared {
 		errs = append(errs, fmt.Errorf("hvm.secrets.yaml: secret %s is not declared in hvm.yaml", name))

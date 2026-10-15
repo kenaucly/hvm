@@ -121,11 +121,32 @@ func TestLoadDataRejectsZeroAndUnknownKey(t *testing.T) {
 	_, err := loadErr(t, "name: demo\ndata:\n  size_gib: 0\n")
 	assert.ErrorContains(t, err, "data.size_gib: must not be 0; leave it out for the default")
 	_, err = loadErr(t, "name: demo\ndata:\n  size: 1\n")
-	assert.ErrorContains(t, err, "field size not found in type spec.Data")
+	assert.ErrorContains(t, err, "line 3: field size not found in type spec.Data")
+	_, err = loadErr(t, "name: demo\ndata:\n  size_gib: -1\n")
+	assert.ErrorContains(t, err, "data.size_gib: must be 1-1024, got -1")
+}
+
+func TestLoadResourcesRejectsUnknownKey(t *testing.T) {
+	_, err := loadErr(t, "name: demo\nresources:\n  vcpus: 2\n  memory_mb: 512\n")
+	assert.ErrorContains(t, err, "line 4: field memory_mb not found in type spec.Resources")
+}
+
+func TestLoadDataEmptyMountTakesDefault(t *testing.T) {
+	w := load(t, "name: demo\ndata: {mount: \"\"}\n")
+	require.NotNil(t, w.Data)
+	assert.Equal(t, "/home", w.Data.Mount)
+}
+
+func TestLoadJoinsMissingHomeWithValidation(t *testing.T) {
+	t.Setenv("HOME", "")
+	_, err := loadErr(t, "name: demo\nsecrets:\n  - {name: npmrc, file: ~/x}\n  - {name: my-token}\n")
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "secret npmrc: $HOME is not defined")
+	assert.ErrorContains(t, err, `secrets[1].name: "my-token" is not a valid name; use letters, digits and _`)
 }
 
 func TestCheckMount(t *testing.T) {
-	for _, p := range []string{"/home", "/work", "/srv/data", "/var/lib/docker", "/opt", "/home/dev"} {
+	for _, p := range []string{"/home", "/work", "/srv/data", "/var", "/var/lib/docker", "/usrx", "/opt", "/home/dev"} {
 		assert.NoError(t, CheckMount(p), p)
 	}
 	for p, msg := range map[string]string{
@@ -137,6 +158,9 @@ func TestCheckMount(t *testing.T) {
 		"/usr/local": "data.mount: /usr/local is under /usr, which the image owns",
 		"/lib64/x":   "data.mount: /lib64/x is under /lib64, which the image owns",
 		"/tmp":       "data.mount: /tmp is a path the image owns",
+		"/var/run":   "data.mount: /var/run is a path the image owns",
+		"/var/run/x": "data.mount: /var/run/x is under /var/run, which the image owns",
+		"/var/lock":  "data.mount: /var/lock is a path the image owns",
 	} {
 		assert.EqualError(t, CheckMount(p), msg, p)
 	}

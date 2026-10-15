@@ -2,10 +2,13 @@ package secrets
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -152,9 +155,74 @@ func TestShellRunner(t *testing.T) {
 }
 
 func TestShellRunnerStdinIsEmpty(t *testing.T) {
-	out, err := ShellRunner(io.Discard)("cat", t.TempDir())
+	if runtime.GOOS != "linux" {
+		t.Skip("needs /proc/self/fd")
+	}
+	out, err := ShellRunner(io.Discard)("readlink /proc/self/fd/0", t.TempDir())
 	require.NoError(t, err)
-	assert.Empty(t, out)
+	assert.Equal(t, "/dev/null\n", string(out))
+}
+
+// overLimit is Check's message for a value read capped at MaxValue+1 bytes,
+// the most a file source reads: 65 KiB whatever the source's real size.
+var overLimit = fmt.Sprintf("secret BIG: %d KiB is over the 64 KiB limit", (MaxValue+1+1023)/1024)
+
+func TestFileSourceOverLimitStopsReading(t *testing.T) {
+	require.Equal(t, "secret BIG: 65 KiB is over the 64 KiB limit", overLimit)
+	dir := t.TempDir()
+	p := filepath.Join(dir, "big")
+	require.NoError(t, os.WriteFile(p, bytes.Repeat([]byte("a"), 200<<10), 0o600))
+	decls := []spec.Secret{{Name: "BIG", Source: spec.Source{File: p}}}
+	_, err := Resolve(dir, decls, nil, fakeEnv(nil), noRunner(t))
+	require.EqualError(t, err, overLimit)
+}
+
+func TestCommandSourceOverLimitStopsReading(t *testing.T) {
+	dir := t.TempDir()
+	decls := []spec.Secret{{Name: "BIG", Source: spec.Source{Command: "c"}}}
+	var calls []call
+	big := fakeRunner(t, &calls, map[string]string{"c": strings.Repeat("a", 200<<10)})
+	_, err := Resolve(dir, decls, nil, fakeEnv(nil), big)
+	require.EqualError(t, err, overLimit)
+	decls[0].Command = "head -c 204800 /dev/zero | tr '\\0' a"
+	_, err = Resolve(dir, decls, nil, fakeEnv(nil), ShellRunner(io.Discard))
+	require.EqualError(t, err, overLimit)
+}
+
+func TestShellRunnerCapsOutput(t *testing.T) {
+	out, err := ShellRunner(io.Discard)("head -c 204800 /dev/zero", t.TempDir())
+	require.NoError(t, err, "the command runs to its end")
+	assert.Len(t, out, MaxValue+2)
+}
+
+func TestCommandSourceAtLimitKeepsNewlineRule(t *testing.T) {
+	dir := t.TempDir()
+	at := strings.Repeat("a", MaxValue)
+	for out, want := range map[string]error{
+		at + "\n":      nil,
+		at + "\nx":     errors.New(overLimit),
+		at + "\n\n":    errors.New(overLimit),
+		at + "\n" + at: errors.New(overLimit),
+	} {
+		decls := []spec.Secret{{Name: "BIG", Source: spec.Source{Command: "c"}}}
+		var calls []call
+		_, err := Resolve(dir, decls, nil, fakeEnv(nil), fakeRunner(t, &calls, map[string]string{"c": out}))
+		if want == nil {
+			assert.NoError(t, err, "output of %d bytes", len(out))
+		} else {
+			assert.EqualError(t, err, want.Error(), "output of %d bytes", len(out))
+		}
+	}
+}
+
+func TestTotalRoundsUp(t *testing.T) {
+	var list []api.Secret
+	for i := range 16 {
+		list = append(list, api.Secret{Name: "S" + strings.Repeat("_", i), Value: bytes.Repeat([]byte("a"), MaxValue)})
+	}
+	list = append(list, api.Secret{Name: "LAST", Value: []byte("a")})
+	err := Check(list)
+	require.EqualError(t, err, "secrets: 1.1 MiB in all is over the 1 MiB limit")
 }
 
 func TestCheck(t *testing.T) {
