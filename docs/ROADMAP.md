@@ -167,6 +167,12 @@ Closed without a change:
 - A failure after `PrepareSeed`'s rename leaving the work tree without its
   mount directory: callers discard the tree.
 
+Follow-up:
+
+- Rebuild and Resize hold `createMu` across e2fsck and resize2fs; reserve
+  the new sizes with `UpdateSpec` under the lock, grow outside it, and
+  restore the old sizes under the lock if a grow fails.
+
 ### 5: later
 
 Suspend and resume via same-host snapshots, egress policies,

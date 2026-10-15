@@ -279,7 +279,7 @@ once the guest has the new set; a stopped workspace gets it at its next
 start, and a running one that does not take it fails the command with
 `hvm: secrets stored; delivery failed: <message>; they apply at the next start`,
 or, when it still runs an agent older than hvmd's, with
-`secrets stored; the guest agent is too old to take them; stop the workspace and run hvm rebuild`.
+`hvm: secrets stored; the guest agent is too old to take them; stop the workspace and run hvm rebuild`.
 `hvm resize` takes no `--secrets`, reads no secrets file and leaves the
 stored secrets alone. `hvm inspect` lists the names and export flags under
 `secrets`; no command shows a value.
@@ -348,7 +348,8 @@ and anything else belong in `~/.ssh/config` under a host alias. A field of
 `contexts.yaml` this hvm does not know, one a newer hvm wrote or a typo in a
 context entry, is named by its path, such as `theme` or
 `contexts.box.color`, ignored with a warning on stderr and kept:
-`hvm: contexts file PATH: ignoring unknown fields: theme`. `hvm context add`,
+`hvm: contexts file PATH: ignoring unknown fields: theme`; `hvm dial-guest`,
+the ProxyCommand, does not repeat it on each connection. `hvm context add`,
 `use` and `rm` refuse to rewrite such a file, with
 `hvm: contexts file PATH: fields this hvm does not know: theme; upgrade hvm to change contexts`,
 so an older hvm never drops what a newer one wrote.
@@ -549,11 +550,12 @@ repository root:
     `rm -rf /tmp/hvm-b && cp -r examples/ubuntu /tmp/hvm-b`,
     change `name: demo` to `name: demo2` in `/tmp/hvm-b/hvm.yaml`,
     `GITHUB_TOKEN=x hvm create -f /tmp/hvm-b/hvm.yaml` and
-    `hvm start demo2`. Then `rm ~/.config/hvm/ssh/known_hosts`, and in
-    `hvm ssh demo -- true </dev/null & hvm ssh demo2 -- true; wait` both
-    exit 0 with no host key warning, and `~/.config/hvm/ssh/known_hosts`
-    holds two lines, for `demo.default.hvm` and `demo2.default.hvm`. Repeat
-    it a few times; `hvm rm --force demo2` undoes it.
+    `hvm start demo2`. Then `rm ~/.config/hvm/ssh/known_hosts`, and
+    `hvm ssh demo -- true </dev/null & hvm ssh demo2 -- true; echo $?; wait $!; echo $?`
+    prints 0 twice, both sessions exiting 0, with no host key warning, and
+    `~/.config/hvm/ssh/known_hosts` holds two lines, for `demo.default.hvm`
+    and `demo2.default.hvm`. Repeat it a few times; `hvm rm --force demo2`
+    undoes it.
 
 ## Measured boot time
 
@@ -584,7 +586,9 @@ Measured in phase 1 on the development KVM host (Firecracker v1.17.0, kernel
   or `size_gib`, a `size_gib` below what `data.ext4` has on disk after an
   interrupted resize, as in
   `data.ext4 is 25 GiB on disk; refusing to shrink it to 22 GiB`, and a YAML
-  that drops `data`. A rebuild refuses the second before its build.
+  that drops `data`. A rebuild refuses a `size_gib` below the data file's
+  size before its build and names the remedy, as in
+  `data.ext4 is 25 GiB on disk; refusing to shrink it to 22 GiB; set size_gib to at least 25`.
 - A successful `hvm rebuild` leaves the previous image on the host, untagged,
   until `docker image prune` removes it; HVM does not.
 - A numeric `USER`, such as `USER 1001`, is resolved to its name with
@@ -595,10 +599,12 @@ Measured in phase 1 on the development KVM host (Firecracker v1.17.0, kernel
 - Guests reach the host only through `hvm forward -R`, which lets a guest
   port reach a laptop port; nothing else on the host is reachable from a
   guest.
-- Quotas are host-wide per user; there is no per-user override. Quota
-  checks run one at a time across the host, and a rebuild or resize keeps
-  its turn while it checks and grows a disk, so another user's create can
-  wait those seconds.
+- Quotas are host-wide per user; there is no per-user override. Every quota
+  check takes one host-wide lock, and `hvm rebuild` and `hvm resize` hold it
+  across the `e2fsck -f` and `resize2fs` of each data or root disk they
+  grow, which can take minutes for a large disk; every create's quota check,
+  any user's, waits for them. A rebuild checks the quota twice: before its
+  build, outside the lock, and after it, under the lock.
 - `hvm secrets` resolves again from the YAML and the secrets file on the
   machine it runs on; hvmd stores values, not sources, so there is no
   re-resolve from stored sources.
