@@ -375,6 +375,7 @@ func TestExecInterruptAfterLostStreamExits130(t *testing.T) {
 // With -t Ctrl-C reaches the guest as a byte and never ends ssh, so a lost
 // stream through a context is reported without the interrupt grace.
 func TestExecTTYSkipsGrace(t *testing.T) {
+	longGrace(t)
 	fakeTerm(t, &fakeTerminal{isTerminal: true})
 	fakeStdin(t, strings.NewReader(""), true)
 	closed := make(chan time.Time, 1)
@@ -393,7 +394,7 @@ func TestExecTTYSkipsGrace(t *testing.T) {
 	assert.Empty(t, out)
 	select {
 	case c := <-closed:
-		assert.Less(t, returned.Sub(c), 200*time.Millisecond, "no %v grace", interruptGrace)
+		assert.Less(t, returned.Sub(c), 2*time.Second, "no %v grace", interruptGrace)
 	case <-time.After(time.Second):
 		t.Fatal("the stub never ran")
 	}

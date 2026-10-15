@@ -61,6 +61,15 @@ func tarNames(t *testing.T, r io.Reader) []string {
 	}
 }
 
+// longGrace makes interruptGrace 5 s until t ends, so a test that must not
+// wait for it fails by seconds when it does.
+func longGrace(t *testing.T) {
+	t.Helper()
+	orig := interruptGrace
+	interruptGrace = 5 * time.Second
+	t.Cleanup(func() { interruptGrace = orig })
+}
+
 // fakeUID makes getuid return uid until t ends.
 func fakeUID(t *testing.T, uid int) {
 	t.Helper()
@@ -437,11 +446,12 @@ func (c *cancelOnWrite) Write(p []byte) (int, error) {
 // Without a context no ssh can end the stream on Ctrl-C, so a local logs -f
 // that cannot connect fails at once, without the interrupt grace.
 func TestLogsFollowLocalConnectErrorIsImmediate(t *testing.T) {
+	longGrace(t)
 	sock := filepath.Join(t.TempDir(), "absent.sock")
 	start := time.Now()
 	var out, errb bytes.Buffer
 	assert.Equal(t, 1, run(ctx, []string{"--socket", sock, "logs", "-f", "demo"}, &out, &errb, noEnv))
-	assert.Less(t, time.Since(start), 100*time.Millisecond)
+	assert.Less(t, time.Since(start), 2*time.Second, "no %v grace", interruptGrace)
 	assert.Contains(t, errb.String(), "absent.sock")
 	assert.Empty(t, out.String())
 }
@@ -697,17 +707,18 @@ func TestExecServerErrorExitsOne(t *testing.T) {
 // Through a local socket no ssh can end the stream on Ctrl-C: a lost stream
 // is reported at once, not after the interrupt grace.
 func TestExecLostStreamLocalIsImmediate(t *testing.T) {
+	longGrace(t)
 	fakeStdin(t, strings.NewReader(""), true)
 	cctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	sock := execStub(t, func(req wire.ExecRequest, conn net.Conn) {
 		readStdin(t, wire.NewDecoder(conn))
-		time.AfterFunc(300*time.Millisecond, cancel)
+		time.AfterFunc(3*time.Second, cancel) // within the grace, after the bound
 	})
 	start := time.Now()
 	var out, errb bytes.Buffer
 	assert.Equal(t, 125, run(cctx, []string{"--socket", sock, "exec", "demo", "--", "sleep", "60"}, &out, &errb, noEnv))
-	assert.Less(t, time.Since(start), 200*time.Millisecond)
+	assert.Less(t, time.Since(start), 2*time.Second, "no %v grace", interruptGrace)
 	assert.NoError(t, cctx.Err(), "returned before the cancel")
 	assert.Equal(t, "hvm: connection to guest lost\n", errb.String())
 	assert.Empty(t, out.String())

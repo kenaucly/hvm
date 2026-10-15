@@ -381,8 +381,8 @@ func execTTY(ctx context.Context, c *client.Client, name string, req wire.ExecRe
 
 // interruptGrace is how long exec and logs -f wait, once a stream through a
 // context is lost, for an interrupt that arrived with the loss before they
-// report the loss.
-const interruptGrace = 250 * time.Millisecond
+// report the loss. A var so tests can lengthen it.
+var interruptGrace = 250 * time.Millisecond
 
 // interrupted reports whether ctx is cancelled now or, when remote and not
 // tty, within interruptGrace. Ctrl-C reaches a context's ssh too, which may
