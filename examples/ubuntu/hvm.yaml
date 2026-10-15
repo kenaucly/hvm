@@ -1,4 +1,72 @@
+# hvm.yaml describes one workspace and is fit to commit: it never holds a
+# secret's value. Every key HVM reads is shown below. The active values are
+# the defaults, so leaving any of them out changes nothing; the optional
+# features are commented out, so this file still creates the plain `demo`
+# workspace the README's smoke checks use. An unknown key is an error, a
+# number given as 0 is refused rather than taking its default, and the file
+# holds one YAML document.
+
+# The workspace's name: 1 to 31 lower-case letters, digits and -, starting
+# with a letter and not ending with -. Commands take it, as in hvm start demo,
+# and hvm ssh-config names the host demo.default.hvm after it. It is unique
+# per user, not per host.
 name: demo
+
+# Where the image comes from. A relative context resolves against this file's
+# directory and a relative dockerfile against the context. The context is
+# packed on the machine running hvm, honours .dockerignore, and never includes
+# the secrets file.
+build:
+  context: .                  # default .
+  dockerfile: Dockerfile.hvm  # default Dockerfile.hvm
+
+# The microVM's size. hvm resize applies a change to a stopped workspace in
+# seconds, without a build; hvm rebuild applies it too. A disk only grows.
+resources:
+  vcpus: 2          # 1 to 32, default 2
+  memory_mib: 2048  # at least 256, default 2048
+  disk_gib: 10      # the root disk, 1 to 1024, default 10; never smaller than before
+
+# The resolvers written into the guest, IP addresses only. The guest reaches
+# the internet through NAT from its own /30 in 172.16.0.0/16.
+network:
+  dns:              # default 1.1.1.1
+    - 1.1.1.1
+    # - 9.9.9.9
+
+# A persistent data disk, off without this key; data: {} takes both defaults.
+# It is seeded once, when it is made, from what the image has at mount, and
+# hvm rebuild keeps it while making a fresh root disk. The mount is an
+# absolute, clean path outside the directories the image owns: /etc, /usr,
+# /bin, /sbin, /lib, /lib32, /lib64, /libx32, /boot, /dev, /proc, /sys, /run
+# and /tmp. Adding the key to an existing workspace takes hvm rebuild; hvm
+# resize grows size_gib or moves the mount. Once a workspace has the disk,
+# the key stays: removing it, or shrinking size_gib, is refused.
+# data:
+#   mount: /home    # default /home
+#   size_gib: 10    # 1 to 1024, default 10
+
+# The secrets the workspace needs, by name. A name is letters, digits and _,
+# not starting with a digit, at most 64 bytes, and not PATH, HOME, USER, LANG,
+# TERM or HVM_WORKSPACE. In the guest each one is the file
+# /run/hvm/secrets/NAME, mode 0400, owned by the image's USER; export: true
+# also puts it in login shells and hvm exec as a variable. A value is at most
+# 64 KiB and all of them 1 MiB.
+#
+# An entry may carry one source as the default for everyone using this file:
+# env reads a variable, file reads a file, command runs sh -c in this
+# directory. On each machine hvm.secrets.yaml, or the file --secrets names,
+# overrides it; with neither, the value comes from the variable named after
+# the secret. hvm create, hvm rebuild and hvm secrets resolve them all on the
+# machine they run on; hvmd keeps the values and delivers them at every start.
 secrets:
-  - name: GITHUB_TOKEN
+  - name: GITHUB_TOKEN    # no source: hvm.secrets.yaml, else $GITHUB_TOKEN
     export: true
+  # - name: NPMRC         # not exported: a file in the guest only
+  #   file: ~/.npmrc      # ~ expands; a relative path is against this directory
+  # - name: SENTRY_DSN
+  #   export: true
+  #   env: SENTRY_DSN_DEV # read a variable under another name
+  # - name: OPENAI_API_KEY
+  #   export: true
+  #   command: op read op://dev/openai/credential  # stdout minus one trailing newline

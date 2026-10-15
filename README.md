@@ -95,7 +95,10 @@ hvm dial-guest NAME                      # relays stdio to the workspace's sshd,
 `hvm.yaml` names the workspace and may set `build.context`,
 `build.dockerfile` (default `Dockerfile.hvm`), `resources` (2 vCPUs, 2048 MiB,
 10 GiB disk by default), `network.dns`, `data` and `secrets`, the last two
-below. The first workspace gets `172.16.0.2/30` with the host at
+below. `examples/ubuntu` spells out every key with its limits: the active
+values are the defaults and the optional features are commented out, and its
+`hvm.secrets.yaml` and `Dockerfile.hvm` do the same for secret sources and
+the image's `USER`. The first workspace gets `172.16.0.2/30` with the host at
 `172.16.0.1`, the next `172.16.0.6/30`, and so on; guests reach the internet
 through NAT. A guest is reachable from the host by root and by the
 workspace's owner only, cannot reach other guests, and cannot open
@@ -445,8 +448,8 @@ repository root:
     at its prompt leaves neither `bash` nor `sleep` in the guest:
     `hvm exec demo -- pgrep -x sleep` exits 1 within 3 s.
 20. `rm -rf /tmp/hvm-data && cp -r examples/ubuntu /tmp/hvm-data && cd /tmp/hvm-data`,
-    `hvm rm --force demo` if it exists, and add
-    `data: {mount: /home, size_gib: 2}` to `hvm.yaml`; then
+    `hvm rm --force demo` if it exists, and uncomment the `data` block of
+    `hvm.yaml` with `size_gib: 2`; then
     `GITHUB_TOKEN=x hvm create -f hvm.yaml`, `hvm start demo`,
     `hvm exec demo -- touch /home/kept`, `hvm stop demo`, add
     `RUN apt-get update && apt-get install -y sl` to `Dockerfile.hvm`,

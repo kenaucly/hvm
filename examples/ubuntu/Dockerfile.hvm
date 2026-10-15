@@ -1,6 +1,21 @@
+# Dockerfile.hvm is a plain Dockerfile with a Debian or Ubuntu base. HVM adds
+# a layer on top: systemd as init, the guest agent, an sshd listening on
+# loopback only with the owner's key and the workspace's host key, and the
+# profile.d snippet that exports secrets to login shells. Enable services as
+# on any systemd host; they start at every boot.
 FROM ubuntu:24.04
 RUN apt-get update && apt-get install -y --no-install-recommends curl git python3 && rm -rf /var/lib/apt/lists/*
 RUN mkdir -p /srv/hello && echo 'hello from hvm' > /srv/hello/index.html
 COPY hello.service /etc/systemd/system/hello.service
 RUN mkdir -p /etc/systemd/system/multi-user.target.wants \
  && ln -s /etc/systemd/system/hello.service /etc/systemd/system/multi-user.target.wants/hello.service
+
+# The image's USER, a name or a uid that exists in the image, is the
+# workspace's default user: hvm ssh logs in as it, it owns the files under
+# /run/hvm/secrets, and hvm exec run as it gets the exported secrets. Without
+# a USER the default user is root, as in the README's smoke checks.
+# RUN useradd -m -s /bin/bash dev
+# USER dev
+
+# With a data disk in hvm.yaml, what the image has at its mount, such as
+# /home/dev from the useradd above, seeds the disk once when it is made.
