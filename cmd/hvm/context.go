@@ -88,7 +88,7 @@ func contextLs(args []string, path string, stdout, stderr io.Writer) error {
 	if _, err := parseArgs(newFlagSet("context", stderr), args, 0, stderr); err != nil {
 		return err
 	}
-	s, err := contexts.Load(path)
+	s, err := loadContexts(path, stderr)
 	if err != nil {
 		return err
 	}

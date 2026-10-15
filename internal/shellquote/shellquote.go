@@ -4,10 +4,16 @@ package shellquote
 
 import "strings"
 
+// quoteEscapes ends the quoting around each single quote and backslash and
+// escapes it outside: fish reads \' and \\ inside single quotes as escapes,
+// so neither may stay inside them.
+var quoteEscapes = strings.NewReplacer(`'`, `'\''`, `\`, `'\\'`)
+
 // Quote returns s single-quoted for a POSIX shell or fish: each embedded
-// single quote ends the quoting, is escaped as \' and restarts it.
+// single quote or backslash ends the quoting, is escaped as \' or \\ and
+// restarts it.
 func Quote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+	return "'" + quoteEscapes.Replace(s) + "'"
 }
 
 // Join returns args separated by spaces, each quoted with Quote unless it

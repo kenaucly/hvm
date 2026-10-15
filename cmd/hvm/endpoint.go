@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
+	"strings"
 
 	"github.com/kenaucly/hvm/client"
 	"github.com/kenaucly/hvm/contexts"
@@ -23,10 +25,10 @@ type endpoint struct {
 // resolve picks the daemon from the flags and the environment. A flag
 // wins over both variables, so --context ignores $HVM_SOCKET and --socket
 // ignores $HVM_CONTEXT; with neither flag, $HVM_SOCKET and $HVM_CONTEXT are
-// read. A socket means the local daemon and never reads the contexts file;
-// otherwise the context, then the file's current context, then "default".
-// Both flags, or both variables without a flag, is errUsage after printing
-// "hvm: --socket and --context are exclusive".
+// read. A socket, made absolute, means the local daemon and never reads the
+// contexts file; otherwise the context, then the file's current context,
+// then "default". Both flags, or both variables without a flag, is errUsage
+// after printing "hvm: --socket and --context are exclusive".
 //
 // "default" is the local daemon at defaultSocket, its user the file's
 // default entry's when the file loads; a file that fails to load does not
@@ -50,6 +52,13 @@ func resolve(socket, ctxName string, getenv func(string) string, stderr io.Write
 		return &endpoint{client: client.New(defaultSocket), name: contexts.Default, user: user, getenv: getenv}
 	}
 	if socket != "" {
+		// The ProxyCommand that ssh and ssh-config pin must work from any
+		// directory.
+		abs, err := filepath.Abs(socket)
+		if err != nil {
+			return nil, fmt.Errorf("socket %s: %w", socket, err)
+		}
+		socket = abs
 		return &endpoint{client: client.New(socket), name: contexts.Default, socket: socket, getenv: getenv}, nil
 	}
 	path, err := contexts.Path(getenv)
@@ -59,7 +68,7 @@ func resolve(socket, ctxName string, getenv func(string) string, stderr io.Write
 		}
 		return nil, err
 	}
-	s, err := contexts.Load(path)
+	s, err := loadContexts(path, stderr)
 	if err != nil {
 		if ctxName == contexts.Default {
 			return local(""), nil
@@ -79,6 +88,17 @@ func resolve(socket, ctxName string, getenv func(string) string, stderr io.Write
 	cl := client.NewDialer(tunnel.Dialer{Dest: c.SSH, Socket: c.Socket, Stderr: stderr}.Dial)
 	cl.Remote = true
 	return &endpoint{client: cl, name: ctxName, user: c.User, getenv: getenv}, nil
+}
+
+// loadContexts loads the contexts file at path and warns on stderr, as
+// "hvm: contexts file PATH: ignoring unknown fields: a, b", when it holds
+// fields this hvm does not know.
+func loadContexts(path string, stderr io.Writer) (*contexts.Store, error) {
+	s, err := contexts.Load(path)
+	if err == nil && len(s.Unknown()) > 0 {
+		fmt.Fprintf(stderr, "hvm: contexts file %s: ignoring unknown fields: %s\n", path, strings.Join(s.Unknown(), ", "))
+	}
+	return s, err
 }
 
 // exclusive prints that a socket and a context were both given, then the

@@ -439,3 +439,41 @@ func TestResolveCarriesContextUser(t *testing.T) {
 	require.NoError(t, err, "--context default survives a broken file")
 	assert.Empty(t, ep.user)
 }
+
+func TestRelativeSocketIsPinnedAbsolute(t *testing.T) {
+	vars := map[string]string{}
+	getenv, _, sock := sshEnv(t, demoWS, testKey, new(int32), vars)
+	fakeSSH(t, "exit0", "")
+	t.Chdir(filepath.Dir(sock))
+	want := " --socket " + sock + " dial-guest demo\n"
+
+	code, out, errb := runHVM(getenv, "--socket", filepath.Base(sock), "ssh-config", "demo")
+	require.Equal(t, 0, code, errb)
+	assert.Contains(t, out, want)
+
+	vars["HVM_SOCKET"] = filepath.Base(sock)
+	code, out, errb = runHVM(getenv, "ssh-config", "demo")
+	require.Equal(t, 0, code, errb)
+	assert.Contains(t, out, want)
+}
+
+func TestUnknownContextFieldsWarn(t *testing.T) {
+	getenv, path := remoteEnv(t, nil)
+	defaultSocket = emptyLsStub(t)
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	require.NoError(t, os.WriteFile(path, []byte("theme: dark\n"+
+		"contexts:\n  box:\n    ssh: ssh://me@localhost\n    color: red\n"), 0o600))
+	code, out, errb := runHVM(getenv, "ls")
+	require.Equal(t, 0, code, errb)
+	assert.Equal(t, emptyTable(t, false), out)
+	assert.Equal(t, "hvm: contexts file "+path+": ignoring unknown fields: contexts.box.color, theme\n", errb)
+
+	code, out, errb = runHVM(getenv, "context", "ls")
+	require.Equal(t, 0, code, errb)
+	assert.Contains(t, out, "box")
+	assert.Equal(t, "hvm: contexts file "+path+": ignoring unknown fields: contexts.box.color, theme\n", errb)
+
+	code, _, errb = runHVM(getenv, "context", "use", "box")
+	assert.Equal(t, 1, code)
+	assert.Equal(t, "hvm: contexts file "+path+": fields this hvm does not know: contexts.box.color, theme; upgrade hvm to change contexts\n", errb)
+}

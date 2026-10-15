@@ -90,7 +90,7 @@ func TestSSHComposesCommand(t *testing.T) {
 		"-o", "HostKeyAlias=demo.default.hvm",
 		"-o", "UserKnownHostsFile=" + known,
 		"-o", "StrictHostKeyChecking=yes", "-o", "IdentitiesOnly=yes",
-		"-i", identity, "-l", "vscode", "demo.default.hvm", "-v", "id"}, rec.argv)
+		"-o", "IdentityFile=" + identity, "-l", "vscode", "demo.default.hvm", "-v", "id"}, rec.argv)
 	b, err := os.ReadFile(identity)
 	require.NoError(t, err)
 	assert.Equal(t, testKey.Private, string(b))
@@ -177,7 +177,7 @@ func TestSSHOwnerIsPassedToTheProxy(t *testing.T) {
 	known := filepath.Join(cfgDir, "hvm", "ssh", "known_hosts")
 	assert.Equal(t, "ProxyCommand="+hvm+" --socket "+sock+" --owner 1000 dial-guest demo", rec.argv[2])
 	assert.Equal(t, "HostKeyAlias=demo.default_1000.hvm", rec.argv[4])
-	assert.Equal(t, identity, rec.argv[slices.Index(rec.argv, "-i")+1])
+	assert.Equal(t, "IdentityFile="+identity, rec.argv[slices.Index(rec.argv, "-l")-1])
 	assert.Equal(t, "demo.default_1000.hvm", rec.argv[len(rec.argv)-1])
 	assert.FileExists(t, identity)
 	b, _ := os.ReadFile(known)

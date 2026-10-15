@@ -215,7 +215,10 @@ func TestLoadMalformed(t *testing.T) {
 		"contexts:\n  Bad_Name:\n    ssh: ssh://box\n",
 		"contexts:\n  default:\n    ssh: ssh://box\n",
 		"contexts:\n  box:\n    ssh: ssh://box\n    socket: relative\n",
-		"contexts:\n  box:\n    ssh: ssh://box\n    sockt: /x\n",
+		"contexts:\n  box:\n    ssh: [1]\n",
+		"theme: dark\ncurrent: [a]\n",
+		"theme: dark\ncontexts:\n  box:\n    ssh: http://box\n",
+		"- a\n",
 	} {
 		path := writeFile(t, body)
 		_, err := contexts.Load(path)
@@ -301,4 +304,46 @@ func TestConfigDir(t *testing.T) {
 		return ""
 	})
 	assert.Equal(t, "/home/me/.config/hvm", d)
+}
+
+// unknownFile has a top-level field and a context field this hvm does not
+// know.
+const unknownFile = "theme: dark\ncurrent: box\ncontexts:\n  box:\n    ssh: ssh://me@box\n    color: red\n"
+
+func TestLoadIgnoresUnknownFields(t *testing.T) {
+	s, err := contexts.Load(writeFile(t, unknownFile))
+	require.NoError(t, err)
+	c, err := s.Get("box")
+	require.NoError(t, err)
+	assert.Equal(t, "ssh://me@box", c.SSH.String())
+	assert.Equal(t, contexts.DefaultSocket, c.Socket)
+	assert.Equal(t, "box", s.Current())
+	assert.Equal(t, []string{"contexts.box.color", "theme"}, s.Unknown())
+
+	s, err = contexts.Load(writeFile(t, "contexts:\n  default:\n    user: me\n    shell: fish\n  box:\n    ssh: ssh://box\n"))
+	require.NoError(t, err)
+	assert.Equal(t, "me", s.DefaultUser())
+	assert.Equal(t, []string{"contexts.default.shell"}, s.Unknown())
+}
+
+func TestSaveRefusesUnknownFields(t *testing.T) {
+	path := writeFile(t, unknownFile)
+	s, err := contexts.Load(path)
+	require.NoError(t, err)
+	require.NoError(t, s.Add("other", sshContext(t, "ssh://other")))
+	err = s.Save()
+	assert.EqualError(t, err, "contexts file "+path+": fields this hvm does not know: contexts.box.color, theme; upgrade hvm to change contexts")
+	b, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, unknownFile, string(b), "the file is unchanged")
+
+	path = writeFile(t, "current: box\ncontexts:\n  box:\n    ssh: ssh://me@box\n")
+	s, err = contexts.Load(path)
+	require.NoError(t, err)
+	assert.Empty(t, s.Unknown())
+	require.NoError(t, s.Add("other", sshContext(t, "ssh://other")))
+	require.NoError(t, s.Save())
+	s, err = contexts.Load(path)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"default", "box", "other"}, s.Names())
 }

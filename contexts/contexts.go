@@ -7,12 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"net/url"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -144,12 +146,14 @@ type Store struct {
 	path        string
 	current     string // "" means Default
 	contexts    map[string]Context
-	defaultUser string // the Default entry's user, "" when there is none
+	defaultUser string   // the Default entry's user, "" when there is none
+	unknown     []string // the file's fields this hvm does not know, sorted
 }
 
 // Load reads path; a missing file is an empty store. Every error reads
 // "contexts file PATH: ...". Entries are validated as by Add, except the
-// Default entry, which may set only its user.
+// Default entry, which may set only its user. Fields this hvm does not know
+// are ignored and listed by Unknown.
 func Load(path string) (*Store, error) {
 	s := &Store{path: path, contexts: map[string]Context{}}
 	b, err := os.ReadFile(path)
@@ -163,7 +167,15 @@ func Load(path string) (*Store, error) {
 	dec := yaml.NewDecoder(bytes.NewReader(b))
 	dec.KnownFields(true)
 	if err := dec.Decode(&f); err != nil && err != io.EOF {
-		return nil, s.fileError(err)
+		// A file a newer hvm wrote may hold fields this one does not know:
+		// it is read without them, and Save refuses to drop them.
+		if s.unknown = unknownFields(b); len(s.unknown) == 0 {
+			return nil, s.fileError(err)
+		}
+		f = file{}
+		if err := yaml.Unmarshal(b, &f); err != nil {
+			return nil, s.fileError(err)
+		}
 	}
 	if f.Current != Default {
 		s.current = f.Current
@@ -195,6 +207,59 @@ func Load(path string) (*Store, error) {
 	return s, nil
 }
 
+// unknownFields returns the keys of the YAML document b outside the file's
+// shape, as sorted dotted paths: top-level keys other than current and
+// contexts, and keys of a context entry other than ssh, socket and user. It
+// returns nil for a document it cannot parse or that is not a mapping.
+func unknownFields(b []byte) []string {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(b, &doc); err != nil || len(doc.Content) == 0 {
+		return nil
+	}
+	var unknown []string
+	top := doc.Content[0]
+	for k, v := range mappingPairs(top) {
+		switch k.Value {
+		case "current":
+		case "contexts":
+			for name, entry := range mappingPairs(v) {
+				for field := range mappingPairs(entry) {
+					switch field.Value {
+					case "ssh", "socket", "user":
+					default:
+						unknown = append(unknown, "contexts."+name.Value+"."+field.Value)
+					}
+				}
+			}
+		default:
+			unknown = append(unknown, k.Value)
+		}
+	}
+	sort.Strings(unknown)
+	return unknown
+}
+
+// mappingPairs yields the key and value nodes of n when n is a mapping, and
+// nothing otherwise.
+func mappingPairs(n *yaml.Node) iter.Seq2[*yaml.Node, *yaml.Node] {
+	return func(yield func(*yaml.Node, *yaml.Node) bool) {
+		if n.Kind != yaml.MappingNode {
+			return
+		}
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			if !yield(n.Content[i], n.Content[i+1]) {
+				return
+			}
+		}
+	}
+}
+
+// Unknown returns the fields of the file this hvm does not know, as
+// sorted dotted paths such as "theme" or "contexts.box.color".
+func (s *Store) Unknown() []string {
+	return s.unknown
+}
+
 // fileError prefixes err with the contexts file's path.
 func (s *Store) fileError(err error) error {
 	return fmt.Errorf("contexts file %s: %w", s.path, err)
@@ -202,8 +267,12 @@ func (s *Store) fileError(err error) error {
 
 // Save writes the store to its file atomically, through a temp file in the
 // same directory, with mode 0600, creating the directory with mode 0700. The
-// Default entry is written when its user is set.
+// Default entry is written when its user is set. A store loaded with fields
+// this hvm does not know is not written, so they are never dropped.
 func (s *Store) Save() error {
+	if len(s.unknown) > 0 {
+		return s.fileError(fmt.Errorf("fields this hvm does not know: %s; upgrade hvm to change contexts", strings.Join(s.unknown, ", ")))
+	}
 	f := file{Current: s.current, Contexts: map[string]fileContext{}}
 	for name, c := range s.contexts {
 		f.Contexts[name] = fileContext{SSH: c.SSH.String(), Socket: c.Socket, User: c.User}
