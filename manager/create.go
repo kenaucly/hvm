@@ -178,17 +178,23 @@ func snapshotGiB(memoryMiB int) int {
 	return (memoryMiB + 1023) / 1024
 }
 
-// checkSnapshotQuota fails with ErrQuota if a snapshot of w would take its
-// owner's snapshots past the Manager's Quota.SnapshotGiB. The usage counts
-// every other workspace of the owner that holds a snapshot or is being
-// suspended, w's own left out. The caller holds createMu, so that the usage
-// does not change before w is recorded suspending.
-func (m *Manager) checkSnapshotQuota(ctx context.Context, w store.Workspace) error {
+// checkSnapshotQuota fails with ErrQuota if request more GiB of snapshots
+// would take w's owner past the Manager's Quota.SnapshotGiB. The usage
+// counts every labelled snapshot of the owner, creating or ready, at its
+// disk and data sizes, and the memory of every other workspace of the owner
+// that holds a snapshot or is being suspended, w's own left out. The caller
+// holds createMu, so that the usage does not change before the request is
+// recorded.
+func (m *Manager) checkSnapshotQuota(ctx context.Context, w store.Workspace, request int) error {
 	limit := m.cfg.Quota.SnapshotGiB
 	if limit == 0 {
 		return nil
 	}
 	rows, err := m.st.List(ctx, w.OwnerUID, false)
+	if err != nil {
+		return err
+	}
+	snapshots, err := m.st.ListSnapshots(ctx, w.OwnerUID, false)
 	if err != nil {
 		return err
 	}
@@ -198,7 +204,10 @@ func (m *Manager) checkSnapshotQuota(ctx context.Context, w store.Workspace) err
 			used += snapshotGiB(r.MemoryMiB)
 		}
 	}
-	if request := snapshotGiB(w.MemoryMiB); used+request > limit {
+	for _, sn := range snapshots {
+		used += sn.DiskGiB + sn.DataGiB
+	}
+	if used+request > limit {
 		return fmt.Errorf("%w: snapshot_gib: %d in use, %d requested, limit %d", ErrQuota, used, request, limit)
 	}
 	return nil

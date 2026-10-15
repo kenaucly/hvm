@@ -71,7 +71,7 @@ func parseFlags(args []string) (config, error) {
 	fs.IntVar(&c.quota.VCPUs, "max-vcpus", 0, "vCPUs one user's workspaces may add up to (0: unlimited)")
 	fs.IntVar(&c.quota.MemoryMiB, "max-memory-mib", 0, "MiB of memory one user's workspaces may add up to (0: unlimited)")
 	fs.IntVar(&c.quota.DiskGiB, "max-disk-gib", 0, "GiB of disk one user's workspaces may add up to (0: unlimited)")
-	fs.IntVar(&c.quota.SnapshotGiB, "max-snapshot-gib", -1, "GiB of snapshots one user's suspended workspaces may add up to (unset: the value of --max-disk-gib; 0: unlimited)")
+	fs.IntVar(&c.quota.SnapshotGiB, "max-snapshot-gib", -1, "GiB of snapshots one user may hold, labelled ones at their disk sizes and suspended workspaces at their memory (unset: the value of --max-disk-gib; 0: unlimited)")
 	fs.IntVar(&c.quota.Sessions, "max-sessions", 32, "exec and connect sessions one user may have open (0: unlimited)")
 	fs.BoolVar(&c.showVersion, "version", false, "print hvmd's version and exit")
 	if err := fs.Parse(args); err != nil {

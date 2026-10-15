@@ -66,8 +66,9 @@ type Quota struct {
 	VCPUs      int
 	MemoryMiB  int
 	DiskGiB    int
-	// SnapshotGiB is the GiB the memory files of one owner's suspended
-	// workspaces may add up to, each rounded up to GiB.
+	// SnapshotGiB is the GiB one owner's snapshots may add up to: each
+	// labelled snapshot at its disk and data sizes, and each suspended
+	// workspace at its memory, rounded up to GiB.
 	SnapshotGiB int
 	Sessions    int
 }

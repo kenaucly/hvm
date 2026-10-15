@@ -377,14 +377,34 @@ func TestSnapshotQuotaRoundsUpAndIsPerOwner(t *testing.T) {
 	create(1000, "d", 1024) // no snapshot, so not counted
 	require.NoError(t, f.st.SetSnapshot(ctx, a.ID, "fc", "k"))
 	require.NoError(t, f.st.SetSnapshot(ctx, c.ID, "fc", "k"))
-	require.NoError(t, CheckSnapshotQuota(f.m, ctx, b), "1536 MiB rounds up to 2 GiB, plus 1 is exactly the limit; d without a snapshot and the other owner's snapshot do not count")
-	b.MemoryMiB = 2048
-	require.ErrorIs(t, CheckSnapshotQuota(f.m, ctx, b), ErrQuota)
-	assert.EqualError(t, CheckSnapshotQuota(f.m, ctx, b), "quota exceeded: snapshot_gib: 2 in use, 2 requested, limit 3")
-	require.NoError(t, CheckSnapshotQuota(f.m, ctx, a), "a's own snapshot is left out of the usage")
+	require.NoError(t, CheckSnapshotQuota(f.m, ctx, b, 1), "1536 MiB rounds up to 2 GiB, plus 1 is exactly the limit; d without a snapshot and the other owner's snapshot do not count")
+	require.ErrorIs(t, CheckSnapshotQuota(f.m, ctx, b, 2), ErrQuota)
+	assert.EqualError(t, CheckSnapshotQuota(f.m, ctx, b, 2), "quota exceeded: snapshot_gib: 2 in use, 2 requested, limit 3")
+	require.NoError(t, CheckSnapshotQuota(f.m, ctx, a, 2), "a's own snapshot is left out of the usage")
 	f.m = New(f.cfgWith(func(c *Config) { c.Quota = Quota{} }), f.st)
-	b.MemoryMiB = 65536
-	assert.NoError(t, CheckSnapshotQuota(f.m, ctx, b), "no limit without a quota")
+	assert.NoError(t, CheckSnapshotQuota(f.m, ctx, b, 64), "no limit without a quota")
+}
+
+func TestSnapshotQuotaCountsLabelledSnapshots(t *testing.T) {
+	f := newFixture(t)
+	f.m = New(f.cfgWith(func(c *Config) { c.Quota = Quota{SnapshotGiB: 12} }), f.st)
+	_, err := f.st.CreateSnapshot(ctx, store.Snapshot{OwnerUID: 1000, Label: "creating", Source: "a", DiskGiB: 10}, nil)
+	require.NoError(t, err)
+	other, err := f.st.CreateSnapshot(ctx, store.Snapshot{OwnerUID: 1001, Label: "ready", Source: "c", DiskGiB: 1, DataGiB: 1}, nil)
+	require.NoError(t, err)
+	require.NoError(t, f.st.SetSnapshotState(ctx, other.ID, store.SnapshotStateReady))
+	f.create(t, 1000, "w")
+	w, err := f.st.Get(ctx, 1000, "w")
+	require.NoError(t, err)
+	require.NoError(t, CheckSnapshotQuota(f.m, ctx, w, 2), "a creating snapshot counts at its disk size, another owner's does not")
+	require.ErrorIs(t, CheckSnapshotQuota(f.m, ctx, w, 3), ErrQuota)
+	assert.EqualError(t, CheckSnapshotQuota(f.m, ctx, w, 3), "quota exceeded: snapshot_gib: 10 in use, 3 requested, limit 12")
+	_, err = f.m.Create(ctx, 1000, api.CreateSpec{Name: "s", Resources: api.Resources{MemoryMiB: api.Int(2048)}}, contextTar(t), io.Discard)
+	require.NoError(t, err)
+	s, err := f.st.Get(ctx, 1000, "s")
+	require.NoError(t, err)
+	require.NoError(t, f.st.SetSnapshot(ctx, s.ID, "fc", "k"))
+	assert.EqualError(t, CheckSnapshotQuota(f.m, ctx, w, 1), "quota exceeded: snapshot_gib: 12 in use, 1 requested, limit 12", "a suspended row of 2048 MiB adds 2")
 }
 
 // res builds a Resources with every field given.

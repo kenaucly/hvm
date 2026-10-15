@@ -131,7 +131,7 @@ func (m *Manager) Suspend(ctx context.Context, ownerUID int, name string) (api.W
 func (m *Manager) reserveSnapshot(ctx context.Context, w store.Workspace) error {
 	m.createMu.Lock()
 	defer m.createMu.Unlock()
-	if err := m.checkSnapshotQuota(ctx, w); err != nil {
+	if err := m.checkSnapshotQuota(ctx, w, snapshotGiB(w.MemoryMiB)); err != nil {
 		return err
 	}
 	return m.st.SetState(ctx, w.ID, store.StateSuspending, "")
