@@ -29,8 +29,11 @@ const systemBusSocket = "/run/dbus/system_bus_socket"
 
 // busWait bounds how long a reload waits for the system bus: the agent
 // starts before dbus.socket, so a first boot's Setup can arrive before the
-// bus is up, and hvmd awaits the Setup's answer for 5 s.
-const busWait = 3 * time.Second
+// bus is up. It is longer than hvmd's 5 s wait for the Setup's answer, so a
+// bus that is late makes hvmd send Setup again; the new session waits on
+// setupMu for this one, and the start goes on under its 30 s budget instead
+// of failing.
+const busWait = 10 * time.Second
 
 // Identifier applies a workspace's identity to the guest.
 type Identifier interface {
