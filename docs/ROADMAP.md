@@ -304,7 +304,8 @@ enables systemd-networkd, `storage.IdentityFiles` no longer renders the
 networkd file, and the agent no longer reloads networkd or waits for the
 system bus. The protocol stays 6, so a workspace built under 5b starts
 without a rebuild, its old agent and networkd setting the address the
-kernel already set (README smoke checks 43 to 50).
+kernel already set (README smoke checks 43 to 49; the no-rebuild property
+lasted until 6b took the protocol to 7).
 
 Decided during design:
 
