@@ -237,15 +237,15 @@ in a `snapshots` table of migration 6, and pauses a running VM behind a
 elsewhere through the new `internal/fscopy`; `hvm snapshot ls` and
 `hvm snapshot rm`; `hvm clone LABEL NAME`, a new stopped workspace with the
 snapshot's spec, secrets, disks and host key; and `hvm restore NAME LABEL`,
-which replaces a stopped workspace's disks with the snapshot's. Snapshots
-outlive their source and count under `--max-snapshot-gib` beside the memory
-of suspended workspaces. `Setup` now carries the workspace's identity,
-rendered by `storage.IdentityFiles` for `Finalize` and the agent alike, so
-a cloned disk takes its own name and address at its first start; that
-bumped the protocol to 6, so a workspace built by 5a or v0.2.0 needs one
-`hvm rebuild`. `Reconcile` resumes or adopts a VM a restart caught mid-take
-and drops interrupted snapshots and restore leftovers (README smoke checks
-36 to 42).
+which replaces a stopped workspace's disks and host key pair with the
+snapshot's. Snapshots outlive their source and count under
+`--max-snapshot-gib` beside the memory of suspended workspaces. `Setup`
+now carries the workspace's identity, rendered by `storage.IdentityFiles`
+for `Finalize` and the agent alike, so a cloned disk takes its own name and
+address at its first start; that bumped the protocol to 6, so a workspace
+built by 5a or v0.2.0 needs one `hvm rebuild`. `Reconcile` resumes or
+adopts a VM a restart caught mid-take and drops interrupted snapshots and
+restore leftovers (README smoke checks 36 to 42).
 
 Decided during design:
 
