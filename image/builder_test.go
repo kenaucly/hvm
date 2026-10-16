@@ -271,7 +271,13 @@ func TestUserNameRejectsGarbage(t *testing.T) {
 // "#14 0.456 " prefix and cut at its line end, with the runner's error
 // still wrapped.
 func TestBuildProvisioningFailureNamesHVMLine(t *testing.T) {
-	boom := errors.New("exit status 1: #14 0.456 hvm: default user \"1001\" does not exist in the image\n#14 ERROR: process did not complete successfully")
+	// The tail as buildx prints it: the step header and the summary echo the
+	// Dockerfile's own echo 'hvm: ...' source; only the printed line carries
+	// a timestamp prefix.
+	boom := errors.New("exit status 1: #14 [10/13] RUN u=$(getent passwd '1001') || { echo 'hvm: default user \"1001\" does not exist in the image' >&2; exit 1; }\n" +
+		"#14 0.215 hvm: default user \"1001\" does not exist in the image\n" +
+		"#14 ERROR: process \"/bin/sh -c u=$(getent passwd '1001') || { echo 'hvm: default user \\\"1001\\\" does not exist in the image' >&2; exit 1; }\" did not complete successfully: exit code: 1\n" +
+		"------\n > [10/13] RUN u=$(getent passwd '1001') || { echo 'hvm: default user \"1001\" does not exist in the image' >&2; exit 1; }:\n0.215 hvm: default user \"1001\" does not exist in the image\n------")
 	f := &run.Fake{
 		Outputs: map[string]string{"docker run --rm --network none --entrypoint cat": osRelease},
 		Fail:    map[string]error{"docker buildx build --builder default --output": boom},
@@ -280,6 +286,21 @@ func TestBuildProvisioningFailureNamesHVMLine(t *testing.T) {
 	require.Error(t, err)
 	assert.Equal(t, `build provisioning layer: default user "1001" does not exist in the image`, err.Error())
 	assert.ErrorIs(t, err, boom)
+}
+
+// TestBuildProvisioningFailureSkipsEchoedSource pins that a tail that opens
+// inside an earlier step's echoed `echo 'hvm: ...'` source still names the
+// printed line, not the source.
+func TestBuildProvisioningFailureSkipsEchoedSource(t *testing.T) {
+	boom := errors.New("exit status 1: sshd_config lacks Include /etc/ssh/sshd_config.d' >&2; exit 1; }; }  && systemctl enable ssh\n" +
+		"#14 0.215 hvm: default user \"1001\" does not exist in the image\n#14 ERROR: process did not complete successfully")
+	f := &run.Fake{
+		Outputs: map[string]string{"docker run --rm --network none --entrypoint cat": osRelease},
+		Fail:    map[string]error{"docker buildx build --builder default --output": boom},
+	}
+	_, _, err := image.DockerBuildx{Run: f, WorkDir: t.TempDir(), Agent: agentFile(t)}.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"}))
+	require.Error(t, err)
+	assert.Equal(t, `build provisioning layer: default user "1001" does not exist in the image`, err.Error())
 }
 
 // TestBuildProvisioningFailureWithoutHVMLine pins that a failure with no

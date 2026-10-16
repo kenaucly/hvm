@@ -106,19 +106,21 @@ type stageError struct {
 func (e *stageError) Error() string { return "build provisioning layer: " + e.msg }
 func (e *stageError) Unwrap() error { return e.err }
 
-// hvmLine returns the text after the first "hvm: " in err's message, up to
-// its line end and trimmed, and whether there was one. BuildKit prefixes
-// each streamed line with "#<step> <seconds> ", so the stage's message
-// never begins a line.
+// hvmLineRE matches a line the provisioning stage printed, as buildx
+// streams it: "#14 0.215 hvm: <message>" in the progress output and
+// "0.215 hvm: <message>" in the failure summary. Lines echoing the
+// Dockerfile's own echo 'hvm: ...' source carry no timestamp.
+var hvmLineRE = regexp.MustCompile(`(?m)^(?:#\d+ )?\d+\.\d+ hvm: (.*)$`)
+
+// hvmLine returns the message of the first line in err's text that the
+// provisioning stage printed with an "hvm: " prefix, trimmed, and whether
+// there was one.
 func hvmLine(err error) (string, bool) {
-	_, rest, ok := strings.Cut(err.Error(), "hvm: ")
-	if !ok {
+	m := hvmLineRE.FindStringSubmatch(err.Error())
+	if m == nil {
 		return "", false
 	}
-	if i := strings.IndexAny(rest, "\r\n"); i >= 0 {
-		rest = rest[:i]
-	}
-	return strings.TrimSpace(rest), true
+	return strings.TrimSpace(strings.TrimRight(m[1], "\r")), true
 }
 
 // parseDefaultUser returns the user part of an image's {{.Config.User}},

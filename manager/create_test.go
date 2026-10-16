@@ -555,7 +555,7 @@ func TestCreateRefusesInvalidSecrets(t *testing.T) {
 // the buildx tail it sits in.
 func TestCreateProvisioningFailureNamesHVMLine(t *testing.T) {
 	f := newFixture(t)
-	f.r.fail("docker buildx build --builder default --output", errors.New("exit status 1: #14 0.456 hvm: default user \"1001\" does not exist in the image\n#14 ERROR: x"))
+	f.r.fail("docker buildx build --builder default --output", errors.New("exit status 1: #14 [10/13] RUN u=$(getent passwd '1001') || { echo 'hvm: default user \"1001\" does not exist in the image' >&2; exit 1; }\n#14 0.215 hvm: default user \"1001\" does not exist in the image\n#14 ERROR: x"))
 	_, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo"}, contextTar(t), io.Discard)
 	require.Error(t, err)
 	assert.Equal(t, `build provisioning layer: default user "1001" does not exist in the image`, err.Error())
