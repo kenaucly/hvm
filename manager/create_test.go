@@ -325,13 +325,30 @@ func TestCreateUnsupportedImageIsInvalid(t *testing.T) {
 	f := newFixture(t)
 	f.r.output("docker run --rm --network none --entrypoint cat", "ID=alpine\n")
 	_, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo"}, contextTar(t), io.Discard)
-	assert.ErrorIs(t, err, ErrInvalid)
+	require.ErrorIs(t, err, ErrInvalid)
 	assert.ErrorIs(t, err, image.ErrUnsupported)
 	assert.ErrorContains(t, err, "unsupported base image: alpine; supported families: debian, rhel")
 	_, err = f.st.Get(ctx, 1000, "demo")
 	assert.ErrorIs(t, err, store.ErrNotFound)
 	assert.Contains(t, f.r.calls(), "docker rmi hvm/1000/demo:user", "the image build had started")
 	assert.NotContains(t, strings.Join(f.r.calls(), "\n"), "--output type=tar", "no provisioning stage")
+	entries, _ := os.ReadDir(filepath.Join(f.data, "vms"))
+	assert.Empty(t, entries)
+}
+
+// TestCreateOSReleaseReadFailureRemovesImage pins that an image whose
+// os-release cannot be read, one without cat among them, is cleaned up like
+// any failed build: the row gone, the user image removed, no directory left.
+func TestCreateOSReleaseReadFailureRemovesImage(t *testing.T) {
+	f := newFixture(t)
+	f.r.fail("docker run --rm --network none --entrypoint cat", errors.New("exit status 1"))
+	_, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo"}, contextTar(t), io.Discard)
+	require.ErrorContains(t, err, "read os-release: exit status 1")
+	_, err = f.st.Get(ctx, 1000, "demo")
+	assert.ErrorIs(t, err, store.ErrNotFound)
+	assert.Contains(t, f.r.calls(), "docker rmi hvm/1000/demo:user")
+	entries, _ := os.ReadDir(filepath.Join(f.data, "vms"))
+	assert.Empty(t, entries)
 }
 
 func TestCreateFailureBeforeBuildSkipsImageRemoval(t *testing.T) {

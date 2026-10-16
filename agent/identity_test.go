@@ -112,10 +112,10 @@ func TestOSIdentifierWritesOnlyChangedFiles(t *testing.T) {
 	assert.Equal(t, "0123456789abcdef0123456789abcdef\n", string(machineID), "machine-id is never touched, though it differs")
 }
 
-// TestOSIdentifierRetriesOwedWork pins that a kernel hostname that differs
-// is set even when etc/hostname already matches, as after a failure past
-// its write or on a resumed snapshot, and only once.
-func TestOSIdentifierRetriesOwedWork(t *testing.T) {
+// TestOSIdentifierSetsStaleKernelHostname pins that a kernel hostname that
+// differs from the identity is set even when etc/hostname already matches,
+// as on a resumed snapshot, and only once.
+func TestOSIdentifierSetsStaleKernelHostname(t *testing.T) {
 	root := identityRoot(t)
 	seams := &identitySeams{kernel: "stale"}
 	idf := seams.identifier(root)
@@ -172,6 +172,16 @@ func TestOSIdentifierErrors(t *testing.T) {
 	seams = &identitySeams{sethostnameErr: errors.New("boom")}
 	renamed := id
 	renamed.Hostname = "demo2"
-	assert.EqualError(t, seams.identifier(root).Apply(renamed), "identity: sethostname: boom")
+	idf := seams.identifier(root)
+	assert.EqualError(t, idf.Apply(renamed), "identity: sethostname: boom")
 	assert.Equal(t, []string{"demo2"}, seams.hostnames)
+	assert.Equal(t, "demo", idf.Hostname(), "a failed Apply does not take the new name")
+	// The files were written before the failure, so a resent Setup finds
+	// them equal and still sets the kernel hostname.
+	rewritten(t, root)
+	seams.sethostnameErr = nil
+	require.NoError(t, idf.Apply(renamed))
+	assert.Empty(t, rewritten(t, root), "nothing rewritten on the retry")
+	assert.Equal(t, []string{"demo2", "demo2"}, seams.hostnames, "sethostname retried once")
+	assert.Equal(t, "demo2", idf.Hostname())
 }
