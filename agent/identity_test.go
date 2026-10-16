@@ -85,7 +85,7 @@ func TestOSIdentifierWritesOnlyChangedFiles(t *testing.T) {
 	idf := seams.identifier(root)
 	assert.Equal(t, "demo", idf.Hostname(), "before any Apply, the boot hostname")
 
-	demo := wire.Identity{Hostname: "demo", Address: "172.16.0.2/30", Gateway: "172.16.0.1", DNS: []string{"1.1.1.1"}}
+	demo := wire.Identity{Hostname: "demo", DNS: []string{"1.1.1.1"}}
 	require.NoError(t, idf.Apply(demo))
 	assert.Empty(t, rewritten(t, root), "an unchanged identity writes nothing")
 	assert.Empty(t, seams.hostnames)
@@ -100,12 +100,10 @@ func TestOSIdentifierWritesOnlyChangedFiles(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(hosts), "127.0.1.1 demo2\n")
 
-	moved := renamed
-	moved.Address, moved.Gateway = "172.16.0.6/30", "172.16.0.5"
-	require.NoError(t, idf.Apply(moved))
-	assert.Empty(t, rewritten(t, root), "the address is the kernel's, no file carries it")
+	require.NoError(t, idf.Apply(renamed))
+	assert.Empty(t, rewritten(t, root), "a resent identity rewrites nothing")
 	assert.Equal(t, []string{"demo2"}, seams.hostnames, "the hostname did not change again")
-	assert.NoDirExists(t, filepath.Join(root, "etc", "systemd", "network"))
+	assert.NoDirExists(t, filepath.Join(root, "etc", "systemd", "network"), "the address is the kernel's, no file carries it")
 
 	machineID, err := os.ReadFile(filepath.Join(root, "etc", "machine-id"))
 	require.NoError(t, err)
@@ -119,7 +117,7 @@ func TestOSIdentifierSetsStaleKernelHostname(t *testing.T) {
 	root := identityRoot(t)
 	seams := &identitySeams{kernel: "stale"}
 	idf := seams.identifier(root)
-	demo := wire.Identity{Hostname: "demo", Address: "172.16.0.2/30", Gateway: "172.16.0.1", DNS: []string{"1.1.1.1"}}
+	demo := wire.Identity{Hostname: "demo", DNS: []string{"1.1.1.1"}}
 	require.NoError(t, idf.Apply(demo))
 	assert.Empty(t, rewritten(t, root), "the files already match")
 	assert.Equal(t, []string{"demo"}, seams.hostnames, "a kernel hostname that differs is set")
@@ -135,7 +133,7 @@ func TestOSIdentifierLeavesUnrenderedFiles(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Dir(network), 0o755))
 	require.NoError(t, os.WriteFile(network, []byte("old"), 0o644))
 	seams := &identitySeams{}
-	require.NoError(t, seams.identifier(root).Apply(wire.Identity{Hostname: "demo2", Address: "172.16.0.6/30", Gateway: "172.16.0.5", DNS: []string{"1.1.1.1"}}))
+	require.NoError(t, seams.identifier(root).Apply(wire.Identity{Hostname: "demo2", DNS: []string{"1.1.1.1"}}))
 	assert.Equal(t, []string{"etc/hostname", "etc/hosts"}, rewritten(t, root))
 	got, err := os.ReadFile(network)
 	require.NoError(t, err)
@@ -148,7 +146,7 @@ func TestOSIdentifierReplacesSymlink(t *testing.T) {
 	require.NoError(t, os.Remove(resolv))
 	require.NoError(t, os.Symlink("/run/systemd/resolve/stub-resolv.conf", resolv))
 	seams := &identitySeams{}
-	require.NoError(t, seams.identifier(root).Apply(wire.Identity{Hostname: "demo", Address: "172.16.0.2/30", Gateway: "172.16.0.1", DNS: []string{"1.1.1.1"}}))
+	require.NoError(t, seams.identifier(root).Apply(wire.Identity{Hostname: "demo", DNS: []string{"1.1.1.1"}}))
 	info, err := os.Lstat(resolv)
 	require.NoError(t, err)
 	assert.True(t, info.Mode().IsRegular(), "a symlink is replaced by a regular file")
@@ -158,7 +156,7 @@ func TestOSIdentifierReplacesSymlink(t *testing.T) {
 }
 
 func TestOSIdentifierErrors(t *testing.T) {
-	id := wire.Identity{Hostname: "demo", Address: "172.16.0.2/30", Gateway: "172.16.0.1", DNS: []string{"1.1.1.1"}}
+	id := wire.Identity{Hostname: "demo", DNS: []string{"1.1.1.1"}}
 
 	root := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(root, "etc"), nil, 0o644))

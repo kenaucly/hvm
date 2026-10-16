@@ -181,7 +181,7 @@ func serveIdentifier(t *testing.T, ctx context.Context, r agent.Runner, m agent.
 	var hello wire.Hello
 	require.NoError(t, f.Unmarshal(&hello))
 	assert.Equal(t, wire.Protocol, hello.Protocol)
-	assert.Equal(t, 6, hello.Protocol)
+	assert.Equal(t, 7, hello.Protocol)
 	assert.Equal(t, "test", hello.Version)
 	return host, enc, dec, done
 }
@@ -966,7 +966,7 @@ func (i *fakeIdentifier) Apply(id wire.Identity) error {
 func (i *fakeIdentifier) Hostname() string { return i.name }
 
 // demo2 is the identity of a workspace demo2 at index 1.
-var demo2 = wire.Identity{Hostname: "demo2", Address: "172.16.0.6/30", Gateway: "172.16.0.5", DNS: []string{"1.1.1.1"}}
+var demo2 = wire.Identity{Hostname: "demo2", DNS: []string{"1.1.1.1"}}
 
 func TestServeSetupAppliesIdentityBeforeMounts(t *testing.T) {
 	m := &fakeMounter{}

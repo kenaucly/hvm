@@ -193,7 +193,7 @@ func Serve(ctx context.Context, conn io.ReadWriteCloser, r Runner, mnt Mounter, 
 // isZeroIdentity reports whether id has every field empty: a Setup from a
 // host that sends no identity.
 func isZeroIdentity(id wire.Identity) bool {
-	return id.Hostname == "" && id.Address == "" && id.Gateway == "" && len(id.DNS) == 0
+	return id.Hostname == "" && len(id.DNS) == 0
 }
 
 // serveFreeze answers the Freeze or Thaw f through fz: Done once every path

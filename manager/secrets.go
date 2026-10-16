@@ -10,7 +10,6 @@ import (
 	"github.com/kenaucly/hvm/agent/wire"
 	"github.com/kenaucly/hvm/api"
 	"github.com/kenaucly/hvm/guest"
-	"github.com/kenaucly/hvm/network"
 	"github.com/kenaucly/hvm/secrets"
 	"github.com/kenaucly/hvm/storage"
 	"github.com/kenaucly/hvm/store"
@@ -121,16 +120,10 @@ func setupFromRows(w store.Workspace, rows []store.Secret) wire.Setup {
 }
 
 // identityOf returns the identity workspace w's guest carries, the one
-// Finalize baked into its root disk: its name, the address and gateway of
-// its network plan and its DNS servers.
+// Finalize baked into its root disk: its name and its DNS servers. The
+// address is on the kernel command line, not in the identity.
 func identityOf(w store.Workspace) wire.Identity {
-	id := wire.Identity{Hostname: w.Name, DNS: w.DNS}
-	// The store only hands out indexes PlanFor accepts.
-	if plan, err := network.PlanFor(w.Idx); err == nil {
-		id.Address = plan.GuestAddr.String()
-		id.Gateway = plan.Gateway.String()
-	}
-	return id
+	return wire.Identity{Hostname: w.Name, DNS: w.DNS}
 }
 
 // secretRows checks list with secrets.Check, wrapping its error in

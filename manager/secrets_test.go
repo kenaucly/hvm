@@ -112,7 +112,7 @@ func TestSetupFromRows(t *testing.T) {
 
 func TestSetupCarriesWorkspaceIdentity(t *testing.T) {
 	w := store.Workspace{Idx: 1, Name: "demo2", DNS: []string{"1.1.1.1"}}
-	want := wire.Identity{Hostname: "demo2", Address: "172.16.0.6/30", Gateway: "172.16.0.5", DNS: []string{"1.1.1.1"}}
+	want := wire.Identity{Hostname: "demo2", DNS: []string{"1.1.1.1"}}
 	assert.Equal(t, want, IdentityOf(w))
 	assert.Equal(t, want, SetupFromRows(w, nil).Identity)
 }

@@ -28,7 +28,9 @@ import (
 
 const (
 	// Protocol is the compatibility contract the agent announces in Hello.
-	Protocol = 6
+	// 7 is the identity without address and gateway, which the kernel
+	// command line carries since phase 6a.
+	Protocol = 7
 	// Port is the agent's vsock port.
 	Port uint32 = 1024
 	// MaxPayload is the longest payload a Decoder accepts or an Encoder
@@ -175,8 +177,6 @@ type Setup struct {
 // every start so that a cloned disk takes its workspace's name and address.
 type Identity struct {
 	Hostname string   `json:"hostname"`
-	Address  string   `json:"address"` // guest address with prefix, 172.16.0.2/30
-	Gateway  string   `json:"gateway"`
 	DNS      []string `json:"dns"`
 }
 

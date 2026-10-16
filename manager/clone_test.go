@@ -94,8 +94,16 @@ func TestCloneMakesStoppedWorkspace(t *testing.T) {
 	require.NotEmpty(t, setups)
 	last := setups[len(setups)-1]
 	assert.Equal(t, "demo2", last.Identity.Hostname)
-	assert.Equal(t, "172.16.0.6/30", last.Identity.Address)
 	assert.Equal(t, []string{"9.9.9.9"}, last.Identity.DNS)
+	// The clone's own address goes on its kernel command line, not in the
+	// identity.
+	var bootArgs string
+	for i, line := range f.rec.Lines() {
+		if line == "PUT /boot-source" {
+			bootArgs = f.rec.At(i).Body
+		}
+	}
+	assert.Contains(t, bootArgs, "ip=172.16.0.6::172.16.0.5:255.255.255.252::eth0:off")
 	require.Len(t, last.Mounts, 1)
 	assert.Equal(t, "/home", last.Mounts[0].Path)
 }

@@ -267,8 +267,7 @@ func TestStartSendsIdentity(t *testing.T) {
 	setups := f.agent.Setups()
 	require.NotEmpty(t, setups)
 	assert.Equal(t, IdentityOf(row), setups[len(setups)-1].Identity)
-	assert.Equal(t, "demo", setups[len(setups)-1].Identity.Hostname)
-	assert.NotEmpty(t, setups[len(setups)-1].Identity.Address)
+	assert.Equal(t, wire.Identity{Hostname: "demo", DNS: row.DNS}, setups[len(setups)-1].Identity)
 }
 
 func TestStartRetriesSetupUntilDone(t *testing.T) {
