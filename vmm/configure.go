@@ -2,6 +2,9 @@ package vmm
 
 import (
 	"context"
+	"fmt"
+	"net"
+	"net/netip"
 
 	"github.com/kenaucly/hvm/vmm/fcapi"
 )
@@ -21,10 +24,14 @@ type MachineConfig struct {
 // device, so the CID need not be unique across VMs.
 const GuestCID = 3
 
-// DefaultBootArgs returns the kernel command line for a guest on goarch.
-// On arm64 the boot console is kept so early output reaches the serial port.
-func DefaultBootArgs(goarch string) string {
-	const args = "console=ttyS0 reboot=k panic=1 pci=off root=/dev/vda rw"
+// BootArgs returns the kernel command line for a guest on goarch at addr
+// behind gw: the console, reboot and root settings, selinux=0, and an ip=
+// parameter that has the kernel configure eth0 with addr's address and
+// prefix and gw as the default route before init runs. On arm64 the boot
+// console is kept so early output reaches the serial port.
+func BootArgs(goarch string, addr netip.Prefix, gw netip.Addr) string {
+	mask := net.IP(net.CIDRMask(addr.Bits(), 32)).String()
+	args := fmt.Sprintf("console=ttyS0 reboot=k panic=1 pci=off root=/dev/vda rw selinux=0 ip=%s::%s:%s::eth0:off", addr.Addr(), gw, mask)
 	if goarch == "arm64" {
 		return "keep_bootcon " + args
 	}

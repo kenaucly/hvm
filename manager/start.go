@@ -277,7 +277,7 @@ func (m *Manager) boot(ctx context.Context, r run.Runner, w store.Workspace) (la
 	if err := vmm.Configure(cfgCtx, client, vmm.MachineConfig{
 		VCPUs:     w.VCPUs,
 		MemoryMiB: w.MemoryMiB,
-		BootArgs:  vmm.DefaultBootArgs(runtime.GOARCH),
+		BootArgs:  vmm.BootArgs(runtime.GOARCH, plan.GuestAddr, plan.Gateway),
 		Tap:       plan.Tap,
 		MAC:       plan.MAC,
 		VsockPath: vmm.VsockInJail,

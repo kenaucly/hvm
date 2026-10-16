@@ -64,6 +64,7 @@ func TestStartHappyPath(t *testing.T) {
 	assert.JSONEq(t, `{"guest_cid":3,"uds_path":"/run/vsock.socket"}`, f.rec.At(len(lines)-2).Body)
 	assert.Contains(t, f.rec.At(len(lines)-3).Body, `"guest_mac":"06:00:AC:10:00:02"`)
 	assert.Contains(t, f.rec.At(len(lines)-3).Body, `"host_dev_name":"hvm0"`)
+	assert.Contains(t, f.rec.At(len(lines)-5).Body, `"boot_args":"console=ttyS0 reboot=k panic=1 pci=off root=/dev/vda rw selinux=0 ip=172.16.0.2::172.16.0.1:255.255.255.252::eth0:off"`)
 	assert.GreaterOrEqual(t, f.agent.Connections(), 1, "the agent was probed")
 }
 
