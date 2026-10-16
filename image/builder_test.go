@@ -39,7 +39,7 @@ func TestBuildWritesProvisionContext(t *testing.T) {
 	require.NoError(t, err)
 	df, err := os.ReadFile(filepath.Join(work, "provision", "Dockerfile"))
 	require.NoError(t, err)
-	assert.Equal(t, image.ProvisionDockerfile("hvm-build/demo:user", ""), string(df))
+	assert.Equal(t, image.ProvisionDockerfile(image.Debian(), "hvm-build/demo:user", ""), string(df))
 	conf, err := os.ReadFile(filepath.Join(work, "provision", "autologin.conf"))
 	require.NoError(t, err)
 	assert.Equal(t, "[Service]\nExecStart=\nExecStart=-/sbin/agetty --autologin root --noclear --keep-baud 115200,57600,38400,9600 %I $TERM\n", string(conf))
@@ -92,7 +92,7 @@ func TestBuildReadsDefaultUser(t *testing.T) {
 		require.NoError(t, err, in)
 		assert.Equal(t, want, got, "%q", in)
 		df, _ := os.ReadFile(filepath.Join(work, "provision", "Dockerfile"))
-		assert.Equal(t, image.ProvisionDockerfile("t:user", want), string(df), "%q", in)
+		assert.Equal(t, image.ProvisionDockerfile(image.Debian(), "t:user", want), string(df), "%q", in)
 	}
 }
 

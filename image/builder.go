@@ -64,7 +64,7 @@ func (b DockerBuildx) Build(ctx context.Context, req BuildRequest) (defaultUser 
 		defaultUser = b.userName(ctx, userRef, defaultUser)
 	}
 	provisionDir := filepath.Join(b.WorkDir, "provision")
-	if err := writeProvisionContext(provisionDir, userRef, b.Agent, defaultUser, req); err != nil {
+	if err := writeProvisionContext(provisionDir, userRef, b.Agent, defaultUser, debian, req); err != nil {
 		return "", err
 	}
 	if err := b.Run.Run(ctx, "docker", "buildx", "build", "--builder", "default",
@@ -119,21 +119,21 @@ func (b DockerBuildx) userName(ctx context.Context, ref, uid string) string {
 var userNameRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9._-]*\$?$`)
 
 // writeProvisionContext writes the provisioning build context into dir: the
-// Dockerfile layering on baseRef for defaultUser, autologin.conf, hvm.conf,
-// hvm-secrets.sh, req's host keypair as ssh_host_ed25519_key (0600) and
-// .pub and its owner key as authorized_key, a 0755 copy of the agent binary
-// at agentPath as hvm-agent, and hvm-agent.service. Files are 0644 unless
-// noted.
-func writeProvisionContext(dir, baseRef, agentPath, defaultUser string, req BuildRequest) error {
+// Dockerfile layering on baseRef for the family f and defaultUser,
+// autologin.conf, hvm.conf, hvm-secrets.sh, req's host keypair as
+// ssh_host_ed25519_key (0600) and .pub and its owner key as authorized_key,
+// a 0755 copy of the agent binary at agentPath as hvm-agent, and
+// hvm-agent.service. Files are 0644 unless noted.
+func writeProvisionContext(dir, baseRef, agentPath, defaultUser string, f Family, req BuildRequest) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("create provisioning context: %w", err)
 	}
-	for _, f := range []struct {
+	for _, file := range []struct {
 		name string
 		data []byte
 		mode os.FileMode
 	}{
-		{"Dockerfile", []byte(ProvisionDockerfile(baseRef, defaultUser)), 0o644},
+		{"Dockerfile", []byte(ProvisionDockerfile(f, baseRef, defaultUser)), 0o644},
 		{"autologin.conf", autologinConf, 0o644},
 		{"hvm.conf", sshdConf, 0o644},
 		{"hvm-secrets.sh", secretsProfile, 0o644},
@@ -142,8 +142,8 @@ func writeProvisionContext(dir, baseRef, agentPath, defaultUser string, req Buil
 		{"authorized_key", req.AuthorizedKey, 0o644},
 		{"hvm-agent.service", agentUnit, 0o644},
 	} {
-		if err := writeFileMode(filepath.Join(dir, f.name), f.data, f.mode); err != nil {
-			return fmt.Errorf("write %s: %w", f.name, err)
+		if err := writeFileMode(filepath.Join(dir, file.name), file.data, file.mode); err != nil {
+			return fmt.Errorf("write %s: %w", file.name, err)
 		}
 	}
 	agent, err := os.ReadFile(agentPath)
