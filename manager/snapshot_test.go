@@ -234,6 +234,17 @@ func TestTakeSnapshotRefusals(t *testing.T) {
 		assert.EqualError(t, err, "wrong workspace state: workspace is stopping")
 		assertNoSnapshots(t, f, 1000)
 	})
+	t.Run("stuck", func(t *testing.T) {
+		f := newFixture(t)
+		w := f.stuck(t, 1000, "demo")
+		f.r.show = []string{showActive}
+		_, err := f.m.TakeSnapshot(ctx, 1000, "demo", "clean")
+		require.ErrorIs(t, err, ErrStuck)
+		assert.True(t, strings.HasPrefix(err.Error(), "snapshot: "), err)
+		assert.Equal(t, "still active after kill", storeRow(t, f, w.ID).LastError)
+		assertNoSnapshots(t, f, 1000)
+		assert.NoDirExists(t, filepath.Join(f.data, "snapshots"))
+	})
 	t.Run("label in use", func(t *testing.T) {
 		f := newFixture(t)
 		w := f.create(t, 1000, "demo")

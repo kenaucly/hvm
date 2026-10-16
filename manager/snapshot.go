@@ -26,7 +26,9 @@ import (
 // default user and secrets, is recorded ready. The checks run in this
 // order: a label that does not match spec.NamePattern fails with
 // ErrInvalid; a workspace other than running, stopped or suspended fails
-// with ErrState; a snapshot that would take the owner past
+// with ErrState, and a stopped one whose previous unit outlived its kill
+// and is still active with ErrStuck, one whose unit is gone by now being
+// released first; a snapshot that would take the owner past
 // Quota.SnapshotGiB fails with ErrQuota; a label the owner already has
 // fails as "snapshot <label> already exists". In these cases nothing is
 // touched. The take runs to the end even if ctx is cancelled.
@@ -64,6 +66,9 @@ func (m *Manager) TakeSnapshot(ctx context.Context, ownerUID int, name, label st
 	case store.StateRunning, store.StateStopped, store.StateSuspended:
 	default:
 		return api.Snapshot{}, stateError(w.State)
+	}
+	if w, err = m.releaseStuck(ctx, w); err != nil {
+		return api.Snapshot{}, fmt.Errorf("snapshot: %w", err)
 	}
 	sn, err := m.reserveLabel(ctx, w, label)
 	if err != nil {
@@ -218,7 +223,9 @@ func (m *Manager) ListSnapshots(ctx context.Context, ownerUID int, all bool) ([]
 // its directory. A label the owner does not have fails as "snapshot <label>
 // not found", and a snapshot still being taken with ErrBusy as "busy:
 // <label>". A directory that cannot be removed once the row is gone is
-// logged and left for Reconcile to sweep.
+// logged and left for Reconcile to sweep. It takes no workspace lock: a
+// clone or restore of the label in flight fails cleanly with "copy:" and
+// leaves nothing.
 func (m *Manager) RemoveSnapshot(ctx context.Context, ownerUID int, label string) error {
 	sn, err := m.st.GetSnapshot(ctx, ownerUID, label)
 	if err != nil {
