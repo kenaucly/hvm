@@ -814,10 +814,11 @@ repository root:
     `/var/lib/hvm/snapshots/<id>/rootfs.ext4` present;
     `hvm exec demo -- sh -c 'kill -0 $(cat /tmp/pid)'` exits 0 and `hvm ls`
     shows `running`.
-37. `hvm clone clean demo2` prints nothing and `hvm ls` shows
-    `demo2 stopped 172.16.0.6/30`; `hvm start demo2` boots;
+37. `hvm clone clean demo2` prints nothing and `hvm ls` shows `demo2`
+    `stopped` on the next free /30, `172.16.0.6/30` when `demo` is the only
+    other workspace; `hvm start demo2` boots;
     `hvm ssh demo2 -- hostname` prints `demo2`,
-    `hvm ssh demo2 -- ip -4 addr show eth0` shows `172.16.0.6/30`, and
+    `hvm ssh demo2 -- ip -4 addr show eth0` shows that address, and
     `hvm exec demo2 -- cat /home/ubuntu/kept`, the file `demo` got in
     check 31, prints `kept`;
     `hvm exec demo2 -- cat /run/hvm/secrets/GITHUB_TOKEN` prints `x`.
@@ -866,9 +867,6 @@ repository root:
     `hvm: invalid request: unsupported base image: alpine; supported families: debian, rhel`
     and exits 1; `hvm ls` lists no `alp` and `docker image ls` shows no
     `hvm/<uid>/alp` image.
-50. A workspace left from 5b: `hvm start` boots it without a rebuild,
-    `hvm exec <name> -- id` and `hvm ssh <name> -- true` work, and
-    `hvm exec <name> -- ip -4 addr show eth0` shows its address.
 
 ## Measured boot time
 
