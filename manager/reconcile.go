@@ -68,10 +68,6 @@ func (m *Manager) Reconcile(ctx context.Context) error {
 	return nil
 }
 
-// restoreLeftovers are the names under vms/<id>/ that a restore, or the
-// fscopy.Clone under it, writes before renaming its copies into place.
-var restoreLeftovers = []string{"rootfs.ext4.new", "rootfs.ext4.new.tmp", "data.ext4.new", "data.ext4.new.tmp"}
-
 // sweepSnapshots removes what an interrupted take or restore left: the
 // restoreLeftovers of every stopped workspace, every creating snapshot row
 // with its directory and every directory under <DataDir>/snapshots without

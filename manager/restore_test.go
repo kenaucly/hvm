@@ -31,24 +31,50 @@ func assertScribbled(t *testing.T, path, text string) {
 	assert.Equal(t, text, string(readHead(t, path, 1<<20+len(text))[1<<20:]), path)
 }
 
+// restoreTemporaries are the names a restore writes beside the files it
+// replaces before renaming them into place.
+var restoreTemporaries = []string{
+	"rootfs.ext4.new", "rootfs.ext4.new.tmp", "data.ext4.new", "data.ext4.new.tmp",
+	"ssh_host_ed25519_key.new", "ssh_host_ed25519_key.new.tmp",
+	"ssh_host_ed25519_key.pub.new", "ssh_host_ed25519_key.pub.new.tmp",
+}
+
 // assertNoTemporaries asserts that dir holds no restore temporary.
 func assertNoTemporaries(t *testing.T, dir string) {
 	t.Helper()
-	for _, name := range []string{"rootfs.ext4.new", "rootfs.ext4.new.tmp", "data.ext4.new", "data.ext4.new.tmp"} {
+	for _, name := range restoreTemporaries {
 		assert.NoFileExists(t, filepath.Join(dir, name))
+	}
+}
+
+// assertSameKeys asserts that dir holds the host key pair of owner's
+// snapshot labelled label.
+func assertSameKeys(t *testing.T, f *fixture, owner int, label, dir string) {
+	t.Helper()
+	for _, key := range []string{"ssh_host_ed25519_key", "ssh_host_ed25519_key.pub"} {
+		want, err := os.ReadFile(f.snapshotPath(t, owner, label, key))
+		require.NoError(t, err)
+		have, err := os.ReadFile(filepath.Join(dir, key))
+		require.NoError(t, err)
+		assert.Equal(t, string(want), string(have), key)
 	}
 }
 
 func TestRestoreReplacesDisksAndSpec(t *testing.T) {
 	f := newFixture(t)
-	w := f.createWithData(t, 1000, "demo", "/home", 3)
-	require.NoError(t, f.st.SetDefaultUser(ctx, w.ID, "dev"))
-	f.snapshotOf(t, w, "clean")
+	src := f.createWithData(t, 1000, "src", "/home", 3)
+	require.NoError(t, f.st.SetDefaultUser(ctx, src.ID, "dev"))
+	srcDir := filepath.Join(f.data, "vms", src.ID)
+	srcKey := filepath.Join(srcDir, "ssh_host_ed25519_key")
+	require.NoError(t, os.WriteFile(srcKey, []byte("src key"), 0o600))
+	require.NoError(t, os.WriteFile(srcKey+".pub", []byte("src key pub"), 0o644))
+	f.snapshotOf(t, src, "clean")
 
+	w := f.createWithData(t, 1000, "demo", "/home", 3)
 	dir := filepath.Join(f.data, "vms", w.ID)
 	root, data := filepath.Join(dir, "rootfs.ext4"), filepath.Join(dir, "data.ext4")
-	scribble(t, root, "written after the snapshot")
-	scribble(t, data, "written after the snapshot")
+	scribble(t, root, "written in demo")
+	scribble(t, data, "written in demo")
 	key := filepath.Join(dir, "ssh_host_ed25519_key")
 	require.NoError(t, os.WriteFile(key, []byte("own key"), 0o600))
 	require.NoError(t, os.WriteFile(key+".pub", []byte("own key pub"), 0o644))
@@ -79,12 +105,11 @@ func TestRestoreReplacesDisksAndSpec(t *testing.T) {
 	assert.Equal(t, 10, got.DiskGiB)
 	assert.Equal(t, "dev", got.DefaultUser)
 
-	have, err := os.ReadFile(key)
+	assertSameKeys(t, f, 1000, "clean", dir)
+	have, err := os.ReadFile(key + ".pub")
 	require.NoError(t, err)
-	assert.Equal(t, "own key", string(have))
-	have, err = os.ReadFile(key + ".pub")
-	require.NoError(t, err)
-	assert.Equal(t, "own key pub", string(have))
+	assert.Equal(t, "src key pub", string(have), "the key the restored disk carries")
+	assert.Equal(t, "src key pub", got.HostKey)
 }
 
 func TestRestoreDropsDataDiskTheSnapshotLacks(t *testing.T) {
@@ -104,6 +129,29 @@ func TestRestoreDropsDataDiskTheSnapshotLacks(t *testing.T) {
 	assert.Empty(t, row.DataMount)
 	assert.Zero(t, row.DataGiB)
 	assertSameDisk(t, f.snapshotPath(t, 1000, "clean", "rootfs.ext4"), filepath.Join(f.data, "vms", w.ID, "rootfs.ext4"))
+}
+
+func TestRestoreGainsDataDisk(t *testing.T) {
+	f := newFixture(t)
+	src := f.createWithData(t, 1000, "src", "/home", 3)
+	scribble(t, filepath.Join(f.data, "vms", src.ID, "data.ext4"), "src data")
+	f.snapshotOf(t, src, "clean")
+	w := f.create(t, 1000, "demo")
+	dir := filepath.Join(f.data, "vms", w.ID)
+	data := filepath.Join(dir, "data.ext4")
+	require.NoFileExists(t, data)
+
+	got, err := f.m.Restore(ctx, 1000, "demo", "clean")
+	require.NoError(t, err)
+	assertSameDisk(t, f.snapshotPath(t, 1000, "clean", "data.ext4"), data)
+	assertScribbled(t, data, "src data")
+	assertSameDisk(t, f.snapshotPath(t, 1000, "clean", "rootfs.ext4"), filepath.Join(dir, "rootfs.ext4"))
+	assertNoTemporaries(t, dir)
+	assert.Equal(t, "/home", got.DataMount)
+	assert.Equal(t, 3, got.DataGiB)
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, "/home", row.DataMount)
+	assert.Equal(t, 3, row.DataGiB)
 }
 
 func TestRestoreSmallerSizesPassQuota(t *testing.T) {
@@ -171,8 +219,8 @@ func TestRestoreRefusals(t *testing.T) {
 	})
 	t.Run("stuck", func(t *testing.T) {
 		f := newFixture(t)
+		f.snapshotOf(t, f.create(t, 1000, "src"), "clean")
 		w := f.stuck(t, 1000, "demo")
-		f.snapshotOf(t, w, "clean")
 		f.r.show = []string{showActive}
 		_, err := f.m.Restore(ctx, 1000, "demo", "clean")
 		require.ErrorIs(t, err, ErrStuck)
@@ -219,7 +267,7 @@ func TestRestoreRemovesStaleTemporaries(t *testing.T) {
 	w := f.createWithData(t, 1000, "demo", "/home", 3)
 	f.snapshotOf(t, w, "clean")
 	dir := filepath.Join(f.data, "vms", w.ID)
-	for _, name := range []string{"rootfs.ext4.new", "rootfs.ext4.new.tmp", "data.ext4.new", "data.ext4.new.tmp"} {
+	for _, name := range restoreTemporaries {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte("stale"), 0o600))
 	}
 
@@ -228,4 +276,5 @@ func TestRestoreRemovesStaleTemporaries(t *testing.T) {
 	assertNoTemporaries(t, dir)
 	assertSameDisk(t, f.snapshotPath(t, 1000, "clean", "rootfs.ext4"), filepath.Join(dir, "rootfs.ext4"))
 	assertSameDisk(t, f.snapshotPath(t, 1000, "clean", "data.ext4"), filepath.Join(dir, "data.ext4"))
+	assertSameKeys(t, f, 1000, "clean", dir)
 }

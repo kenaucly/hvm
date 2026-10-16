@@ -17,9 +17,9 @@ import (
 // the owner's snapshot labelled label: the root disk, the data disk when the
 // snapshot has one, a data disk the snapshot lacks being removed. The row
 // takes the snapshot's disk sizes, data mount and default user and keeps its
-// own vCPUs, memory, DNS and secrets. The host key stays the workspace's
-// own, so a restore from another workspace's snapshot shows ssh a changed
-// host key until the next rebuild.
+// own vCPUs, memory, DNS and secrets. The ssh host key pair is replaced with
+// the snapshot's like the disks, so the key hvm ssh expects is the one the
+// restored root disk carries.
 //
 // A workspace in any state but stopped fails with ErrState as "workspace is
 // <state>; run hvm stop first"; one whose previous unit outlived its kill
@@ -30,11 +30,12 @@ import (
 // with ErrQuota, the disks untouched. The quota check and the write of the
 // new sizes run together under createMu.
 //
-// The copies are made beside the disks as rootfs.ext4.new and data.ext4.new
-// and renamed over them, data first, then root; temporaries a crashed
-// restore left are removed first. A failed copy removes the copies, leaves
-// the old disks in place, writes the workspace's spec back and fails as
-// "copy: <error>". The restore runs to the end even if ctx is cancelled.
+// The copies are made beside the files they replace as <name>.new and
+// renamed over them, the host key pair and the data disk first, the root
+// disk last; temporaries a crashed restore left are removed first. A failed
+// copy removes the copies, leaves the old files in place, writes the
+// workspace's spec back and fails as "copy: <error>". The restore runs to
+// the end even if ctx is cancelled.
 func (m *Manager) Restore(ctx context.Context, ownerUID int, name, label string) (api.Workspace, error) {
 	unlock, err := m.lock(ownerUID, name)
 	if err != nil {
@@ -61,7 +62,7 @@ func (m *Manager) Restore(ctx context.Context, ownerUID int, name, label string)
 	u := store.SpecUpdate{
 		VCPUs: w.VCPUs, MemoryMiB: w.MemoryMiB, DNS: w.DNS,
 		DiskGiB: sn.DiskGiB, DataMount: sn.DataMount, DataGiB: sn.DataGiB,
-		DefaultUser: w.DefaultUser,
+		DefaultUser: sn.DefaultUser,
 	}
 	if err := m.reserve(ctx, bg, w, u); err != nil {
 		return api.Workspace{}, err
@@ -75,9 +76,6 @@ func (m *Manager) Restore(ctx context.Context, ownerUID int, name, label string)
 			return api.Workspace{}, err
 		}
 	}
-	if err := m.st.SetDefaultUser(bg, w.ID, sn.DefaultUser); err != nil {
-		return api.Workspace{}, err
-	}
 	w, err = m.st.GetByID(bg, w.ID)
 	if err != nil {
 		return api.Workspace{}, err
@@ -85,22 +83,28 @@ func (m *Manager) Restore(ctx context.Context, ownerUID int, name, label string)
 	return m.toAPI(bg, w), nil
 }
 
-// replaceDisks copies src's rootfs.ext4, and data.ext4 when withData, to
-// <name>.new in dir and renames the copies over dir's disks, data first,
-// then root. It removes the temporaries a crashed run left in dir first. A
-// failed copy removes the copies and fails as "copy: <error>".
-func replaceDisks(src, dir string, withData bool) error {
-	names := []string{"rootfs.ext4"}
-	if withData {
-		names = append(names, "data.ext4")
+// restoreLeftovers are the names under vms/<id>/ that a restore, or the
+// fscopy.Clone under it, writes before renaming its copies into place:
+// <name>.new and <name>.new.tmp for every file snapshotFiles names.
+var restoreLeftovers = func() []string {
+	var names []string
+	for _, name := range snapshotFiles(true) {
+		names = append(names, name+".new", name+".new.tmp")
 	}
-	for _, name := range []string{"rootfs.ext4", "data.ext4"} {
-		for _, stale := range []string{name + ".new", name + ".new.tmp"} {
-			if err := os.Remove(filepath.Join(dir, stale)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				return err
-			}
+	return names
+}()
+
+// replaceDisks copies src's snapshotFiles, the data disk only when
+// withData, to <name>.new in dir and renames the copies over dir's files,
+// the root disk last. It removes the restoreLeftovers a crashed run left in
+// dir first. A failed copy removes the copies and fails as "copy: <error>".
+func replaceDisks(src, dir string, withData bool) error {
+	for _, stale := range restoreLeftovers {
+		if err := os.Remove(filepath.Join(dir, stale)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
 		}
 	}
+	names := snapshotFiles(withData)
 	for _, name := range names {
 		if err := fscopy.Clone(filepath.Join(dir, name+".new"), filepath.Join(src, name)); err != nil {
 			for _, n := range names {
@@ -109,8 +113,11 @@ func replaceDisks(src, dir string, withData bool) error {
 			return fmt.Errorf("copy: %w", err)
 		}
 	}
-	if withData {
-		if err := os.Rename(filepath.Join(dir, "data.ext4.new"), filepath.Join(dir, "data.ext4")); err != nil {
+	for _, name := range names {
+		if name == "rootfs.ext4" {
+			continue
+		}
+		if err := os.Rename(filepath.Join(dir, name+".new"), filepath.Join(dir, name)); err != nil {
 			return err
 		}
 	}

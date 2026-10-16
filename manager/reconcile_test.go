@@ -571,7 +571,7 @@ func TestReconcileSweepsCreatingSnapshots(t *testing.T) {
 	w := f.create(t, 1000, "demo")
 	dir := filepath.Join(f.data, "vms", w.ID)
 	var leftovers []string
-	for _, name := range []string{"rootfs.ext4.new", "rootfs.ext4.new.tmp", "data.ext4.new", "data.ext4.new.tmp"} {
+	for _, name := range restoreTemporaries {
 		leftovers = append(leftovers, plant(dir, name))
 	}
 
