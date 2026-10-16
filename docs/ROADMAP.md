@@ -340,8 +340,9 @@ the follow-ups the 6a reviews and smoke run parked:
   `build provisioning layer: default user "1001" does not exist in the image`,
   instead of the last 4 KiB of buildx output the line was buried in.
   BuildKit prefixes every streamed line with `#<step> <seconds> `, so the
-  line is found anywhere in the runner's error and cut at its end; without
-  one the error is unchanged.
+  timestamped line is found anywhere in the runner's error and cut at its
+  end, never the Dockerfile's echoed `echo 'hvm: ...'` source; without one
+  the error is unchanged.
 - The kernel command line no longer repeats `pci=off root=/dev/vda rw`: a
   boot on the host with those left out of `BootArgs` showed Firecracker
   v1.17.0 appends both itself, after our arguments and before its

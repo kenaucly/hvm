@@ -29,7 +29,7 @@ Out of scope: egress policies, `devcontainer.json`, prebuilt bases, multi-host; 
 
 ### `image`: the provisioning stage's error
 
-`DockerBuildx.Build` wraps a failed provisioning build as today, `build provisioning layer: <runner error>`, unless the runner error's text holds a line beginning `hvm: `, in which case the error reads `build provisioning layer: <that line without its hvm: prefix>` and still wraps the runner's error, so `errors.Is` and `errors.As` chains hold. The first such line is taken; the stage prints at most one before exiting. The two lines the stage can print are `hvm: sshd_config lacks Include /etc/ssh/sshd_config.d` and `hvm: default user "<u>" does not exist in the image`, so the CLI ends with `hvm: build provisioning layer: sshd_config lacks Include /etc/ssh/sshd_config.d` or `hvm: build provisioning layer: default user "1001" does not exist in the image`. The user-image stage keeps `build user image: <runner error>`.
+`DockerBuildx.Build` wraps a failed provisioning build as today, `build provisioning layer: <runner error>`, unless the runner error's text holds a line beginning `hvm: `, in which case the error reads `build provisioning layer: <that line without its hvm: prefix>` and still wraps the runner's error, so `errors.Is` and `errors.As` chains hold. The first such line is taken; the stage prints at most one before exiting. Amended in 6b: the line is the timestamped one buildx streamed, `#<step> <seconds> hvm: ...` in the log or `<seconds> hvm: ...` in the failure summary, since the Dockerfile's own `echo 'hvm: ...'` source is echoed without a timestamp in the step header and in the summary and would otherwise be taken first. The two lines the stage can print are `hvm: sshd_config lacks Include /etc/ssh/sshd_config.d` and `hvm: default user "<u>" does not exist in the image`, so the CLI ends with `hvm: build provisioning layer: sshd_config lacks Include /etc/ssh/sshd_config.d` or `hvm: build provisioning layer: default user "1001" does not exist in the image`. The user-image stage keeps `build user image: <runner error>`.
 
 `Detect` returns a `Family` whose `IDs` is a copy, so a caller holding the result cannot change the package table.
 
@@ -56,7 +56,7 @@ None of the changes touches authorisation, the jail, the network policy or what 
 
 ## Testing
 
-Unit tests as listed by package. On the host: the spike for the command line before the `vmm` change lands; then `sudo scripts/install.sh`, `hvm start demo` and `hvm start alma` refused with `protocol 6`, `GITHUB_TOKEN=x hvm rebuild -f examples/ubuntu/hvm.yaml` and `hvm rebuild -f examples/almalinux/hvm.yaml` then start; `cat /proc/cmdline` once each; a `USER 1001` create's last line; README smoke checks 1 to 50 with 35 skipped as before and 42 run.
+Unit tests as listed by package. On the host: the spike for the command line before the `vmm` change lands; then `sudo scripts/install.sh`, `hvm start demo` and `hvm start alma` refused with `protocol 6`, `GITHUB_TOKEN=x hvm rebuild -f examples/ubuntu/hvm.yaml` and `hvm rebuild -f examples/almalinux/hvm.yaml` then start; `cat /proc/cmdline` once each; a `USER 1001` create's last line; README smoke checks 1 to 50 with 35 skipped as before and 42 run. Amended in 6b: check 50, a 5b workspace starting without a rebuild, was removed as false under protocol 7, so the list runs 1 to 49.
 
 ## Documentation
 

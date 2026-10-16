@@ -174,7 +174,7 @@ type Setup struct {
 }
 
 // Identity is what Finalize bakes into /etc at build time, re-asserted at
-// every start so that a cloned disk takes its workspace's name and address.
+// every start so that a cloned disk takes its workspace's name and DNS.
 type Identity struct {
 	Hostname string   `json:"hostname"`
 	DNS      []string `json:"dns"`

@@ -1,7 +1,8 @@
 # HVM installation manual
 
-This manual covers HVM through phase 4b: build, run, `hvm exec`, `hvm ssh`,
-remote contexts, data disks, port forwarding and secrets. It installs
+This manual covers HVM through phase 6b: build, run, `hvm exec`, `hvm ssh`,
+remote contexts, data disks, port forwarding, secrets, suspend and resume,
+snapshots, and Debian or RHEL family images. It installs
 `hvmd`, the root daemon, on one Linux host, and the `hvm` command on that
 host and optionally on your laptop. The README in the repository describes
 how to use HVM once it is installed; this manual stops at a working first
