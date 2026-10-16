@@ -1129,7 +1129,24 @@ func TestSnapshotRoutes(t *testing.T) {
 	assert.Equal(t, api.Workspace{Name: "demo", State: "stopped", DiskGiB: 10}, ws)
 }
 
-func TestListSnapshotsOwnerQuery(t *testing.T) {
+func TestListSnapshotsOwnerQueryRefusedForNonRoot(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("needs a uid other than root")
+	}
+	called := false
+	c := serve(t, &fakeManager{listSnaps: func(int, bool) ([]api.Snapshot, error) {
+		called = true
+		return nil, nil
+	}})
+	resp := request(t, c, http.MethodGet, "/v1/snapshots?owner=1000", "")
+	assert.Equal(t, 403, resp.StatusCode)
+	assert.False(t, called, "the manager is not called")
+}
+
+func TestListSnapshotsOwnerQueryAsRoot(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("needs root")
+	}
 	var gotOwner int
 	var gotAll bool
 	c := serve(t, &fakeManager{listSnaps: func(owner int, all bool) ([]api.Snapshot, error) {
@@ -1137,10 +1154,6 @@ func TestListSnapshotsOwnerQuery(t *testing.T) {
 		return []api.Snapshot{{Label: "clean"}}, nil
 	}})
 	resp := request(t, c, http.MethodGet, "/v1/snapshots?owner=1000", "")
-	if os.Getuid() != 0 {
-		assert.Equal(t, 403, resp.StatusCode)
-		return
-	}
 	assert.Equal(t, 200, resp.StatusCode)
 	assert.Equal(t, 1000, gotOwner)
 	assert.False(t, gotAll)
