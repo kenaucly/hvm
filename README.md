@@ -994,15 +994,19 @@ Measured in phase 1 on the development KVM host (Firecracker v1.17.0, kernel
   do not give them to users.
 - A guest `reboot` stops the workspace; it is not booted again.
 - Guest images are Debian, Ubuntu or RHEL family: Debian, Ubuntu,
-  AlmaLinux, Rocky Linux, RHEL and CentOS Stream 9 and later. RHEL 8 and
-  CentOS Stream 8 are refused: their `sshd_config` lacks the
+  AlmaLinux, Rocky Linux, RHEL and CentOS Stream 9 and later. The 8
+  releases are refused, RHEL 8, CentOS Stream 8, AlmaLinux 8 and Rocky
+  Linux 8 among them: their `sshd_config` lacks the
   `Include /etc/ssh/sshd_config.d/` line the drop-in with hvm's
   loopback-only settings needs, and the build fails with
   `hvm: sshd_config lacks Include /etc/ssh/sshd_config.d`, as does any image
   whose `sshd_config` lacks it. Other distributions fail with
   `hvm: invalid request: unsupported base image: <id>; supported families: debian, rhel`
   after the user's Dockerfile has built and before the provisioning layer
-  builds. Fedora is detected as RHEL-family and untested.
+  builds. Fedora is detected as RHEL-family and untested. Any image whose
+  `ID_LIKE` names one of the listed IDs, `debian`, `ubuntu`, `rhel`,
+  `centos`, `fedora`, `almalinux` or `rocky`, as Linux Mint, Amazon Linux
+  2023 and Oracle Linux do, is accepted too and untested.
 - The guest's address, gateway and netmask arrive on the kernel command
   line, so a Dockerfile that installs and enables NetworkManager, `ifupdown`
   or another network manager may take `eth0` over and drop them; leave

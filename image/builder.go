@@ -43,9 +43,11 @@ type DockerBuildx struct {
 // that family and user and returns both: the user is {{.Config.User}}
 // trimmed and cut at the first colon, "" when the image sets none, and the
 // family its Name. A numeric user is resolved to its name by running getent
-// in <Tag>:user, and kept as digits when that fails. An os-release no
-// family claims fails with Detect's error, wrapping ErrUnsupported, before
-// the provisioning context is written. The result is exported as a flat
+// in <Tag>:user, and kept as digits when that fails. A cat of
+// /etc/os-release that fails, as in an image without cat, returns
+// "read os-release: <error>"; an os-release no family claims fails with
+// Detect's error, wrapping ErrUnsupported. Both fail before the
+// provisioning context is written. The result is exported as a flat
 // tarball at OutputTar.
 func (b DockerBuildx) Build(ctx context.Context, req BuildRequest) (defaultUser, family string, err error) {
 	if len(req.HostKey) == 0 || len(req.HostKeyPub) == 0 || len(req.AuthorizedKey) == 0 {

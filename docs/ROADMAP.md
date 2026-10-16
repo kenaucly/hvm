@@ -284,9 +284,11 @@ plan at `docs/superpowers/plans/2026-10-16-phase6a-provisioning-families.md`.
 6a made the provisioning layer a set of compiled-in distro families in
 `image`, `debian` and `rhel`, each a Go struct literal in a file of its own
 spliced into one common template, so the next distribution is one new file
-with its tests. hvmd reads the user's image's `/etc/os-release` in a
-throwaway container after the user's Dockerfile builds, picks the family
-from `ID` and then `ID_LIKE`, and refuses any other distribution with
+with its tests, plus its entry in `families` in `image/family.go` and the
+tests that spell the `supported families:` list. hvmd reads the user's
+image's `/etc/os-release` in a throwaway container after the user's
+Dockerfile builds, picks the family from `ID` and then `ID_LIKE`, and
+refuses any other distribution with
 `unsupported base image: <id>; supported families: debian, rhel` before
 the provisioning layer builds, replacing the shell `case` on `ID` that
 phase 1 put in the Dockerfile. RHEL-family images, AlmaLinux, Rocky Linux,

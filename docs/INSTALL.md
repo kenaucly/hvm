@@ -59,10 +59,14 @@ sudo docker buildx ls        # a "default" builder with the docker driver
 
 Guest images must be Debian, Ubuntu or RHEL family (AlmaLinux, Rocky Linux,
 RHEL, CentOS Stream 9 and later), with an `sshd_config` that includes
-`/etc/ssh/sshd_config.d` (Debian 11+, Ubuntu 20.04+ and RHEL 9 do; RHEL 8
-and CentOS Stream 8 do not and are refused). hvmd picks the family from the
-image's `/etc/os-release`; for other distributions `hvm create` and
-`hvm rebuild` both fail with
+`/etc/ssh/sshd_config.d` (Debian 11+, Ubuntu 20.04+ and RHEL 9 do; the 8
+releases, RHEL 8, CentOS Stream 8, AlmaLinux 8 and Rocky Linux 8 among
+them, do not and are refused). hvmd picks the family from the image's
+`/etc/os-release`, and also accepts, untested, any image whose `ID_LIKE`
+names one of the families' IDs, `debian`, `ubuntu`, `rhel`, `centos`,
+`fedora`, `almalinux` or `rocky`, as Linux Mint, Amazon Linux 2023 and
+Oracle Linux do; for other distributions `hvm create` and `hvm rebuild`
+both fail with
 `hvm: invalid request: unsupported base image: <id>; supported families: debian, rhel`.
 
 Networking facts to know before installing on a shared host:
