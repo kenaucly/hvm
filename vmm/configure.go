@@ -25,15 +25,18 @@ type MachineConfig struct {
 const GuestCID = 3
 
 // BootArgs returns the kernel command line for a guest on goarch at addr
-// behind gw: the console, reboot and root settings, selinux=0, and an ip=
-// parameter that has the kernel configure eth0 with addr's address and
-// prefix and gw as the default route before init runs. addr is an IPv4
-// prefix, as network.PlanFor hands out, since the netmask is rendered with
-// a 32-bit mask. On arm64 the boot console is kept so early output reaches
-// the serial port.
+// behind gw: the serial console, reboot and panic settings, selinux=0, and
+// an ip= parameter that has the kernel configure eth0 with addr's address
+// and prefix and gw as the default route before init runs. Firecracker
+// appends pci=off, root=/dev/vda rw for the root drive and the
+// virtio_mmio.device entries itself. addr is an IPv4 prefix, as
+// network.PlanFor hands out, since the netmask is rendered with a 32-bit
+// mask. On arm64 the boot console is kept so early output reaches the
+// serial port.
 func BootArgs(goarch string, addr netip.Prefix, gw netip.Addr) string {
 	mask := net.IP(net.CIDRMask(addr.Bits(), 32)).String()
-	args := fmt.Sprintf("console=ttyS0 reboot=k panic=1 pci=off root=/dev/vda rw selinux=0 ip=%s::%s:%s::eth0:off", addr.Addr(), gw, mask)
+	args := "console=ttyS0 reboot=k panic=1 selinux=0 " +
+		fmt.Sprintf("ip=%s::%s:%s::eth0:off", addr.Addr(), gw, mask)
 	if goarch == "arm64" {
 		return "keep_bootcon " + args
 	}

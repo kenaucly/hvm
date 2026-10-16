@@ -15,8 +15,8 @@ var ctx = context.Background()
 
 func TestBootArgs(t *testing.T) {
 	addr, gw := netip.MustParsePrefix("172.16.0.2/30"), netip.MustParseAddr("172.16.0.1")
-	assert.Equal(t, "console=ttyS0 reboot=k panic=1 pci=off root=/dev/vda rw selinux=0 ip=172.16.0.2::172.16.0.1:255.255.255.252::eth0:off", BootArgs("amd64", addr, gw))
-	assert.Equal(t, "keep_bootcon console=ttyS0 reboot=k panic=1 pci=off root=/dev/vda rw selinux=0 ip=172.16.0.2::172.16.0.1:255.255.255.252::eth0:off", BootArgs("arm64", addr, gw))
+	assert.Equal(t, "console=ttyS0 reboot=k panic=1 selinux=0 ip=172.16.0.2::172.16.0.1:255.255.255.252::eth0:off", BootArgs("amd64", addr, gw))
+	assert.Equal(t, "keep_bootcon console=ttyS0 reboot=k panic=1 selinux=0 ip=172.16.0.2::172.16.0.1:255.255.255.252::eth0:off", BootArgs("arm64", addr, gw))
 	assert.Contains(t, BootArgs("amd64", netip.MustParsePrefix("10.0.0.5/24"), netip.MustParseAddr("10.0.0.1")), "ip=10.0.0.5::10.0.0.1:255.255.255.0::eth0:off")
 }
 
