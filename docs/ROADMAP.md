@@ -21,6 +21,7 @@ earlier phases parked. Update it when a phase starts or ends.
 | 5a | Snapshots: suspend and resume | Done 2026-10-15 |
 | 5b | Snapshots: labelled, clone and restore | Done 2026-10-15 |
 | 6a | Provisioning families: RHEL guests, address from the kernel | Done 2026-10-16 |
+| 6b | Consolidation after 6a: protocol 7, provisioning error, command line, test precision | Done 2026-10-16 |
 | 5 | Later: egress policies, `devcontainer.json`, prebuilt bases, multi-host | Not started |
 
 Each phase gets its own design spec under `docs/superpowers/specs/` and plan
@@ -293,8 +294,9 @@ refuses any other distribution with
 the provisioning layer builds, replacing the shell `case` on `ID` that
 phase 1 put in the Dockerfile. RHEL-family images, AlmaLinux, Rocky Linux,
 RHEL and CentOS Stream 9 and later, boot beside Debian and Ubuntu, with
-`examples/almalinux` as a second example workspace; RHEL 8 is refused by
-the existing `sshd_config` check and Fedora is detected but untested. The
+`examples/almalinux` as a second example workspace; the release 8 images
+are refused by the existing `sshd_config` check and Fedora is detected but
+untested. The
 guest takes its address, gateway and netmask from an `ip=` parameter on the
 kernel command line, beside `selinux=0` for root disks that carry no
 SELinux labels, so no family needs a network manager: the image no longer
@@ -318,7 +320,42 @@ Decided during design:
 
 Deferred to later:
 
-- Drop `Addr` and `Gateway` from `wire.Identity` at the next protocol bump.
+- Drop `Addr` and `Gateway` from `wire.Identity` at the next protocol bump:
+  done in 6b, protocol 7.
+
+### 6b: consolidation
+
+Done; spec at
+`docs/superpowers/specs/2026-10-16-phase6b-consolidation-design.md`, plan
+at `docs/superpowers/plans/2026-10-16-phase6b-consolidation.md`. 6b closed
+the follow-ups the 6a reviews and smoke run parked:
+
+- Protocol 7: `wire.Identity` carries hostname and DNS only, the address
+  and gateway having moved to the kernel command line in 6a. Every
+  workspace built under 6a or before needs one `hvm rebuild`, as README
+  smoke check 42 now shows; a clone or restore of a 6a snapshot meets the
+  same message.
+- A failed provisioning stage is named by the `hvm:` line it printed, as in
+  `build provisioning layer: default user "1001" does not exist in the image`,
+  instead of the last 4 KiB of buildx output the line was buried in.
+  BuildKit prefixes every streamed line with `#<step> <seconds> `, so the
+  line is found anywhere in the runner's error and cut at its end; without
+  one the error is unchanged.
+- The kernel command line no longer repeats `pci=off root=/dev/vda rw`: a
+  boot on the host with those left out of `BootArgs` showed Firecracker
+  v1.17.0 appends both itself, after our arguments and before its
+  `virtio_mmio.device` entries.
+- `Detect` returns a family whose `IDs` is a copy, so a caller cannot change
+  the package table.
+- Tests pin what the reviews found unpinned: `ID` beating `ID_LIKE`, the
+  first `ID_LIKE` token winning, the stale kernel hostname set once, a
+  failed `sethostname` keeping the old name and succeeding on the resent
+  `Setup`, the unsupported and unreadable image cleanups, the provisioning
+  error's text through `Create`, the exact `case "` and `os-release`
+  absences in the template, the `ok` of the rhel tail cut.
+- Wording: "the release 8 images" for the refused RHEL-family releases, the
+  family list named once in the README, the family detection outside the
+  list of what the provisioning layer adds in CLAUDE.md.
 
 ### 5: later
 

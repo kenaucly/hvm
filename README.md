@@ -697,7 +697,8 @@ repository root:
     Dockerfile has `RUN useradd -m dev` and `USER dev` logs in as `dev`, and
     so does one with `RUN useradd -m -u 1001 dev` and `USER 1001`; one with
     `USER 1001` and no such user fails the create with
-    `default user "1001" does not exist in the image`.
+    `hvm: build provisioning layer: default user "1001" does not exist in the image`
+    as its last line.
 16. `hvm ssh-config demo >> ~/.ssh/config`, then `ssh demo.default.hvm id`
     works and an editor's remote-SSH to `demo.default.hvm` opens.
 17. Through a context from another user or host, checks 14 and 15 again.
@@ -835,8 +836,8 @@ repository root:
     `hvm: quota exceeded: snapshot_gib: 0 in use, 13 requested, limit 5` and
     nothing is under `/var/lib/hvm/snapshots/`; restart hvmd with its usual
     flags afterwards.
-42. A workspace left from 5a: `hvm start` prints
-    `hvm: agent: protocol 5 not supported; run hvm rebuild` and one
+42. A workspace left from 6a: `hvm start` prints
+    `hvm: agent: protocol 6 not supported; run hvm rebuild` and one
     `GITHUB_TOKEN=x hvm rebuild -f hvm.yaml` makes it start.
 43. From the repository root,
     `GITHUB_TOKEN=x hvm create -f examples/almalinux/hvm.yaml` builds
@@ -885,15 +886,15 @@ Measured in phase 1 on the development KVM host (Firecracker v1.17.0, kernel
 ## Known limitations
 
 - A workspace keeps the agent it was built with until `hvm rebuild`, which
-  bakes the current one. Protocol 6 is current: `hvm start` refuses a
-  workspace built with protocol 5 or older, every workspace of v0.2.0 among
-  them, as in `agent: protocol 5 not supported; run hvm rebuild`, or
-  `protocol 4` for one built by v0.2.0, and one rebuild makes it start. One
-  that was running when hvmd was upgraded stays `running`, and every exec,
-  ssh and forward fails with
-  `guest unreachable: protocol 5 not supported; run hvm rebuild`, and
+  bakes the current one. Protocol 7 is current: `hvm start` refuses a
+  workspace built with protocol 6 or older, every workspace of 6a and
+  before among them, as in `agent: protocol 6 not supported; run hvm rebuild`,
+  or `protocol 4` for one built by v0.2.0, and one rebuild makes it start.
+  One that was running when hvmd was upgraded stays `running`, and every
+  exec, ssh and forward fails with
+  `guest unreachable: protocol 6 not supported; run hvm rebuild`, and
   `hvm suspend` and `hvm snapshot take` with
-  `freeze: protocol 5 not supported; run hvm rebuild`, leaving it running,
+  `freeze: protocol 6 not supported; run hvm rebuild`, leaving it running,
   until it is stopped, rebuilt and started.
 - A snapshot carries the agent its source was built with. A workspace cloned
   or restored from a snapshot taken before an upgrade that changed the
@@ -993,10 +994,10 @@ Measured in phase 1 on the development KVM host (Firecracker v1.17.0, kernel
 - uids and gids 10000–26383 are reserved for VMs (10000 + network index);
   do not give them to users.
 - A guest `reboot` stops the workspace; it is not booted again.
-- Guest images are Debian, Ubuntu or RHEL family: Debian, Ubuntu,
-  AlmaLinux, Rocky Linux, RHEL and CentOS Stream 9 and later. The 8
-  releases are refused, RHEL 8, CentOS Stream 8, AlmaLinux 8 and Rocky
-  Linux 8 among them: their `sshd_config` lacks the
+- Guest images are Debian, Ubuntu, AlmaLinux, Rocky Linux, RHEL or
+  CentOS Stream 9 and later. The release 8 images are refused, RHEL 8,
+  CentOS Stream 8, AlmaLinux 8 and Rocky Linux 8 among them: their
+  `sshd_config` lacks the
   `Include /etc/ssh/sshd_config.d/` line the drop-in with hvm's
   loopback-only settings needs, and the build fails with
   `hvm: sshd_config lacks Include /etc/ssh/sshd_config.d`, as does any image
