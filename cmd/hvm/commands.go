@@ -47,9 +47,9 @@ func parseArgs(fs *flag.FlagSet, args []string, want int, stderr io.Writer) ([]s
 	return pos, nil
 }
 
-// create builds and registers the workspace of the hvm.yaml named by -f,
-// with its secrets resolved on this machine, streaming the build output to
-// stdout.
+// create builds and registers the workspace of the hvm.yaml named by -f, or
+// in the current directory, with its secrets resolved on this machine,
+// streaming the build output to stdout.
 func create(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.Writer) error {
 	w, err := buildFromSpec(ctx, ep, "create", args, stdout, stderr, ep.client.Create)
 	if err != nil {
@@ -112,15 +112,15 @@ func buildFromSpec(ctx context.Context, ep *endpoint, name string, args []string
 // and needs no Dockerfile: it sends no build paths.
 func resize(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.Writer) error {
 	fs := newFlagSet("resize", stderr)
-	f := fs.String("f", "", "path to hvm.yaml")
+	f := fs.String("f", "", "path to hvm.yaml (default hvm.yaml in the current directory)")
 	if _, err := parseArgs(fs, args, 0, stderr); err != nil {
 		return err
 	}
-	if *f == "" {
-		fmt.Fprint(stderr, usage)
-		return errUsage
+	path, err := specPath(*f)
+	if err != nil {
+		return err
 	}
-	ws, err := spec.Load(*f)
+	ws, err := spec.Load(path)
 	if err != nil {
 		return err
 	}
@@ -133,28 +133,41 @@ func resize(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.
 	return nil
 }
 
-// specFlags parses -f (required) and --secrets (default: hvm.secrets.yaml
-// next to the -f file when it exists, else none).
+// specPath returns f, the -f flag, or when it is "" hvm.yaml in the current
+// directory, and a usage error when there is none.
+func specPath(f string) (string, error) {
+	if f != "" {
+		return f, nil
+	}
+	if _, err := os.Stat("hvm.yaml"); errors.Is(err, os.ErrNotExist) {
+		return "", &exitError{Code: 2, Err: errors.New("no -f given and no hvm.yaml in the current directory")}
+	}
+	// Any other Stat error is spec.Load's to report.
+	return "hvm.yaml", nil
+}
+
+// specFlags parses -f (default: hvm.yaml in the current directory) and
+// --secrets (default: hvm.secrets.yaml next to the hvm.yaml when it exists,
+// else none).
 func specFlags(name string, args []string, stderr io.Writer) (path, secretsPath string, err error) {
 	fs := newFlagSet(name, stderr)
-	f := fs.String("f", "", "path to hvm.yaml")
+	f := fs.String("f", "", "path to hvm.yaml (default hvm.yaml in the current directory)")
 	secretsFile := fs.String("secrets", "", "path to the secrets file (default hvm.secrets.yaml next to hvm.yaml, when it exists)")
 	if _, err := parseArgs(fs, args, 0, stderr); err != nil {
 		return "", "", err
 	}
-	if *f == "" {
-		fmt.Fprint(stderr, usage)
-		return "", "", errUsage
+	if path, err = specPath(*f); err != nil {
+		return "", "", err
 	}
 	if *secretsFile != "" {
-		return *f, *secretsFile, nil
+		return path, *secretsFile, nil
 	}
-	def := filepath.Join(filepath.Dir(*f), "hvm.secrets.yaml")
+	def := filepath.Join(filepath.Dir(path), "hvm.secrets.yaml")
 	if _, err := os.Stat(def); errors.Is(err, os.ErrNotExist) {
-		return *f, "", nil
+		return path, "", nil
 	}
 	// Any other Stat error is LoadSecrets' to report.
-	return *f, def, nil
+	return path, def, nil
 }
 
 // buildSpec resolves ws's context and Dockerfile as create does, and returns

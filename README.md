@@ -113,7 +113,9 @@ the image's `USER`. The first workspace gets `172.16.0.2/30` with the host at
 `172.16.0.1`, the next `172.16.0.6/30`, and so on; guests reach the internet
 through NAT. A guest is reachable from the host by root and by the
 workspace's owner only, cannot reach other guests, and cannot open
-connections to the host itself beyond pinging its gateway.
+connections to the host itself beyond pinging its gateway. Without `-f`,
+`create`, `rebuild`, `resize` and `secrets` read `hvm.yaml` in the current
+directory, and exit 2 when there is none.
 `--socket` or `$HVM_SOCKET`
 picks another local daemon socket; `--context NAME` or `$HVM_CONTEXT` picks a
 context, local or remote, over the current one. A flag beats the other's
@@ -867,6 +869,10 @@ repository root:
     `hvm: invalid request: unsupported base image: alpine; supported families: debian, rhel`
     and exits 1; `hvm ls` lists no `alp` and `docker image ls` shows no
     `hvm/<uid>/alp` image.
+50. In `/tmp/hvm-data` from check 20, `hvm stop demo`, then `hvm resize`
+    with no `-f` prints `resized demo (<id>)`; in an empty directory,
+    `hvm resize` prints
+    `hvm: no -f given and no hvm.yaml in the current directory` and exits 2.
 
 ## Measured boot time
 

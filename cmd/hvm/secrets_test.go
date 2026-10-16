@@ -149,8 +149,6 @@ func TestSecretsCommandFlag(t *testing.T) {
 
 func TestSecretsUsage(t *testing.T) {
 	for _, args := range [][]string{
-		{"secrets"},
-		{"secrets", "--secrets", "hvm.secrets.yaml"},
 		{"secrets", "-f", "hvm.yaml", "x"},
 	} {
 		var out, errb bytes.Buffer
@@ -323,4 +321,72 @@ func TestCreateNeverPacksSecretsFile(t *testing.T) {
 	require.NoError(t, os.WriteFile(other, []byte("npmrc:\n  value: v\n"), 0o600))
 	names = create("-f", filepath.Join(dir, "hvm.yaml"), "--secrets", other)
 	assert.ElementsMatch(t, []string{"hvm.yaml", "Dockerfile.hvm", "npmrc"}, names)
+}
+
+// Without -f each command reads hvm.yaml from the current directory, with
+// the hvm.secrets.yaml next to it.
+func TestSpecFromCurrentDirectory(t *testing.T) {
+	t.Chdir(writeSecretsSpec(t))
+	vars := map[string]string{"TOKEN": "t"}
+	for _, tc := range []struct{ cmd, pattern, want string }{
+		{"create", "POST /v1/workspaces", "created demo (1a2b3c4d5e6f)\n"},
+		{"rebuild", "POST /v1/workspaces/demo/rebuild", "rebuilt demo (1a2b3c4d5e6f)\n"},
+	} {
+		var got []buildReq
+		var out, errb bytes.Buffer
+		code := run(ctx, []string{tc.cmd}, &out, &errb, envWith(buildStub(t, tc.pattern, &got), vars))
+		require.Equal(t, 0, code, errb.String())
+		assert.Equal(t, tc.want, out.String(), tc.cmd)
+		require.Len(t, got, 1, tc.cmd)
+		assert.Equal(t, resolvedSecrets(), got[0].spec.Secrets, tc.cmd)
+		assert.ElementsMatch(t, []string{"hvm.yaml", "Dockerfile.hvm", "npmrc"}, got[0].names, tc.cmd)
+	}
+
+	var got [][]api.Secret
+	state := "stopped"
+	var out, errb bytes.Buffer
+	require.Equal(t, 0, run(ctx, []string{"secrets"}, &out, &errb, envWith(secretsStub(t, &got, &state), vars)), errb.String())
+	assert.Equal(t, "secrets of demo updated\n", out.String())
+	assert.Equal(t, [][]api.Secret{resolvedSecrets()}, got)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/workspaces/demo/resize", func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(api.Workspace{Name: "demo", ID: "1a2b3c4d5e6f"})
+	})
+	out.Reset()
+	errb.Reset()
+	require.Equal(t, 0, run(ctx, []string{"resize"}, &out, &errb, envWith(stubServer(t, mux), nil)), errb.String())
+	assert.Equal(t, "resized demo (1a2b3c4d5e6f)\n", out.String())
+}
+
+// -f beats an hvm.yaml in the current directory.
+func TestSpecFlagBeatsCurrentDirectory(t *testing.T) {
+	dir := writeSecretsSpec(t)
+	cwd := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(cwd, "hvm.yaml"), []byte("name: other\n"), 0o644))
+	t.Chdir(cwd)
+	var got [][]api.Secret
+	state := "stopped"
+	var out, errb bytes.Buffer
+	env := envWith(secretsStub(t, &got, &state), map[string]string{"TOKEN": "t"})
+	require.Equal(t, 0, run(ctx, []string{"secrets", "-f", filepath.Join(dir, "hvm.yaml")}, &out, &errb, env), errb.String())
+	assert.Equal(t, [][]api.Secret{resolvedSecrets()}, got)
+}
+
+// Without -f and without hvm.yaml in the current directory a command is a
+// usage error that says so.
+func TestSpecMissingInCurrentDirectory(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, args := range [][]string{
+		{"create"},
+		{"rebuild"},
+		{"resize"},
+		{"secrets"},
+		{"secrets", "--secrets", "hvm.secrets.yaml"},
+	} {
+		var out, errb bytes.Buffer
+		assert.Equal(t, 2, run(ctx, args, &out, &errb, noEnv), "%q", args)
+		assert.Equal(t, "hvm: no -f given and no hvm.yaml in the current directory\n", errb.String(), "%q", args)
+		assert.Empty(t, out.String(), "%q", args)
+	}
 }
