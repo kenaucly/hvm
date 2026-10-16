@@ -234,6 +234,7 @@ func newFixtureWithRecorder(t *testing.T, rec *fcapitest.Server) *fixture {
 	agent := filepath.Join(t.TempDir(), "hvm-agent")
 	require.NoError(t, os.WriteFile(agent, []byte("AGENT"), 0o700))
 	f := &fixture{st: st, r: &seqRunner{}, rec: rec, data: t.TempDir(), chroot: t.TempDir()}
+	f.r.output("docker run --rm --network none --entrypoint cat", "ID=ubuntu\nID_LIKE=debian\n")
 	f.agent = guesttest.Mounting(t, wire.Hello{Protocol: wire.Protocol, Version: "test"})
 	f.cfg = Config{
 		DataDir:            f.data,

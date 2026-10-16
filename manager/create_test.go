@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/kenaucly/hvm/api"
+	"github.com/kenaucly/hvm/image"
 	. "github.com/kenaucly/hvm/manager"
 	"github.com/kenaucly/hvm/storage"
 	"github.com/kenaucly/hvm/store"
@@ -40,10 +41,12 @@ func TestCreateBuildsAndRegisters(t *testing.T) {
 	calls := f.r.calls()
 	assert.Equal(t, "docker buildx build --builder default --load -t hvm/1000/demo:user -f "+filepath.Join(ctxDir, "Dockerfile.hvm")+" "+ctxDir, calls[0])
 	assert.Equal(t, "docker image inspect --format {{.Config.User}} hvm/1000/demo:user", calls[1])
-	assert.Contains(t, calls[2], "--output type=tar,dest="+filepath.Join(dir, "build", "rootfs.tar"))
-	assert.Contains(t, calls[3], "tar --numeric-owner")
-	assert.Contains(t, calls[4], "mkfs.ext4")
-	assert.Contains(t, calls[4], filepath.Join(dir, "build", "rootfs.ext4"), "built in the work directory")
+	assert.Equal(t, "docker run --rm --network none --entrypoint cat hvm/1000/demo:user /etc/os-release", calls[2])
+	assert.Contains(t, log.String(), "family: debian\n")
+	assert.Contains(t, calls[3], "--output type=tar,dest="+filepath.Join(dir, "build", "rootfs.tar"))
+	assert.Contains(t, calls[4], "tar --numeric-owner")
+	assert.Contains(t, calls[5], "mkfs.ext4")
+	assert.Contains(t, calls[5], filepath.Join(dir, "build", "rootfs.ext4"), "built in the work directory")
 	assert.FileExists(t, filepath.Join(dir, "rootfs.ext4"), "then moved into place")
 	assert.NoFileExists(t, filepath.Join(dir, "data.ext4"))
 	assert.Empty(t, w.DataMount)
@@ -316,6 +319,19 @@ func TestCreateFailureLeavesNothing(t *testing.T) {
 	entries, _ := os.ReadDir(filepath.Join(f.data, "vms"))
 	assert.Empty(t, entries)
 	assert.Contains(t, f.r.calls(), "docker rmi hvm/1000/demo:user", "the user image is dropped")
+}
+
+func TestCreateUnsupportedImageIsInvalid(t *testing.T) {
+	f := newFixture(t)
+	f.r.output("docker run --rm --network none --entrypoint cat", "ID=alpine\n")
+	_, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo"}, contextTar(t), io.Discard)
+	assert.ErrorIs(t, err, ErrInvalid)
+	assert.ErrorIs(t, err, image.ErrUnsupported)
+	assert.ErrorContains(t, err, "unsupported base image: alpine; supported families: debian, rhel")
+	_, err = f.st.Get(ctx, 1000, "demo")
+	assert.ErrorIs(t, err, store.ErrNotFound)
+	assert.Contains(t, f.r.calls(), "docker rmi hvm/1000/demo:user", "the image build had started")
+	assert.NotContains(t, strings.Join(f.r.calls(), "\n"), "--output type=tar", "no provisioning stage")
 }
 
 func TestCreateFailureBeforeBuildSkipsImageRemoval(t *testing.T) {

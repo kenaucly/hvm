@@ -226,13 +226,16 @@ type buildResult struct {
 // image carries w's ssh host key, generated at hostKeyPath(dir), and
 // authorizes its owner's key, generated at keyPath on the owner's first
 // create. res.DefaultUser is the image's default user as
-// image.DockerBuildx.Build reports it. When w has a data disk, seeded or
-// not, the image's directory at w.DataMount is left empty in the root disk
-// as the mount point, its contents seeding the data disk when seedData is
-// set and dropped otherwise; a mount path that is not a directory in the
-// image fails with an error wrapping ErrInvalid and storage.ErrSeed before
-// any disk is made. imaged reports whether the image build was started,
-// after which <ImageTag>:user may exist.
+// image.DockerBuildx.Build reports it, and the family Build detects from
+// the image's os-release is written to log as "family: <name>"; an image no
+// family supports fails with an error wrapping ErrInvalid and
+// image.ErrUnsupported. When w has a data disk, seeded or not, the image's
+// directory at w.DataMount is left empty in the root disk as the mount
+// point, its contents seeding the data disk when seedData is set and dropped
+// otherwise; a mount path that is not a directory in the image fails with
+// an error wrapping ErrInvalid and storage.ErrSeed before any disk is made.
+// imaged reports whether the image build was started, after which
+// <ImageTag>:user may exist.
 func (m *Manager) build(ctx context.Context, w store.Workspace, dockerfile string, buildCtx io.Reader, log io.Writer, seedData bool) (res buildResult, imaged bool, err error) {
 	dir := m.dir(w.ID)
 	work := filepath.Join(dir, "build")
@@ -259,7 +262,7 @@ func (m *Manager) build(ctx context.Context, w store.Workspace, dockerfile strin
 	}
 	tarPath := filepath.Join(work, "rootfs.tar")
 	builder := image.DockerBuildx{Run: m.cfg.NewRunner(log), WorkDir: work, Agent: m.cfg.Agent}
-	defaultUser, err := builder.Build(ctx, image.BuildRequest{
+	defaultUser, family, err := builder.Build(ctx, image.BuildRequest{
 		ContextDir:    ctxDir,
 		Dockerfile:    filepath.Join(ctxDir, dockerfile),
 		Tag:           w.ImageTag,
@@ -268,9 +271,13 @@ func (m *Manager) build(ctx context.Context, w store.Workspace, dockerfile strin
 		HostKeyPub:    hostPub,
 		AuthorizedKey: ownerPub,
 	})
+	if errors.Is(err, image.ErrUnsupported) {
+		return buildResult{}, true, fmt.Errorf("%w: %w", ErrInvalid, err)
+	}
 	if err != nil {
 		return buildResult{}, true, err
 	}
+	fmt.Fprintf(log, "family: %s\n", family)
 	root := filepath.Join(work, "root")
 	if err := os.Mkdir(root, 0o700); err != nil {
 		return buildResult{}, true, err

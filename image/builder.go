@@ -38,40 +38,53 @@ type DockerBuildx struct {
 }
 
 // Build builds <Tag>:user, reads its default user with docker image
-// inspect, builds the provisioning layer for that user and returns the
-// user: {{.Config.User}} trimmed and cut at the first colon, "" when the
-// image sets none. A numeric user is resolved to its name by running getent
-// in <Tag>:user, and kept as digits when that fails. The result is exported
-// as a flat tarball at OutputTar.
-func (b DockerBuildx) Build(ctx context.Context, req BuildRequest) (defaultUser string, err error) {
+// inspect and its family from /etc/os-release, read with cat in a
+// throwaway container without network, builds the provisioning layer for
+// that family and user and returns both: the user is {{.Config.User}}
+// trimmed and cut at the first colon, "" when the image sets none, and the
+// family its Name. A numeric user is resolved to its name by running getent
+// in <Tag>:user, and kept as digits when that fails. An os-release no
+// family claims fails with Detect's error, wrapping ErrUnsupported, before
+// the provisioning context is written. The result is exported as a flat
+// tarball at OutputTar.
+func (b DockerBuildx) Build(ctx context.Context, req BuildRequest) (defaultUser, family string, err error) {
 	if len(req.HostKey) == 0 || len(req.HostKeyPub) == 0 || len(req.AuthorizedKey) == 0 {
-		return "", ErrNoKeys
+		return "", "", ErrNoKeys
 	}
 	if b.Agent == "" {
-		return "", ErrNoAgent
+		return "", "", ErrNoAgent
 	}
 	userRef := req.Tag + ":user"
 	if err := b.Run.Run(ctx, "docker", "buildx", "build", "--builder", "default",
 		"--load", "-t", userRef, "-f", req.Dockerfile, req.ContextDir); err != nil {
-		return "", fmt.Errorf("build user image: %w", err)
+		return "", "", fmt.Errorf("build user image: %w", err)
 	}
 	out, err := b.Run.Output(ctx, "docker", "image", "inspect", "--format", "{{.Config.User}}", userRef)
 	if err != nil {
-		return "", fmt.Errorf("read default user: %w", err)
+		return "", "", fmt.Errorf("read default user: %w", err)
 	}
 	defaultUser = parseDefaultUser(out)
 	if isUID(defaultUser) {
 		defaultUser = b.userName(ctx, userRef, defaultUser)
 	}
+	out, err = b.Run.Output(ctx, "docker", "run", "--rm", "--network", "none",
+		"--entrypoint", "cat", userRef, "/etc/os-release")
+	if err != nil {
+		return "", "", fmt.Errorf("read os-release: %w", err)
+	}
+	f, err := Detect(out)
+	if err != nil {
+		return "", "", err
+	}
 	provisionDir := filepath.Join(b.WorkDir, "provision")
-	if err := writeProvisionContext(provisionDir, userRef, b.Agent, defaultUser, debian, req); err != nil {
-		return "", err
+	if err := writeProvisionContext(provisionDir, userRef, b.Agent, defaultUser, f, req); err != nil {
+		return "", "", err
 	}
 	if err := b.Run.Run(ctx, "docker", "buildx", "build", "--builder", "default",
 		"--output", "type=tar,dest="+req.OutputTar, provisionDir); err != nil {
-		return "", fmt.Errorf("build provisioning layer: %w", err)
+		return "", "", fmt.Errorf("build provisioning layer: %w", err)
 	}
-	return defaultUser, nil
+	return defaultUser, f.Name, nil
 }
 
 // parseDefaultUser returns the user part of an image's {{.Config.User}},
