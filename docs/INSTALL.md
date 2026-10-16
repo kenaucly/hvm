@@ -61,8 +61,9 @@ Guest images must be Debian, Ubuntu or RHEL family (AlmaLinux, Rocky Linux,
 RHEL, CentOS Stream 9 and later), with an `sshd_config` that includes
 `/etc/ssh/sshd_config.d` (Debian 11+, Ubuntu 20.04+ and RHEL 9 do; RHEL 8
 and CentOS Stream 8 do not and are refused). hvmd picks the family from the
-image's `/etc/os-release`; other distributions fail the create with
-`unsupported base image: <id>; supported families: debian, rhel`.
+image's `/etc/os-release`; for other distributions `hvm create` and
+`hvm rebuild` both fail with
+`hvm: invalid request: unsupported base image: <id>; supported families: debian, rhel`.
 
 Networking facts to know before installing on a shared host:
 
