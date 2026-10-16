@@ -3,45 +3,27 @@ package agent
 import (
 	"fmt"
 	"io"
-	"net/netip"
 	"os"
-	"os/exec"
-	"strings"
 	"sync/atomic"
-	"time"
 
 	"github.com/kenaucly/hvm/agent/wire"
 	"github.com/kenaucly/hvm/storage"
 )
 
 // The identity files Apply treats specially: machine-id is systemd's after
-// the first boot and is never written, a change of hostname is applied to
-// the kernel and a change of the network file reloads networkd.
+// the first boot and is never written, and a change of hostname is applied
+// to the kernel.
 const (
 	machineIDFile = "etc/machine-id"
 	hostnameFile  = "etc/hostname"
-	networkFile   = "etc/systemd/network/10-eth0.network"
 )
-
-// systemBusSocket is the socket dbus.socket listens on, through which
-// networkctl reaches networkd.
-const systemBusSocket = "/run/dbus/system_bus_socket"
-
-// busWait bounds how long a reload waits for the system bus: the agent
-// starts before dbus.socket, so a first boot's Setup can arrive before the
-// bus is up. It is longer than hvmd's 5 s wait for the Setup's answer, so a
-// bus that is late makes hvmd send Setup again; the new session waits on
-// setupMu for this one, and the start goes on under its 30 s budget instead
-// of failing.
-const busWait = 10 * time.Second
 
 // Identifier applies a workspace's identity to the guest.
 type Identifier interface {
 	// Apply writes the identity files under /etc that differ from what
-	// id renders, sets the kernel hostname when it changed, and reloads
-	// networkd when the network file changed. Errors read
+	// id renders and sets the kernel hostname when it changed. Errors read
 	// "identity: write /etc/hostname: <error>" or
-	// "identity: networkctl reload: <error>".
+	// "identity: sethostname: <error>".
 	Apply(id wire.Identity) error
 	// Hostname returns the hostname last applied, or the one the guest
 	// booted with.
@@ -58,45 +40,25 @@ type OSIdentifier struct {
 	kernelHostname func() (string, error)
 	// sethostname sets the kernel hostname.
 	sethostname func(name string) error
-	// reload has networkd reload its configuration, once the system bus is
-	// up.
-	reload func() error
 	// hostname is the hostname last applied, else the boot hostname once
 	// Hostname has read it.
 	hostname atomic.Pointer[string]
-	// reloadOwed is set when the network file was written and cleared once
-	// a reload succeeded, so a resent Setup that finds the files equal
-	// still reloads after a failure its host never heard of. setupMu
-	// guards it.
-	reloadOwed bool
 }
 
 // Apply renders id with storage.IdentityFiles and writes each file but
 // etc/machine-id whose current content differs, replacing whatever is
 // there with a regular file as Finalize does. It then calls sethostname
-// when etc/hostname changed or the kernel hostname differs from id's, and
-// reload when the network file changed or an earlier reload after its
-// write failed. It holds setupMu, as Mount and WriteSecrets do.
+// when etc/hostname changed or the kernel hostname differs from id's. It
+// holds setupMu, as Mount and WriteSecrets do.
 func (o *OSIdentifier) Apply(id wire.Identity) error {
 	setupMu.Lock()
 	defer setupMu.Unlock()
-	addr, err := netip.ParsePrefix(id.Address)
-	if err != nil {
-		return fmt.Errorf("identity: bad address %q", id.Address)
-	}
-	gw, err := netip.ParseAddr(id.Gateway)
-	if err != nil {
-		return fmt.Errorf("identity: bad gateway %q", id.Gateway)
-	}
-	kernelHostname, sethostname, reload := o.kernelHostname, o.sethostname, o.reload
+	kernelHostname, sethostname := o.kernelHostname, o.sethostname
 	if kernelHostname == nil {
 		kernelHostname = os.Hostname
 	}
 	if sethostname == nil {
 		sethostname = setHostname
-	}
-	if reload == nil {
-		reload = reloadAfterBus(systemBusSocket, busWait, networkctlReload)
 	}
 	dir := o.root
 	if dir == "" {
@@ -109,7 +71,7 @@ func (o *OSIdentifier) Apply(id wire.Identity) error {
 	defer root.Close()
 
 	var hostnameChanged bool
-	files := storage.IdentityFiles(storage.GuestIdentity{Hostname: id.Hostname, Addr: addr, Gateway: gw, DNS: id.DNS})
+	files := storage.IdentityFiles(storage.GuestIdentity{Hostname: id.Hostname, DNS: id.DNS})
 	for _, f := range files {
 		if f.Rel == machineIDFile {
 			continue
@@ -122,11 +84,8 @@ func (o *OSIdentifier) Apply(id wire.Identity) error {
 		if err := storage.WriteFile(root, f.Rel, f.Content, f.Mode); err != nil {
 			return fmt.Errorf("identity: write /%s: %w", f.Rel, err)
 		}
-		switch f.Rel {
-		case hostnameFile:
+		if f.Rel == hostnameFile {
 			hostnameChanged = true
-		case networkFile:
-			o.reloadOwed = true
 		}
 	}
 	// The kernel hostname is checked too: an earlier Apply may have written
@@ -139,12 +98,6 @@ func (o *OSIdentifier) Apply(id wire.Identity) error {
 	}
 	name := id.Hostname
 	o.hostname.Store(&name)
-	if o.reloadOwed {
-		if err := reload(); err != nil {
-			return fmt.Errorf("identity: networkctl reload: %w", err)
-		}
-		o.reloadOwed = false
-	}
 	return nil
 }
 
@@ -173,34 +126,4 @@ func readRoot(root *os.Root, rel string) (string, error) {
 	defer f.Close()
 	b, err := io.ReadAll(f)
 	return string(b), err
-}
-
-// reloadAfterBus returns a reload that waits up to wait for the system bus
-// socket at bus to exist, then calls run. A bus not up by then fails it as
-// "system bus not up after <wait>" without calling run.
-func reloadAfterBus(bus string, wait time.Duration, run func() error) func() error {
-	return func() error {
-		deadline := time.Now().Add(wait)
-		for {
-			if _, err := os.Stat(bus); err == nil {
-				return run()
-			}
-			if !time.Now().Before(deadline) {
-				return fmt.Errorf("system bus not up after %s", wait)
-			}
-			time.Sleep(50 * time.Millisecond)
-		}
-	}
-}
-
-// networkctlReload runs networkctl reload, its combined output in the error.
-func networkctlReload() error {
-	out, err := exec.Command("networkctl", "reload").CombinedOutput()
-	if err != nil {
-		if msg := strings.TrimSpace(string(out)); msg != "" {
-			return fmt.Errorf("%w: %s", err, msg)
-		}
-		return err
-	}
-	return nil
 }

@@ -15,7 +15,6 @@ import (
 	"github.com/kenaucly/hvm/image"
 	"github.com/kenaucly/hvm/internal/run"
 	"github.com/kenaucly/hvm/internal/sshkey"
-	"github.com/kenaucly/hvm/network"
 	"github.com/kenaucly/hvm/spec"
 	"github.com/kenaucly/hvm/storage"
 	"github.com/kenaucly/hvm/store"
@@ -272,10 +271,6 @@ func (m *Manager) build(ctx context.Context, w store.Workspace, dockerfile strin
 	if err != nil {
 		return buildResult{}, true, err
 	}
-	plan, err := network.PlanFor(w.Idx)
-	if err != nil {
-		return buildResult{}, true, err
-	}
 	root := filepath.Join(work, "root")
 	if err := os.Mkdir(root, 0o700); err != nil {
 		return buildResult{}, true, err
@@ -284,9 +279,7 @@ func (m *Manager) build(ctx context.Context, w store.Workspace, dockerfile strin
 	if err := storage.ExtractTar(ctx, r, tarPath, root); err != nil {
 		return buildResult{}, true, err
 	}
-	if err := storage.Finalize(root, storage.GuestIdentity{
-		Hostname: w.Name, Addr: plan.GuestAddr, Gateway: plan.Gateway, DNS: w.DNS,
-	}); err != nil {
+	if err := storage.Finalize(root, storage.GuestIdentity{Hostname: w.Name, DNS: w.DNS}); err != nil {
 		return buildResult{}, true, err
 	}
 	res = buildResult{DefaultUser: defaultUser, Rootfs: filepath.Join(work, "rootfs.ext4")}

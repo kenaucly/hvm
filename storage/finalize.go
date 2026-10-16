@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,8 +16,6 @@ import (
 // GuestIdentity is the per-workspace identity written into the guest's /etc.
 type GuestIdentity struct {
 	Hostname string
-	Addr     netip.Prefix // guest address with /30, e.g. 172.16.0.2/30
-	Gateway  netip.Addr   // e.g. 172.16.0.1
 	DNS      []string
 }
 
@@ -55,21 +52,18 @@ type IdentityFile struct {
 	Mode    fs.FileMode
 }
 
-// IdentityFiles renders the five files Finalize writes for id, in Finalize's order:
-// etc/hostname, etc/hosts, etc/resolv.conf, etc/machine-id, etc/systemd/network/10-eth0.network.
+// IdentityFiles renders the four files Finalize writes for id, in Finalize's
+// order: etc/hostname, etc/hosts, etc/resolv.conf, etc/machine-id.
 func IdentityFiles(id GuestIdentity) []IdentityFile {
-	var resolv, dnsLines strings.Builder
+	var resolv strings.Builder
 	for _, ip := range id.DNS {
 		fmt.Fprintf(&resolv, "nameserver %s\n", ip)
-		fmt.Fprintf(&dnsLines, "DNS=%s\n", ip)
 	}
 	return []IdentityFile{
 		{"etc/hostname", id.Hostname + "\n", 0o644},
 		{"etc/hosts", "127.0.0.1 localhost\n::1 localhost ip6-localhost ip6-loopback\n127.0.1.1 " + id.Hostname + "\n", 0o644},
 		{"etc/resolv.conf", resolv.String(), 0o644},
 		{"etc/machine-id", "", 0o444}, // systemd fills it on first boot
-		{"etc/systemd/network/10-eth0.network",
-			"[Match]\nName=eth0\n\n[Network]\nAddress=" + id.Addr.String() + "\nGateway=" + id.Gateway.String() + "\n" + dnsLines.String(), 0o644},
 	}
 }
 

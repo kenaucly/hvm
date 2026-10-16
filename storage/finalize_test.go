@@ -2,7 +2,6 @@ package storage
 
 import (
 	"context"
-	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,14 +25,13 @@ func TestFinalizeWritesGuestIdentity(t *testing.T) {
 	root := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "etc"), 0o755))
 	require.NoError(t, os.Symlink("../run/systemd/resolve/stub-resolv.conf", filepath.Join(root, "etc/resolv.conf")))
-	id := GuestIdentity{Hostname: "demo", Addr: netip.MustParsePrefix("172.16.0.2/30"), Gateway: netip.MustParseAddr("172.16.0.1"), DNS: []string{"1.1.1.1", "9.9.9.9"}}
+	id := GuestIdentity{Hostname: "demo", DNS: []string{"1.1.1.1", "9.9.9.9"}}
 	require.NoError(t, Finalize(root, id))
 	assertFile(t, root, "etc/hostname", "demo\n")
 	assertFile(t, root, "etc/hosts", "127.0.0.1 localhost\n::1 localhost ip6-localhost ip6-loopback\n127.0.1.1 demo\n")
 	assertFile(t, root, "etc/resolv.conf", "nameserver 1.1.1.1\nnameserver 9.9.9.9\n")
 	assertFile(t, root, "etc/machine-id", "")
-	assertFile(t, root, "etc/systemd/network/10-eth0.network",
-		"[Match]\nName=eth0\n\n[Network]\nAddress=172.16.0.2/30\nGateway=172.16.0.1\nDNS=1.1.1.1\nDNS=9.9.9.9\n")
+	assert.NoFileExists(t, filepath.Join(root, "etc/systemd/network/10-eth0.network"))
 	fi, err := os.Lstat(filepath.Join(root, "etc/resolv.conf"))
 	require.NoError(t, err)
 	assert.True(t, fi.Mode().IsRegular())
@@ -43,7 +41,7 @@ func TestFinalizeWritesGuestIdentity(t *testing.T) {
 }
 
 func TestIdentityFilesMatchFinalize(t *testing.T) {
-	two := GuestIdentity{Hostname: "demo", Addr: netip.MustParsePrefix("172.16.0.2/30"), Gateway: netip.MustParseAddr("172.16.0.1"), DNS: []string{"1.1.1.1", "9.9.9.9"}}
+	two := GuestIdentity{Hostname: "demo", DNS: []string{"1.1.1.1", "9.9.9.9"}}
 	none := two
 	none.DNS = nil
 	for _, tc := range []struct {
@@ -65,9 +63,8 @@ func TestIdentityFilesMatchFinalize(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, fi.Mode().Perm(), f.Mode, f.Rel)
 			}
-			require.Equal(t, []string{"etc/hostname", "etc/hosts", "etc/resolv.conf", "etc/machine-id", "etc/systemd/network/10-eth0.network"}, rels)
+			require.Equal(t, []string{"etc/hostname", "etc/hosts", "etc/resolv.conf", "etc/machine-id"}, rels)
 			assert.Equal(t, tc.dns, strings.Count(files[2].Content, "nameserver "))
-			assert.Equal(t, tc.dns, strings.Count(files[4].Content, "DNS="))
 			if tc.dns == 0 {
 				assert.Empty(t, files[2].Content)
 			}
@@ -79,7 +76,7 @@ func TestFinalizeReplacesExistingReadOnlyMachineID(t *testing.T) {
 	root := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "etc"), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(root, "etc/machine-id"), []byte("0123456789abcdef\n"), 0o444))
-	id := GuestIdentity{Hostname: "demo", Addr: netip.MustParsePrefix("172.16.0.2/30"), Gateway: netip.MustParseAddr("172.16.0.1")}
+	id := GuestIdentity{Hostname: "demo"}
 	require.NoError(t, Finalize(root, id))
 	assertFile(t, root, "etc/machine-id", "")
 	assertFile(t, root, "etc/resolv.conf", "")
@@ -96,7 +93,7 @@ func TestFinalizeRefusesSymlinkedEtcOutsideRoot(t *testing.T) {
 	elsewhere := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(elsewhere, "hostname"), []byte("host\n"), 0o644))
 	require.NoError(t, os.Symlink(elsewhere, filepath.Join(root, "etc")))
-	id := GuestIdentity{Hostname: "demo", Addr: netip.MustParsePrefix("172.16.0.2/30"), Gateway: netip.MustParseAddr("172.16.0.1"), DNS: []string{"1.1.1.1"}}
+	id := GuestIdentity{Hostname: "demo", DNS: []string{"1.1.1.1"}}
 
 	require.Error(t, Finalize(root, id))
 
