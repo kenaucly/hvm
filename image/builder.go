@@ -49,6 +49,9 @@ type DockerBuildx struct {
 // Detect's error, wrapping ErrUnsupported. Both fail before the
 // provisioning context is written. The result is exported as a flat
 // tarball at OutputTar.
+// A provisioning stage that fails after printing an "hvm: " line, as the
+// Include and default-user checks do, is reported as
+// "build provisioning layer: <that line>", the runner's error wrapped.
 func (b DockerBuildx) Build(ctx context.Context, req BuildRequest) (defaultUser, family string, err error) {
 	if len(req.HostKey) == 0 || len(req.HostKeyPub) == 0 || len(req.AuthorizedKey) == 0 {
 		return "", "", ErrNoKeys
@@ -84,9 +87,38 @@ func (b DockerBuildx) Build(ctx context.Context, req BuildRequest) (defaultUser,
 	}
 	if err := b.Run.Run(ctx, "docker", "buildx", "build", "--builder", "default",
 		"--output", "type=tar,dest="+req.OutputTar, provisionDir); err != nil {
+		if msg, ok := hvmLine(err); ok {
+			return "", "", &stageError{msg: msg, err: err}
+		}
 		return "", "", fmt.Errorf("build provisioning layer: %w", err)
 	}
 	return defaultUser, f.Name, nil
+}
+
+// stageError names the hvm: line a failed provisioning stage printed and
+// wraps the runner's error, whose stderr tail the line was found in, for
+// errors.Is and errors.As.
+type stageError struct {
+	msg string
+	err error
+}
+
+func (e *stageError) Error() string { return "build provisioning layer: " + e.msg }
+func (e *stageError) Unwrap() error { return e.err }
+
+// hvmLine returns the text after the first "hvm: " in err's message, up to
+// its line end and trimmed, and whether there was one. BuildKit prefixes
+// each streamed line with "#<step> <seconds> ", so the stage's message
+// never begins a line.
+func hvmLine(err error) (string, bool) {
+	_, rest, ok := strings.Cut(err.Error(), "hvm: ")
+	if !ok {
+		return "", false
+	}
+	if i := strings.IndexAny(rest, "\r\n"); i >= 0 {
+		rest = rest[:i]
+	}
+	return strings.TrimSpace(rest), true
 }
 
 // parseDefaultUser returns the user part of an image's {{.Config.User}},

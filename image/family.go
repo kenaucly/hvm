@@ -52,13 +52,15 @@ func Detect(osRelease []byte) (Family, error) {
 	return Family{}, fmt.Errorf("%w: %s; supported families: %s", ErrUnsupported, id, strings.Join(names, ", "))
 }
 
-// claiming returns the first family whose IDs hold tok.
+// claiming returns the first family whose IDs hold tok, with its own copy
+// of IDs.
 func claiming(tok string) (Family, bool) {
 	if tok == "" {
 		return Family{}, false
 	}
 	for _, f := range families {
 		if slices.Contains(f.IDs, tok) {
+			f.IDs = slices.Clone(f.IDs) // the caller's copy must not alias the table
 			return f, true
 		}
 	}

@@ -532,3 +532,17 @@ func TestCreateRefusesInvalidSecrets(t *testing.T) {
 	_, err = f.st.Get(ctx, 1000, "demo")
 	assert.ErrorIs(t, err, store.ErrNotFound)
 }
+
+// TestCreateProvisioningFailureNamesHVMLine pins that the error a user sees
+// for a failed provisioning stage is the hvm: line the stage printed, not
+// the buildx tail it sits in.
+func TestCreateProvisioningFailureNamesHVMLine(t *testing.T) {
+	f := newFixture(t)
+	f.r.fail("docker buildx build --builder default --output", errors.New("exit status 1: #14 0.456 hvm: default user \"1001\" does not exist in the image\n#14 ERROR: x"))
+	_, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo"}, contextTar(t), io.Discard)
+	require.Error(t, err)
+	assert.Equal(t, `build provisioning layer: default user "1001" does not exist in the image`, err.Error())
+	_, err = f.st.Get(ctx, 1000, "demo")
+	assert.ErrorIs(t, err, store.ErrNotFound)
+	assert.Contains(t, f.r.calls(), "docker rmi hvm/1000/demo:user")
+}

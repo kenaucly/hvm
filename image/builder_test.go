@@ -265,3 +265,33 @@ func TestUserNameRejectsGarbage(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, strings.Repeat("a", 32), got, "32 bytes is the limit")
 }
+
+// TestBuildProvisioningFailureNamesHVMLine pins that a failed provisioning
+// stage is named by the hvm: line it printed, found behind BuildKit's
+// "#14 0.456 " prefix and cut at its line end, with the runner's error
+// still wrapped.
+func TestBuildProvisioningFailureNamesHVMLine(t *testing.T) {
+	boom := errors.New("exit status 1: #14 0.456 hvm: default user \"1001\" does not exist in the image\n#14 ERROR: process did not complete successfully")
+	f := &run.Fake{
+		Outputs: map[string]string{"docker run --rm --network none --entrypoint cat": osRelease},
+		Fail:    map[string]error{"docker buildx build --builder default --output": boom},
+	}
+	_, _, err := image.DockerBuildx{Run: f, WorkDir: t.TempDir(), Agent: agentFile(t)}.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"}))
+	require.Error(t, err)
+	assert.Equal(t, `build provisioning layer: default user "1001" does not exist in the image`, err.Error())
+	assert.ErrorIs(t, err, boom)
+}
+
+// TestBuildProvisioningFailureWithoutHVMLine pins that a failure with no
+// hvm: text keeps the runner's full error.
+func TestBuildProvisioningFailureWithoutHVMLine(t *testing.T) {
+	boom := errors.New("exit status 1: #6 ERROR: apt-get failed")
+	f := &run.Fake{
+		Outputs: map[string]string{"docker run --rm --network none --entrypoint cat": osRelease},
+		Fail:    map[string]error{"docker buildx build --builder default --output": boom},
+	}
+	_, _, err := image.DockerBuildx{Run: f, WorkDir: t.TempDir(), Agent: agentFile(t)}.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"}))
+	require.Error(t, err)
+	assert.Equal(t, "build provisioning layer: exit status 1: #6 ERROR: apt-get failed", err.Error())
+	assert.ErrorIs(t, err, boom)
+}

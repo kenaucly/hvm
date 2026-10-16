@@ -35,6 +35,7 @@ func TestRHELDockerfile(t *testing.T) {
 	assert.Equal(t, len(head), pos, "the masked keygen line closes the first RUN")
 	assert.Contains(t, df, " && systemctl mask sshd-keygen@rsa.service sshd-keygen@ecdsa.service\n"+copyLine)
 	assert.NotContains(t, df, "apt-get")
-	_, debianTail, _ := strings.Cut(image.ProvisionDockerfile(image.Debian(), "hvm-build/demo:user", ""), copyLine)
+	_, debianTail, ok := strings.Cut(image.ProvisionDockerfile(image.Debian(), "hvm-build/demo:user", ""), copyLine)
+	assert.True(t, ok, "the debian rendering has the COPY line")
 	assert.Equal(t, debianTail, tail)
 }

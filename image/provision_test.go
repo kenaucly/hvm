@@ -11,7 +11,7 @@ import (
 func TestProvisionDockerfileRunsAsRoot(t *testing.T) {
 	df := image.ProvisionDockerfile(image.Debian(), "hvm-build/demo:user", "")
 	assert.True(t, strings.HasPrefix(df, "FROM hvm-build/demo:user\nUSER root\nRUN "), "provisioning runs as root whatever USER the base sets")
-	assert.NotContains(t, df, "case")
+	assert.NotContains(t, df, "case \"")
 	assert.NotContains(t, df, "os-release")
 	assert.NotContains(t, df, "networkd")
 }

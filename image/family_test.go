@@ -115,3 +115,37 @@ func TestFamilyLiterals(t *testing.T) {
 	assert.Contains(t, rhel.Install, "microdnf")
 	assert.Contains(t, rhel.Install, "systemd-udev dbus iproute iputils ca-certificates openssh-server")
 }
+
+// TestDetectIDBeatsIDLike pins that a known ID wins over an ID_LIKE that
+// names another family.
+func TestDetectIDBeatsIDLike(t *testing.T) {
+	f, err := image.Detect([]byte("ID=ubuntu\nID_LIKE=rhel\n"))
+	require.NoError(t, err)
+	assert.Equal(t, "debian", f.Name)
+}
+
+// TestDetectIDLikeTokenOrder pins that the first ID_LIKE token claimed by a
+// family wins, not the first family in the table.
+func TestDetectIDLikeTokenOrder(t *testing.T) {
+	f, err := image.Detect([]byte("ID=x\nID_LIKE=\"rhel debian\"\n"))
+	require.NoError(t, err)
+	assert.Equal(t, "rhel", f.Name)
+	f, err = image.Detect([]byte("ID=x\nID_LIKE=\"debian rhel\"\n"))
+	require.NoError(t, err)
+	assert.Equal(t, "debian", f.Name)
+}
+
+// TestDetectReturnsCopy pins that a caller mutating a detected family's IDs
+// does not change the package table.
+func TestDetectReturnsCopy(t *testing.T) {
+	f, err := image.Detect([]byte("ID=debian\n"))
+	require.NoError(t, err)
+	f.IDs[0] = "zzz"
+	f.IDs = append(f.IDs, "alpine")
+	again, err := image.Detect([]byte("ID=debian\n"))
+	require.NoError(t, err)
+	assert.Equal(t, "debian", again.Name)
+	assert.Equal(t, []string{"debian", "ubuntu"}, again.IDs)
+	_, err = image.Detect([]byte("ID=alpine\n"))
+	assert.ErrorIs(t, err, image.ErrUnsupported)
+}
