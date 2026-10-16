@@ -1,0 +1,4 @@
+# Paths left out of the build context hvm create and hvm rebuild pack. The
+# secrets file is left out whatever this file says.
+.gitignore
+*.md

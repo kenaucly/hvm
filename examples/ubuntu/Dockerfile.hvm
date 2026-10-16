@@ -1,8 +1,10 @@
-# Dockerfile.hvm is a plain Dockerfile with a Debian or Ubuntu base. HVM adds
-# a layer on top: systemd as init, the guest agent, an sshd listening on
-# loopback only with the owner's key and the workspace's host key, and the
-# profile.d snippet that exports secrets to login shells. Enable services as
-# on any systemd host; they start at every boot.
+# Dockerfile.hvm is a plain Dockerfile with a Debian, Ubuntu or RHEL-family
+# base; examples/almalinux is the same workspace on AlmaLinux. HVM reads the
+# image's /etc/os-release to pick the family and adds a layer on top: systemd
+# as init, the guest agent, an sshd listening on loopback only with the
+# owner's key and the workspace's host key, and the profile.d snippet that
+# exports secrets to login shells. Enable services as on any systemd host;
+# they start at every boot.
 FROM ubuntu:24.04
 RUN apt-get update && apt-get install -y --no-install-recommends curl git python3 && rm -rf /var/lib/apt/lists/*
 RUN mkdir -p /srv/hello && echo 'hello from hvm' > /srv/hello/index.html

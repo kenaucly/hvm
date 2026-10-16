@@ -57,9 +57,12 @@ Confirm the buildx default builder works before going on:
 sudo docker buildx ls        # a "default" builder with the docker driver
 ```
 
-Guest images must be Debian or Ubuntu based, with an `sshd_config` that
-includes `/etc/ssh/sshd_config.d` (Debian 11+ and Ubuntu 20.04+ do). Other
-distributions fail the build with a message saying so.
+Guest images must be Debian, Ubuntu or RHEL family (AlmaLinux, Rocky Linux,
+RHEL, CentOS Stream 9 and later), with an `sshd_config` that includes
+`/etc/ssh/sshd_config.d` (Debian 11+, Ubuntu 20.04+ and RHEL 9 do; RHEL 8
+and CentOS Stream 8 do not and are refused). hvmd picks the family from the
+image's `/etc/os-release`; other distributions fail the create with
+`unsupported base image: <id>; supported families: debian, rhel`.
 
 Networking facts to know before installing on a shared host:
 
@@ -103,7 +106,9 @@ Firecracker version on success.
 
 The second downloads the newest Firecracker CI guest kernel (6.18 or newer)
 to `/opt/hvm/vmlinux` and prints the version it chose. It refuses an older
-kernel.
+kernel. A kernel of your own needs `CONFIG_IP_PNP` and
+`CONFIG_SECURITY_SELINUX_BOOTPARAM`: hvmd puts the guest's address and
+`selinux=0` on the command line.
 
 Both are safe to re-run; they replace what is there.
 

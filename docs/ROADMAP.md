@@ -20,6 +20,7 @@ earlier phases parked. Update it when a phase starts or ends.
 | 4c | Consolidation of the follow-ups parked by the 3 to 4b-2 reviews | Done 2026-10-15 |
 | 5a | Snapshots: suspend and resume | Done 2026-10-15 |
 | 5b | Snapshots: labelled, clone and restore | Done 2026-10-15 |
+| 6a | Provisioning families: RHEL guests, address from the kernel | Done 2026-10-16 |
 | 5 | Later: egress policies, `devcontainer.json`, prebuilt bases, multi-host | Not started |
 
 Each phase gets its own design spec under `docs/superpowers/specs/` and plan
@@ -274,6 +275,48 @@ Decided during implementation:
   OWNER column where `hvm ls` does.
 - Restore and `Reconcile` remove the `.new` copies a crashed restore left,
   and their `.tmp` leftovers, before a copy would trip over them.
+
+### 6a: provisioning families
+
+Done; spec at
+`docs/superpowers/specs/2026-10-16-phase6a-provisioning-families-design.md`,
+plan at `docs/superpowers/plans/2026-10-16-phase6a-provisioning-families.md`.
+6a made the provisioning layer a set of compiled-in distro families in
+`image`, `debian` and `rhel`, each a Go struct literal in a file of its own
+spliced into one common template, so the next distribution is one new file
+with its tests. hvmd reads the user's image's `/etc/os-release` in a
+throwaway container after the user's Dockerfile builds, picks the family
+from `ID` and then `ID_LIKE`, and refuses any other distribution with
+`unsupported base image: <id>; supported families: debian, rhel` before
+the provisioning layer builds, replacing the shell `case` on `ID` that
+phase 1 put in the Dockerfile. RHEL-family images, AlmaLinux, Rocky Linux,
+RHEL and CentOS Stream 9 and later, boot beside Debian and Ubuntu, with
+`examples/almalinux` as a second example workspace; RHEL 8 is refused by
+the existing `sshd_config` check and Fedora is detected but untested. The
+guest takes its address, gateway and netmask from an `ip=` parameter on the
+kernel command line, beside `selinux=0` for root disks that carry no
+SELinux labels, so no family needs a network manager: the image no longer
+enables systemd-networkd, `storage.IdentityFiles` no longer renders the
+networkd file, and the agent no longer reloads networkd or waits for the
+system bus. The protocol stays 6, so a workspace built under 5b starts
+without a rebuild, its old agent and networkd setting the address the
+kernel already set (README smoke checks 43 to 50).
+
+Decided during design:
+
+- Families are code, not configuration: neither operator-editable recipes
+  nor per-workspace overrides in `hvm.yaml`.
+- A family is data spliced into one template, not a renderer of its own.
+- The family is detected from `os-release` before rendering, not from the
+  presence of a package manager.
+- The address comes from the kernel rather than from a NetworkManager
+  keyfile beside the networkd file.
+- The protocol stays 6 rather than bumping to 7 to drop two fields, which
+  would have forced every workspace through `hvm rebuild`.
+
+Deferred to later:
+
+- Drop `Addr` and `Gateway` from `wire.Identity` at the next protocol bump.
 
 ### 5: later
 

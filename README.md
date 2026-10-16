@@ -12,8 +12,9 @@ workspaces.
 A Linux x86_64 host with `/dev/kvm`, systemd, cgroup v2, root access, Docker
 with buildx, nftables, iproute2, GNU `tar`, `mke2fs`, `curl` and, for a
 source build, Go 1.24, plus `iptables` where Docker is installed (guest
-traffic is let through its DOCKER-USER chain). Workspaces boot Debian and
-Ubuntu images only.
+traffic is let through its DOCKER-USER chain). Workspaces boot Debian,
+Ubuntu and RHEL-family images (AlmaLinux, Rocky Linux, RHEL, CentOS Stream 9
+and later).
 
 [docs/INSTALL.md](docs/INSTALL.md) is the full installation manual, with
 host requirements, daemon configuration, upgrading and uninstalling.
@@ -123,6 +124,25 @@ workspaces; `hvm ls` as root lists everyone's, with an OWNER column, which
 is always shown through a context, where the local uid says nothing about the
 user the context logs in as.
 
+A `Dockerfile.hvm` may start from a Debian, Ubuntu, AlmaLinux, Rocky Linux,
+RHEL or CentOS Stream image; `examples/almalinux` is the `alma` workspace,
+the same hello service on `FROM almalinux:9`. Once the user's Dockerfile has
+built, HVM reads the image's `/etc/os-release`, picks the family, `debian` or
+`rhel`, from `ID` and then `ID_LIKE`, writes `family: rhel` or
+`family: debian` to the build log, and adds its provisioning layer: systemd
+as init, the guest agent, an sshd listening on loopback only with the
+owner's key and the workspace's host key, and the `profile.d` snippet. The
+guest's address, gateway and netmask arrive on the kernel command line, as
+`ip=172.16.0.2::172.16.0.1:255.255.255.252::eth0:off` beside `selinux=0`,
+so the kernel configures `eth0` before init, the guest runs no network
+manager and a Dockerfile need not install one. Everything else, `hvm ssh`,
+`exec`, `forward`, secrets, the data disk, suspend, snapshots, clone and
+restore, is the same on both families. An image from another distribution
+fails before the provisioning layer builds, as in
+`hvm: invalid request: unsupported base image: alpine; supported families: debian, rhel`,
+and one with no `/etc/os-release`, such as one `FROM scratch`, with
+`hvm: read os-release: <docker's error>`.
+
 The `data` key opts the workspace into a persistent data disk with `mount`,
 default `/home`, and `size_gib`, default 10, so `data: {}` takes both
 defaults; without the key there is none. The mount must be an absolute path
@@ -151,8 +171,8 @@ a workspace with a data disk.
 
 `hvm start` returns once the guest agent has answered and the guest's sshd
 accepts a connection through it, within 30 s, so a `running` workspace takes
-`hvm ssh` at once; a command run right after it may find the network still
-coming up. An image whose sshd never answers fails the start with
+`hvm ssh` at once, and the kernel has set the guest's address before init.
+An image whose sshd never answers fails the start with
 `agent: sshd did not answer within 30s`. The agent mounts a data disk and
 writes the secrets before that, so nobody logs in before they are there; a
 mount or a write that fails ends the start with
@@ -309,8 +329,8 @@ sourcing `/run/hvm/env` itself; a shell already open keeps the values it had
 at login after a rotation, while the files change at once; and a shell that
 does not read `/etc/profile.d`, such as fish, sources the file in its own
 config. A default user whose primary group is shared, such as `users`, lets
-the other members of that group read `/run/hvm/env`; Debian and Ubuntu give
-each user a group of its own.
+the other members of that group read `/run/hvm/env`; Debian, Ubuntu and
+RHEL give each user a group of its own.
 
 The agent reads `/run/hvm/env` again for every `hvm exec`. A line it cannot
 parse there, such as one root added by hand, costs only that variable: the
@@ -413,14 +433,13 @@ CREATED, in local time, and STATE, `creating` while the copy runs and
 `hvm clone clean demo2` makes a new `stopped` workspace from the snapshot,
 with a name, network index and address of its own, the snapshot's spec,
 default user and secrets, its own copies of the disks and the snapshot's
-host key. `hvm start demo2` boots it, and the agent gives the guest its own
-hostname and address at that start, so `hvm ssh demo2` reaches it under its
-own name with the files the source had; `hvm start` does not wait for the
-address, since it reaches the guest's sshd over vsock, so the clone's
-address may answer a moment after it returns. A clone has no image until
-`hvm rebuild -f hvm.yaml`, with a YAML naming it, builds its Dockerfile and
-makes it a workspace like any other, its data disk kept. The workspace
-quotas apply to a clone as to `hvm create`.
+host key. `hvm start demo2` boots it with its own address on the kernel
+command line, and the agent gives the guest its own hostname at that start,
+so `hvm ssh demo2` reaches it under its own name with the files the source
+had. A clone has no image until `hvm rebuild -f hvm.yaml`, with a YAML
+naming it, builds its Dockerfile and makes it a workspace like any other,
+its data disk kept. The workspace quotas apply to a clone as to
+`hvm create`.
 
 `hvm restore demo clean` rolls a stopped workspace back to a snapshot: both
 disks are replaced with copies of the snapshot's, a data disk the snapshot
@@ -819,6 +838,36 @@ repository root:
 42. A workspace left from 5a: `hvm start` prints
     `hvm: agent: protocol 5 not supported; run hvm rebuild` and one
     `GITHUB_TOKEN=x hvm rebuild -f hvm.yaml` makes it start.
+43. From the repository root,
+    `GITHUB_TOKEN=x hvm create -f examples/almalinux/hvm.yaml` builds
+    `FROM almalinux:9`, the build log showing `family: rhel`, and `hvm ls`
+    shows `alma stopped`.
+44. `hvm start alma` returns within 30 s;
+    `hvm exec alma -- cat /etc/os-release` names AlmaLinux, as in
+    `NAME="AlmaLinux"`, and `hvm exec alma -- cat /proc/cmdline` shows
+    `selinux=0 ip=<address>::<gateway>:255.255.255.252::eth0:off`, with
+    the address `hvm ls` shows for `alma` without its `/30`.
+45. `hvm ssh alma -- true` exits 0 without prompts or a host key warning.
+46. On the host, `curl -sS http://<address>:8080/` with `alma`'s address
+    prints `hello from hvm`, the example's hello service.
+47. `hvm exec alma -- sh -c 'sleep 600 </dev/null >/dev/null 2>&1 & echo $! > /tmp/pid'`,
+    `hvm suspend alma` returns with `hvm ls` showing `alma suspended`;
+    `hvm start alma` returns and
+    `hvm exec alma -- sh -c 'kill -0 $(cat /tmp/pid)'` exits 0.
+48. `hvm snapshot take alma clean`, `hvm clone clean alma2` and
+    `hvm start alma2` boot a clone: `hvm exec alma2 -- hostname` prints
+    `alma2` and `hvm exec alma2 -- ip -4 addr show eth0` shows the address
+    `hvm ls` gives `alma2`, its own, and not `alma`'s. `hvm rm --force alma2`
+    and `hvm snapshot rm clean` undo it.
+49. In an empty directory, a `Dockerfile.hvm` holding `FROM alpine` and an
+    `hvm.yaml` holding `name: alp`: `hvm create -f hvm.yaml` builds the
+    Dockerfile, then prints
+    `hvm: invalid request: unsupported base image: alpine; supported families: debian, rhel`
+    and exits 1; `hvm ls` lists no `alp` and `docker image ls` shows no
+    `hvm/<uid>/alp` image.
+50. A workspace left from 5b: `hvm start` boots it without a rebuild,
+    `hvm exec <name> -- id` and `hvm ssh <name> -- true` work, and
+    `hvm exec <name> -- ip -4 addr show eth0` shows its address.
 
 ## Measured boot time
 
@@ -859,15 +908,19 @@ Measured in phase 1 on the development KVM host (Firecracker v1.17.0, kernel
   under each workspace's own name, so both log in, but the key does not
   tell the two guests apart, and a service keyed on the machine-id sees
   them as one machine; a rebuild gives either a machine-id of its own and
-  keeps the key. Between a clone's first boot and the agent's setup, under a
-  second, the guest holds its source's address on its own tap, the owner's
-  VM briefly wearing the owner's other VM's address and nothing else.
-- The agent writes the workspace's hostname, address, gateway and DNS into
-  `/etc/hostname`, `/etc/hosts`, `/etc/resolv.conf` and
-  `/etc/systemd/network/10-eth0.network` at every start and every
+  keeps the key. A clone of a workspace built before phase 6a, between its
+  first boot and the agent's setup, under a second, also holds its source's
+  address on its own tap, the owner's VM briefly wearing the owner's other
+  VM's address and nothing else; one built since boots with its own address
+  only.
+- The agent writes the workspace's hostname and DNS into `/etc/hostname`,
+  `/etc/hosts` and `/etc/resolv.conf` at every start and every
   `hvm secrets` delivery, writing only the files that differ, so a hand edit
   of those files in the guest is undone then; DNS servers are changed in
-  `hvm.yaml`'s `network.dns` and applied with `hvm resize`.
+  `hvm.yaml`'s `network.dns` and applied with `hvm resize`. A workspace built
+  before phase 6a also has its agent write
+  `/etc/systemd/network/10-eth0.network` and keeps networkd running, setting
+  the address the kernel already set, until its next `hvm rebuild`.
 - `hvm snapshot take` of a running workspace pauses it for as long as the
   copy takes, and the host filesystem under `--data-dir` decides how long
   that is: on ext4, where the copy reads and writes every block in use on
@@ -936,12 +989,22 @@ Measured in phase 1 on the development KVM host (Firecracker v1.17.0, kernel
   re-resolve from stored sources.
 - A default user whose primary group is shared, such as `users`, lets the
   other members of that group read `/run/hvm/env`, the exported secrets;
-  Debian and Ubuntu give each user a group of its own.
+  Debian, Ubuntu and RHEL give each user a group of its own.
 - uids and gids 10000–26383 are reserved for VMs (10000 + network index);
   do not give them to users.
 - A guest `reboot` stops the workspace; it is not booted again.
-- Debian and Ubuntu images only: other distributions fail the build with
-  `hvm: phase 1 supports Debian/Ubuntu images only (found <id>)`, and one
-  whose `sshd_config` does not include `/etc/ssh/sshd_config.d`, where hvm's
-  loopback-only settings go, fails with
-  `hvm: sshd_config lacks Include /etc/ssh/sshd_config.d`.
+- Guest images are Debian, Ubuntu or RHEL family: Debian, Ubuntu,
+  AlmaLinux, Rocky Linux, RHEL and CentOS Stream 9 and later. RHEL 8 and
+  CentOS Stream 8 are refused: their `sshd_config` lacks the
+  `Include /etc/ssh/sshd_config.d/` line the drop-in with hvm's
+  loopback-only settings needs, and the build fails with
+  `hvm: sshd_config lacks Include /etc/ssh/sshd_config.d`, as does any image
+  whose `sshd_config` lacks it. Other distributions fail with
+  `hvm: invalid request: unsupported base image: <id>; supported families: debian, rhel`
+  after the user's Dockerfile has built and before the provisioning layer
+  builds. Fedora is detected as RHEL-family and untested.
+- The guest's address, gateway and netmask arrive on the kernel command
+  line, so a Dockerfile that installs and enables NetworkManager, `ifupdown`
+  or another network manager may take `eth0` over and drop them; leave
+  `eth0` alone. A guest kernel of your own needs `CONFIG_IP_PNP` and
+  `CONFIG_SECURITY_SELINUX_BOOTPARAM`, as `docs/INSTALL.md` says.
