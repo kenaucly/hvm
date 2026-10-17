@@ -44,6 +44,12 @@ Every release carries exactly these files:
 | `hvm-cli-vX.Y.Z-linux-arm64.tar.gz` | `hvm` only |
 | `SHA256SUMS` | `sha256sum` lines for the five archives |
 
+Amended after v0.3.1: a sixth asset, `hvm-skill-vX.Y.Z.tar.gz`, holds the
+Claude Code skill `skills/hvm/` as `hvm/SKILL.md` and `hvm/reference.md`,
+so `tar xzf ... -C ~/.claude/skills` installs it; the host archive carries
+the same two files under `skills/hvm/`, and `SHA256SUMS` covers six
+archives. `scripts/release.sh` prints six paths.
+
 All binaries are built with `CGO_ENABLED=0`, `-trimpath` and
 `-ldflags "-s -w -X main.version=vX.Y.Z"`. The client archives unpack to a
 single file `hvm` at the top level, with no directory, so
@@ -62,6 +68,7 @@ hvm-vX.Y.Z/
   fetch-firecracker.sh  scripts/fetch-firecracker.sh, unchanged
   fetch-kernel.sh       scripts/fetch-kernel.sh, unchanged
   install.sh            scripts/install-release.sh, renamed
+  skills/hvm/           SKILL.md and reference.md, amended after v0.3.1
   INSTALL.md            docs/INSTALL.md
 ```
 

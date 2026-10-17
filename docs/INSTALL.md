@@ -1,12 +1,10 @@
 # HVM installation manual
 
-This manual covers HVM through phase 6b: build, run, `hvm exec`, `hvm ssh`,
-remote contexts, data disks, port forwarding, secrets, suspend and resume,
-snapshots, and Debian or RHEL family images. It installs
-`hvmd`, the root daemon, on one Linux host, and the `hvm` command on that
-host and optionally on your laptop. The README in the repository describes
-how to use HVM once it is installed; this manual stops at a working first
-workspace.
+This manual installs `hvmd`, the root daemon, on one Linux host, and the
+`hvm` command on that host and optionally on your laptop, and covers the
+daemon's configuration, upgrading and uninstalling. The README in the
+repository describes how to use HVM once it is installed; this manual stops
+at a working first workspace.
 
 Re-creating a workspace discards everything inside it. A workspace whose
 `hvm.yaml` declares a `data` disk keeps that disk across `hvm rebuild`, which
@@ -127,8 +125,9 @@ same place, checked under Verify below.
 ### 4a. Install from a release
 
 The repository's Releases page on GitHub carries one host archive per
-version, `hvm-vX.Y.Z-linux-amd64.tar.gz`, beside `SHA256SUMS` and the
-laptop clients `hvm-cli-vX.Y.Z-<os>-<arch>.tar.gz` of step 7. The repository
+version, `hvm-vX.Y.Z-linux-amd64.tar.gz`, beside `SHA256SUMS`, the laptop
+clients `hvm-cli-vX.Y.Z-<os>-<arch>.tar.gz` and the Claude Code skill
+`hvm-skill-vX.Y.Z.tar.gz` of step 7. The repository
 is private, so download the two files in a browser signed in to GitHub, or
 with a token:
 
@@ -157,7 +156,8 @@ sudo ./install.sh
 
 The archive unpacks to `hvm-vX.Y.Z/`, holding `bin/` with `hvmd`, `hvm` and
 `hvm-agent`, the unit `hvmd.service`, the two fetch scripts of step 3,
-`install.sh` and this manual as `INSTALL.md`.
+`install.sh`, this manual as `INSTALL.md` and the Claude Code skill under
+`skills/hvm/`, which the installer leaves where it is.
 
 `install.sh` first checks the host and changes nothing until every check
 passes. It prints one line per problem, all of them in one run, and exits 1:
@@ -240,7 +240,7 @@ commands from the directory holding `examples/`.
 
 ```sh
 export GITHUB_TOKEN=x                    # the example's one secret, read from this variable; any value does
-hvm create -f examples/ubuntu/hvm.yaml   # builds ubuntu:24.04 with a hello service; the build streams
+hvm create -f examples/ubuntu/hvm.yaml   # builds ubuntu:24.04 with a hello service; the build streams; without -f, ./hvm.yaml
 hvm start demo                           # returns when the agent and the guest's sshd answer, under 30 s
 hvm exec demo -- id                      # uid=0(root) ...
 hvm ssh demo                             # a root shell in the guest; exit to leave
@@ -378,6 +378,20 @@ Host box
 from step 4 ensures. A laptop binary older than the host's hvmd is refused;
 download or rebuild it after every host upgrade.
 
+An AI coding agent that will drive `hvm`, on the host or from a laptop,
+takes the Claude Code skill from the same release, `hvm-skill-vX.Y.Z.tar.gz`,
+one archive for every platform, which unpacks to `hvm/SKILL.md` and
+`hvm/reference.md`:
+
+```sh
+mkdir -p ~/.claude/skills                             # for every project of this user
+tar xzf hvm-skill-vX.Y.Z.tar.gz -C ~/.claude/skills   # or -C path/to/project/.claude/skills for one project
+```
+
+The host archive carries the same two files under `skills/hvm/`, and a
+clone has them in `skills/hvm/`. Refresh the skill with the client after a
+host upgrade; it describes the CLI of its own version.
+
 ## 8. Upgrading
 
 From a release, copy the new host archive to the server as in 4a, unpack it
@@ -401,7 +415,8 @@ cd hvm && git pull          # or checkout the new tag or commit
 sudo scripts/install.sh
 ```
 
-Then download or rebuild any laptop clients (step 7). Running workspaces
+Then download or rebuild any laptop clients and the skill (step 7). Running
+workspaces
 keep running across the restart, with the agent they were built with; an
 agent upgrade reaches a workspace through `hvm rebuild -f hvm.yaml` while it
 is stopped, with nothing re-created.
@@ -410,8 +425,8 @@ A workspace built by an older agent does not start after the upgrade:
 `hvm start` fails with `agent: protocol N not supported; run hvm rebuild`.
 One that was running during the upgrade stays `running`, but every exec and
 ssh fails with `guest unreachable: protocol N not supported; run hvm rebuild`
-until it is stopped, rebuilt and started. Workspaces created before phase
-4a-2 also have no ssh host key: `hvm start` fails at once with
+until it is stopped, rebuilt and started. Workspaces created before v0.2.0
+also have no ssh host key: `hvm start` fails at once with
 `wrong workspace state: workspace has no host key; run hvm rebuild`. In both
 cases run `hvm rebuild -f hvm.yaml` on the stopped workspace, with the YAML it
 was created from; the rebuild bakes the current agent and gives it a host key
@@ -444,7 +459,54 @@ not block a resume: a resumed workspace keeps running the kernel it was
 suspended with until its next cold boot. The snapshot also records the host
 kernel release, so a host kernel upgrade refuses a resume the same way.
 
-## 9. Uninstalling
+## 9. What lives on the host
+
+- `/var/lib/hvm/hvm.db` (0600): the SQLite workspace store, holding the
+  secret values of the workspaces and of their snapshots.
+- `/var/lib/hvm/keys/<uid>/id_ed25519` and `.pub` (0700 directory, 0600 key,
+  0644 `.pub`, all root's): the owner's ssh key, generated on first use,
+  handed to the owner through the API and never removed.
+- `/var/lib/hvm/vms/<id>/` (0700): `rootfs.ext4`, `data.ext4` when the
+  workspace has a data disk, and `console.log` (all 0600, the log holding
+  the latest boot with the previous one in `console.log.1`),
+  `ssh_host_ed25519_key` and `.pub` (the guest's host key),
+  `firecracker.log` (copied out of the jail when the VM stops), `build/`
+  while a create or a rebuild runs, and `snapshot/` while the workspace is
+  suspended: a 0700 directory holding `vmstate` and `memory`, both 0600, the
+  memory file as large as the VM's memory and holding the guest's RAM.
+- `/var/lib/hvm/snapshots/<id>/` (0700): one labelled snapshot,
+  `rootfs.ext4`, `data.ext4` when its source had a data disk, and
+  `ssh_host_ed25519_key` and `ssh_host_ed25519_key.pub`, all 0600 and
+  root's; its spec and secrets are rows in `hvm.db`.
+- `/run/hvm/hvmd.sock` (0666; every request is authorised by the caller's uid).
+- One transient unit per running VM, `hvm-vm-<id>.service`, outside hvmd's
+  cgroup, with its jail under `/srv/jailer/firecracker/<id>/`, `/srv/jailer`
+  being `--jailer-dir`, the workspace's disks hard-linked into its `root/`
+  and its vsock socket `root/run/vsock.socket`, and a tap device
+  `hvm<index>`. The jail of a resumed VM also holds the snapshot it came
+  from, `root/snapshot/vmstate` and `memory`, until the workspace stops.
+- `net.ipv4.ip_forward=1` and the nftables table `ip hvm`: a `postrouting`
+  chain masquerading `172.16.0.0/16`, a `forward` chain dropping traffic
+  between guests and anything new forwarded into a guest, an `input` chain
+  dropping connections from guests to the host (ICMP echo excepted), and an
+  `output` chain admitting root and, through the `owners` set of tap and
+  uid pairs, each workspace's owner. All four act on `hvm*` interfaces only
+  and leave other traffic alone. A chain that exists is never rewritten.
+- With Docker present, two rules at the top of `DOCKER-USER`:
+  `-i hvm+ -j ACCEPT` and
+  `-o hvm+ -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT`.
+- One Docker image per workspace, `hvm/<uid>/<name>:user`, removed with it,
+  each with `/usr/local/sbin/hvm-agent` and `hvm-agent.service` enabled;
+  `openssh-server` listening on the guest's loopback only, with the
+  workspace's host key and the owner's key under
+  `/etc/ssh/authorized_keys.d/`; and `/etc/profile.d/hvm-secrets.sh`, which
+  sources the exported secrets in login shells.
+
+Restarting hvmd leaves running VMs alone; at startup it re-adopts every VM
+whose unit is active and settles the rest, as the README's "Restarts and
+reboots" describes.
+
+## 10. Uninstalling
 
 As root:
 
@@ -466,7 +528,7 @@ stays at 1 until reboot or `sysctl -w net.ipv4.ip_forward=0`. Users'
 `~/.config/hvm/` directories (contexts, cached ssh keys and `known_hosts`)
 are theirs to delete.
 
-## 10. Troubleshooting
+## 11. Troubleshooting
 
 - **`install.sh` stops with `install: docker with buildx is required`.**
   The installer runs as root, so the root user's Docker must work, not only
@@ -484,7 +546,7 @@ are theirs to delete.
   running workspaces, set `--jailer-dir` on the data directory's filesystem,
   not mounted `nodev`, as in Daemon configuration and restart hvmd.
 - **`hvm start` fails with `workspace has no host key; run hvm rebuild`.** The
-  workspace predates phase 4a-2; `hvm rebuild -f hvm.yaml` gives it one. See
+  workspace predates v0.2.0; `hvm rebuild -f hvm.yaml` gives it one. See
   Upgrading.
 - **`hvm start` fails with `protocol N not supported; run hvm rebuild`.** The
   workspace was built by an older agent; `hvm rebuild -f hvm.yaml` bakes the

@@ -1,0 +1,231 @@
+# Smoke checks
+
+The end-to-end checks of HVM, run by hand on a KVM host with Docker after
+`sudo scripts/install.sh`, from the repository root. Each one names what
+it expects; a phase adds its checks here in the same change as the
+behaviour, and `docs/ROADMAP.md` cites them by number, so the numbering
+never changes. The README is the user manual.
+
+1. `GITHUB_TOKEN=x hvm create -f examples/ubuntu/hvm.yaml` bakes the agent
+   in: the build log shows `COPY hvm-agent` and
+   `RUN systemctl enable hvm-agent`.
+2. `hvm start demo` returns once the agent has answered and the guest's sshd
+   accepts a connection through it, within 30 s; if it never does, the start
+   fails with the reason in `last_error`
+   (`hvm inspect demo`) and the boot in `console.log`.
+3. `hvm exec demo -- id` prints `uid=0(root) gid=0(root) groups=0(root)`.
+4. `hvm exec demo -- sh -c 'exit 3'` exits 3.
+5. `hvm exec demo -- cat < README.md | cmp - README.md` passes.
+6. `hvm exec --user nobody demo -- id` runs as `uid=65534(nobody)`.
+7. Killing the CLI during `hvm exec demo -- sleep 300` leaves no `sleep` in
+   the guest: `hvm exec demo -- pgrep sleep` exits 1 within 6 s.
+8. After `sudo systemctl restart hvmd`, `hvm exec demo -- id` works again and
+   the workspace is still `running`.
+9. `hvm stop demo` during `hvm exec demo -- sleep 300` ends the exec with
+   `hvm: connection to guest lost` and exit code 125.
+10. Open 32 execs,
+    `for i in $(seq 32); do hvm exec demo -- sleep 300 & done; sleep 2`; a
+    33rd, `hvm exec demo -- id`, fails with
+    `hvm: quota exceeded: sessions: 32 open` and exit 1; `kill $(jobs -p)`, and
+    after a few seconds `hvm exec demo -- id` works again.
+11. `hvm stop demo; hvm start demo & sleep 0.5; hvm exec demo -- id` fails
+    with `hvm: wrong workspace state: workspace is starting` and exit 1;
+    `wait` and the start succeeds.
+12. `hvm exec demo -- sh -c 'setsid sleep 300 & wait' &` then `kill -INT %1`
+    (in an interactive shell, or after `set -m`, since `%1` needs job
+    control); within 12 s
+    `hvm exec demo -- journalctl -u hvm-agent --no-pager | tail -3` shows the
+    session ending with `peer closed before the command exited`,
+    `hvm exec demo -- id` works, and `hvm exec demo -- pgrep -x sleep` exits
+    0: the escaped `sleep` lives, the session does not.
+13. `hvm context add here ssh://USER@HOST && hvm context use here`, then
+    checks 1 to 6 run unchanged through the tunnel and `hvm ls` lists USER's
+    workspaces only. On the host itself, as root: a user `hvmtest`
+    (`useradd -m`) with root's public key in its `~/.ssh/authorized_keys`
+    (0700/0600) and `localhost` in root's `known_hosts`, the context at
+    `ssh://hvmtest@localhost`; check 7 with `kill -INT %1` (job control, as in
+    check 12) exits 130 silently; `hvm --socket /run/hvm/hvmd.sock ls` shows
+    `demo` owned by hvmtest's uid. `hvm rm --force demo`,
+    `hvm context rm here` and `userdel -r hvmtest` undo it.
+14. `hvm exec -t demo -- bash` gives a prompt; `stty size` matches the window
+    and follows a resize; Ctrl-C at `sleep 100` returns to the prompt;
+    `exit 3` exits `hvm` with 3.
+15. `hvm ssh demo` logs in as root for the example without prompts; `exit`
+    ends it with 0; `hvm ssh demo -- id` prints the id. A workspace whose
+    Dockerfile has `RUN useradd -m dev` and `USER dev` logs in as `dev`, and
+    so does one with `RUN useradd -m -u 1001 dev` and `USER 1001`; one with
+    `USER 1001` and no such user fails the create with
+    `hvm: build provisioning layer: default user "1001" does not exist in the image`
+    as its last line.
+16. `hvm ssh-config demo >> ~/.ssh/config`, then `ssh demo.default.hvm id`
+    works and an editor's remote-SSH to `demo.default.hvm` opens.
+17. Through a context from another user or host, checks 14 and 15 again.
+18. `hvm stop demo` during `hvm exec demo -- sleep 300` prints
+    `connection to guest lost`, exit 125, in 10 of 10 runs.
+19. Killing the CLI during `hvm exec -t demo -- bash` with `sleep 100` running
+    at its prompt leaves neither `bash` nor `sleep` in the guest:
+    `hvm exec demo -- pgrep -x sleep` exits 1 within 3 s.
+20. `rm -rf /tmp/hvm-data && cp -r examples/ubuntu /tmp/hvm-data`,
+    `cd /tmp/hvm-data`, `hvm rm --force demo` if it exists, and uncomment
+    the `data` block of `hvm.yaml` with `size_gib: 2`; then
+    `GITHUB_TOKEN=x hvm create -f hvm.yaml`, `hvm start demo`,
+    `hvm exec demo -- touch /home/kept`, `hvm stop demo`, add
+    `RUN apt-get update && apt-get install -y sl` to `Dockerfile.hvm`,
+    `GITHUB_TOKEN=x hvm rebuild -f hvm.yaml` streams the build,
+    `hvm start demo`, and
+    `hvm exec demo -- ls /home/kept /usr/games/sl` prints both.
+21. Change `size_gib` to 3, `hvm stop demo`, `hvm resize -f hvm.yaml` returns
+    in seconds, `hvm start demo`, and `hvm exec demo -- df -h /home` shows
+    about 3G.
+22. `hvm forward demo 12222:22 & sleep 2`, then
+    `bash -c 'exec 3<>/dev/tcp/127.0.0.1/12222; head -c 7 <&3'` prints
+    `SSH-2.0`, then `kill %1`; and, with an sshd on the laptop,
+    `hvm forward -R demo 12223:22 & sleep 2`, then
+    `hvm exec demo -- bash -c 'exec 3<>/dev/tcp/127.0.0.1/12223; head -c 7 <&3'`
+    prints `SSH-2.0`, then `kill %1`.
+23. `hvm exec demo -- cat /run/hvm/secrets/GITHUB_TOKEN` prints `x`, and so
+    do `hvm ssh demo -- 'bash -lc "echo \$GITHUB_TOKEN"'` and
+    `hvm exec demo -- sh -c 'echo $GITHUB_TOKEN'`;
+    `hvm exec demo -- stat -c %a:%U /run/hvm/secrets/GITHUB_TOKEN` prints
+    `400:root` and `hvm exec demo -- stat -c %a:%U:%G /run/hvm/env` prints
+    `440:root:root`, since the example sets no `USER`, while
+    `hvm exec --user nobody demo -- sh -c 'echo $GITHUB_TOKEN'` prints an
+    empty line.
+24. From the repository root,
+    `GITHUB_TOKEN=y hvm secrets -f examples/ubuntu/hvm.yaml` prints
+    `secrets of demo updated` and `delivered`, and the `cat` of check 23 now
+    prints `y`.
+25. With `GITHUB_TOKEN` unset in the shell, `hvm stop demo; hvm start demo`,
+    and the `cat` of check 23 still prints `y`.
+26. In `/tmp/hvm-data` from check 20, `hvm stop demo`, then
+    `sudo ls -l --time-style=full-iso /var/lib/hvm/vms/<id>/` with the `id`
+    of `hvm inspect demo`; append `RUN rm -rf /home && ln -s /srv /home` to
+    `Dockerfile.hvm`, and `GITHUB_TOKEN=x hvm rebuild -f hvm.yaml` streams the
+    build, then fails with
+    `hvm: invalid request: data mount /home is not a directory in the image`
+    and exit 1; the same `ls` shows `rootfs.ext4` and `data.ext4` with their
+    times unchanged, and `hvm start demo` still starts the workspace.
+27. `hvm stop demo`, delete the line check 26 added to `Dockerfile.hvm`,
+    `GITHUB_TOKEN=x hvm rebuild -f hvm.yaml` and `hvm start demo`; then
+    `hvm exec demo -- unshare -m sh -c 'umount /home && ls -A /home'` prints
+    nothing and exits 0: the rebuilt root disk has an empty `/home` under the
+    data disk, while `hvm exec demo -- ls /home` still lists `kept`.
+28. `hvm exec demo -- sh -c 'echo garbage >> /run/hvm/env'`, as root since
+    the example sets no `USER`; `hvm exec demo -- printenv GITHUB_TOKEN`
+    still prints `x`, and
+    `hvm exec demo -- journalctl -u hvm-agent --no-pager | grep 'env file'`
+    shows `msg="env file" path=/run/hvm/env line=2`.
+    `GITHUB_TOKEN=x hvm secrets -f hvm.yaml` writes the file afresh.
+29. From the repository root, a second workspace:
+    `rm -rf /tmp/hvm-b && cp -r examples/ubuntu /tmp/hvm-b`,
+    change `name: demo` to `name: demo2` in `/tmp/hvm-b/hvm.yaml`,
+    `GITHUB_TOKEN=x hvm create -f /tmp/hvm-b/hvm.yaml` and
+    `hvm start demo2`. Then `rm ~/.config/hvm/ssh/known_hosts`, and
+    `hvm ssh demo -- true </dev/null & hvm ssh demo2 -- true; echo $?; wait $!; echo $?`
+    prints 0 twice, both sessions exiting 0, with no host key warning, and
+    `~/.config/hvm/ssh/known_hosts` holds two lines, for `demo.default.hvm`
+    and `demo2.default.hvm`. Repeat it a few times; `hvm rm --force demo2`
+    undoes it.
+30. `hvm exec demo -- sh -c 'sleep 600 </dev/null >/dev/null 2>&1 & echo $! > /tmp/pid'`,
+    `hvm suspend demo` returns with `hvm ls` showing `suspended`,
+    `systemctl list-units 'hvm-vm-*'` showing none, and
+    `/var/lib/hvm/vms/<id>/snapshot/memory` as large as the VM's memory.
+    `hvm start demo` returns in under 2 s;
+    `hvm exec demo -- sh -c 'kill -0 $(cat /tmp/pid)'` exits 0,
+    `hvm exec demo -- curl -sS -m 5 -o /dev/null http://archive.ubuntu.com/`
+    right after exits 0, the guest reaching the internet through its gateway
+    at once, and `hvm exec demo -- date` is within a few seconds of the host's
+    on a host whose clocksource is `tsc`, and otherwise behind by the
+    suspended time.
+31. `hvm exec demo -- sh -c 'echo kept > /home/ubuntu/kept; sync'` with a data
+    disk from check 20, `hvm suspend demo`, `hvm stop demo` prints nothing,
+    `hvm ls` shows `stopped` and the `snapshot/` directory is gone;
+    `hvm start demo` boots and `hvm exec demo -- cat /home/ubuntu/kept` prints
+    `kept`.
+32. In `/tmp/hvm-data` from check 20, `hvm suspend demo`, then
+    `GITHUB_TOKEN=x hvm rebuild -f hvm.yaml` and
+    `GITHUB_TOKEN=x hvm resize -f hvm.yaml` both print
+    `hvm: wrong workspace state: workspace is suspended; run hvm stop first`;
+    `hvm exec demo -- id` prints
+    `hvm: wrong workspace state: workspace is suspended`.
+33. `hvm stop demo; hvm start demo`, so `demo` is running again after
+    check 32. With hvmd restarted with `--max-snapshot-gib 1` and the
+    example's 2048 MiB, `hvm suspend demo` prints
+    `hvm: quota exceeded: snapshot_gib: 0 in use, 2 requested, limit 1` and
+    the workspace stays `running`; `--max-disk-gib 1` alone, with no snapshot
+    flag, gives the same.
+34. With hvmd restarted with its usual flags and the workspace running,
+    `hvm suspend demo`, then, with the `sqlite3` CLI installed,
+    `sudo sqlite3 /var/lib/hvm/hvm.db "update workspaces set snapshot_kernel='0.0.0'"`,
+    then `hvm start demo` prints
+    `hvm: wrong workspace state: snapshot was taken with firecracker <version>
+    on kernel 0.0.0; run hvm stop, then hvm start` and `hvm ls` still shows
+    `suspended`; `hvm stop demo` then `hvm start demo` boots.
+35. A workspace left from v0.2.0: `hvm start` prints
+    `hvm: agent: protocol 4 not supported; run hvm rebuild` and one
+    `GITHUB_TOKEN=x hvm rebuild -f hvm.yaml` makes it start.
+36. In `/tmp/hvm-data` from check 20, with `demo` running on its 10 GiB root
+    disk and the 3 GiB data disk of check 21,
+    `hvm exec demo -- sh -c 'sleep 600 </dev/null >/dev/null 2>&1 & echo $! > /tmp/pid'`,
+    then `hvm snapshot take demo clean` returns within a few seconds with
+    `hvm snapshot ls` showing `clean demo 13 GiB ... ready` and
+    `/var/lib/hvm/snapshots/<id>/rootfs.ext4` present;
+    `hvm exec demo -- sh -c 'kill -0 $(cat /tmp/pid)'` exits 0 and `hvm ls`
+    shows `running`.
+37. `hvm clone clean demo2` prints nothing and `hvm ls` shows `demo2`
+    `stopped` on the next free /30, `172.16.0.6/30` when `demo` is the only
+    other workspace; `hvm start demo2` boots;
+    `hvm ssh demo2 -- hostname` prints `demo2`,
+    `hvm ssh demo2 -- ip -4 addr show eth0` shows that address, and
+    `hvm exec demo2 -- cat /home/ubuntu/kept`, the file `demo` got in
+    check 31, prints `kept`;
+    `hvm exec demo2 -- cat /run/hvm/secrets/GITHUB_TOKEN` prints `x`.
+38. `hvm exec demo -- rm /home/ubuntu/kept`, then
+    `hvm restore demo clean` prints
+    `hvm: wrong workspace state: workspace is running; run hvm stop first`;
+    `hvm stop demo`, `hvm restore demo clean`, `hvm start demo`, and
+    `hvm exec demo -- cat /home/ubuntu/kept` prints `kept`.
+39. `hvm rm demo2 --force`; `hvm snapshot ls` still lists `clean`;
+    `hvm clone clean demo2` works again.
+40. `hvm snapshot rm clean` prints nothing; `hvm snapshot ls` prints its
+    header only; `hvm clone clean demo3` prints
+    `hvm: snapshot clean not found`.
+41. With hvmd restarted with `--max-snapshot-gib 5`,
+    `hvm snapshot take demo clean` prints
+    `hvm: quota exceeded: snapshot_gib: 0 in use, 13 requested, limit 5` and
+    nothing is under `/var/lib/hvm/snapshots/`; restart hvmd with its usual
+    flags afterwards.
+42. A workspace left from 6a: `hvm start` prints
+    `hvm: agent: protocol 6 not supported; run hvm rebuild` and one
+    `GITHUB_TOKEN=x hvm rebuild -f hvm.yaml` makes it start.
+43. From the repository root,
+    `GITHUB_TOKEN=x hvm create -f examples/almalinux/hvm.yaml` builds
+    `FROM almalinux:9`, the build log showing `family: rhel`, and `hvm ls`
+    shows `alma stopped`.
+44. `hvm start alma` returns within 30 s;
+    `hvm exec alma -- cat /etc/os-release` names AlmaLinux, as in
+    `NAME="AlmaLinux"`, and `hvm exec alma -- cat /proc/cmdline` shows
+    `selinux=0 ip=<address>::<gateway>:255.255.255.252::eth0:off`, with
+    the address `hvm ls` shows for `alma` without its `/30`.
+45. `hvm ssh alma -- true` exits 0 without prompts or a host key warning.
+46. On the host, `curl -sS http://<address>:8080/` with `alma`'s address
+    prints `hello from hvm`, the example's hello service.
+47. `hvm exec alma -- sh -c 'sleep 600 </dev/null >/dev/null 2>&1 & echo $! > /tmp/pid'`,
+    `hvm suspend alma` returns with `hvm ls` showing `alma suspended`;
+    `hvm start alma` returns and
+    `hvm exec alma -- sh -c 'kill -0 $(cat /tmp/pid)'` exits 0.
+48. `hvm snapshot take alma clean`, `hvm clone clean alma2` and
+    `hvm start alma2` boot a clone: `hvm exec alma2 -- hostname` prints
+    `alma2` and `hvm exec alma2 -- ip -4 addr show eth0` shows the address
+    `hvm ls` gives `alma2`, its own, and not `alma`'s. `hvm rm --force alma2`
+    and `hvm snapshot rm clean` undo it.
+49. In an empty directory, a `Dockerfile.hvm` holding `FROM alpine` and an
+    `hvm.yaml` holding `name: alp`: `hvm create -f hvm.yaml` builds the
+    Dockerfile, then prints
+    `hvm: invalid request: unsupported base image: alpine; supported families: debian, rhel`
+    and exits 1; `hvm ls` lists no `alp` and `docker image ls` shows no
+    `hvm/<uid>/alp` image.
+50. In `/tmp/hvm-data` from check 20, `hvm stop demo`, then `hvm resize`
+    with no `-f` prints `resized demo (<id>)`; in an empty directory,
+    `hvm resize` prints
+    `hvm: no -f given and no hvm.yaml in the current directory` and exits 2.

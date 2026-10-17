@@ -2,7 +2,8 @@
 # Tests release.sh: it refuses a bad version or a run from outside the
 # repository root, another module's root included, before building anything,
 # then packs a vtest release into a temporary DIST and checks the archive
-# names, their contents, modes and owners, SHA256SUMS and the built binaries.
+# names, their contents, modes and owners, the skill archive, SHA256SUMS and
+# the built binaries.
 set -eu
 LC_ALL=C
 export LC_ALL
@@ -72,13 +73,14 @@ $(cat "$tmp/want")"
 [ "$(ls -A "$other")" = go.mod ] || fail "another module's root: created $(ls -A "$other")"
 [ ! -e "$DIST" ] || fail "another module's root: created $DIST"
 
-# 3. A good version prints the five archive paths in release order.
+# 3. A good version prints the six archive paths in release order.
 sh scripts/release.sh vtest >"$tmp/out" 2>"$tmp/err" || fail "release.sh vtest failed:
 $(cat "$tmp/err")"
 host=hvm-vtest-linux-amd64.tar.gz
 clients='hvm-cli-vtest-darwin-arm64.tar.gz hvm-cli-vtest-darwin-amd64.tar.gz hvm-cli-vtest-linux-amd64.tar.gz hvm-cli-vtest-linux-arm64.tar.gz'
+skill=hvm-skill-vtest.tar.gz
 : >"$tmp/want"
-for a in $host $clients; do
+for a in $host $clients $skill; do
 	echo "$DIST/$a" >>"$tmp/want"
 done
 cmp -s "$tmp/out" "$tmp/want" || fail "stdout:
@@ -86,9 +88,9 @@ $(cat "$tmp/out")
 want:
 $(cat "$tmp/want")"
 
-# 4. DIST holds exactly the five archives and SHA256SUMS.
+# 4. DIST holds exactly the six archives and SHA256SUMS.
 ls "$DIST" >"$tmp/ls"
-{ for a in $host $clients SHA256SUMS; do echo "$a"; done; } | sort >"$tmp/want"
+{ for a in $host $clients $skill SHA256SUMS; do echo "$a"; done; } | sort >"$tmp/want"
 cmp -s "$tmp/ls" "$tmp/want" || fail "ls DIST:
 $(cat "$tmp/ls")
 want:
@@ -107,6 +109,10 @@ hvm-vtest/fetch-firecracker.sh
 hvm-vtest/fetch-kernel.sh
 hvm-vtest/hvmd.service
 hvm-vtest/install.sh
+hvm-vtest/skills/
+hvm-vtest/skills/hvm/
+hvm-vtest/skills/hvm/SKILL.md
+hvm-vtest/skills/hvm/reference.md
 LIST
 cmp -s "$tmp/list" "$tmp/want" || fail "host archive entries:
 $(cat "$tmp/list")
@@ -119,8 +125,8 @@ while read -r mode owner _ _ _ name; do
 	[ "$owner" = 0/0 ] || fail "host archive: $name owned by $owner, want 0/0"
 	case $name in
 	*/bin/?* | *.sh) want=-rwxr-xr-x ;;
-	*/INSTALL.md | */hvmd.service) want=-rw-r--r-- ;;
-	hvm-vtest/ | hvm-vtest/bin/) want=drwxr-xr-x ;;
+	*/INSTALL.md | */hvmd.service | */skills/hvm/*.md) want=-rw-r--r-- ;;
+	hvm-vtest/ | hvm-vtest/bin/ | hvm-vtest/skills/ | hvm-vtest/skills/hvm/) want=drwxr-xr-x ;;
 	*) continue ;;
 	esac
 	[ "$mode" = "$want" ] || fail "host archive: $name mode $mode, want $want"
@@ -137,10 +143,37 @@ want: hvm"
 	[ "$2" = 0/0 ] || fail "$a: hvm owned by $2, want 0/0"
 done
 
-# 8. SHA256SUMS verifies from inside DIST and names five bare files.
+# 7b. The skill archive unpacks to hvm/ holding the two skill files, 0644,
+# directory 0755, owned by 0/0, and the files are the repository's.
+tar tzf "$DIST/$skill" | sort >"$tmp/list"
+cat >"$tmp/want" <<'LIST'
+hvm/
+hvm/SKILL.md
+hvm/reference.md
+LIST
+cmp -s "$tmp/list" "$tmp/want" || fail "skill archive entries:
+$(cat "$tmp/list")
+want:
+$(cat "$tmp/want")"
+tar tvzf "$DIST/$skill" >"$tmp/tv"
+while read -r mode owner _ _ _ name; do
+	[ "$owner" = 0/0 ] || fail "skill archive: $name owned by $owner, want 0/0"
+	case $name in
+	hvm/) want=drwxr-xr-x ;;
+	*) want=-rw-r--r-- ;;
+	esac
+	[ "$mode" = "$want" ] || fail "skill archive: $name mode $mode, want $want"
+done <"$tmp/tv"
+s=$tmp/s
+mkdir "$s"
+tar -C "$s" -xzf "$DIST/$skill"
+cmp -s "$s/hvm/SKILL.md" skills/hvm/SKILL.md || fail "skill archive: SKILL.md differs from skills/hvm/SKILL.md"
+cmp -s "$s/hvm/reference.md" skills/hvm/reference.md || fail "skill archive: reference.md differs from skills/hvm/reference.md"
+
+# 8. SHA256SUMS verifies from inside DIST and names six bare files.
 (cd "$DIST" && sha256sum -c --quiet SHA256SUMS) || fail "SHA256SUMS does not verify"
 n=$(wc -l <"$DIST/SHA256SUMS")
-[ "$n" -eq 5 ] || fail "SHA256SUMS has $n lines, want 5"
+[ "$n" -eq 6 ] || fail "SHA256SUMS has $n lines, want 6"
 ! grep -q / "$DIST/SHA256SUMS" || fail "SHA256SUMS names a path:
 $(cat "$DIST/SHA256SUMS")"
 

@@ -40,12 +40,12 @@ func runScript(t *testing.T, name string) {
 func TestInstallReleasePreflight(t *testing.T) { runScript(t, "install_release_test.sh") }
 
 // statSources stats every file release.sh packs or builds from: each *.go
-// file in the repository, go.mod, go.sum, contrib/hvmd.service and
-// docs/INSTALL.md. go test's cache then reruns TestRelease when a source
-// changes. It skips dist/ and .git/.
+// file in the repository, go.mod, go.sum, contrib/hvmd.service,
+// docs/INSTALL.md and the two skill files. go test's cache then reruns
+// TestRelease when a source changes. It skips dist/ and .git/.
 func statSources(t *testing.T) {
 	t.Helper()
-	for _, name := range []string{"go.mod", "go.sum", "contrib/hvmd.service", "docs/INSTALL.md"} {
+	for _, name := range []string{"go.mod", "go.sum", "contrib/hvmd.service", "docs/INSTALL.md", "skills/hvm/SKILL.md", "skills/hvm/reference.md"} {
 		if _, err := os.Stat(filepath.Join("..", name)); err != nil {
 			t.Fatal(err)
 		}

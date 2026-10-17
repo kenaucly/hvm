@@ -3,7 +3,8 @@
 The phase order comes from the architecture spec's "Suggested build order"
 (`docs/superpowers/specs/2026-10-12-hvm-architecture.md`). This file tracks
 where each phase stands, what each one delivers, and the follow-ups that
-earlier phases parked. Update it when a phase starts or ends.
+earlier phases parked. Update it when a phase starts or ends. The smoke
+checks it cites by number are in `docs/SMOKE-CHECKS.md`.
 
 ## Status
 
@@ -71,7 +72,7 @@ multiplexer: every command makes one request, so one ssh session per command
 is enough, and `ControlMaster` in `~/.ssh/config` saves the repeated
 handshake. hvmd did not change: it authorizes the ssh login user from
 `SO_PEERCRED` as it does a local one. The exec stream rides the tunnel
-unchanged, piped stdin and Ctrl-C included (README smoke check 13).
+unchanged, piped stdin and Ctrl-C included (smoke check 13).
 
 Deferred to later (section 5):
 
@@ -99,7 +100,7 @@ disk the default user will own arrives in 4b.
 4a-1 fixed the agent's shutdown ordering: with `KillMode=mixed` in
 `hvm-agent.service` systemd SIGTERMs only the agent, which closes its sessions
 without `Exit` before the commands end, so `hvm stop` during an exec always
-gives `connection to guest lost` (README smoke checks 9 and 18).
+gives `connection to guest lost` (smoke checks 9 and 18).
 
 ### 4b-1: durable disks
 
@@ -115,7 +116,7 @@ workspace, keeps its data disk, index, address, jail and host key, and is how
 an agent upgrade reaches an existing workspace; and `hvm resize -f hvm.yaml`,
 which grows either disk offline with `e2fsck` and `resize2fs` and applies the
 other resources without a build. Disks only grow, and a data disk is never
-dropped (README smoke checks 20 and 21).
+dropped (smoke checks 20 and 21).
 
 ### 4b-2: runtime
 
@@ -134,7 +135,7 @@ protocol to 4, so a host reboot or a start from another machine needs no
 laptop; `hvm secrets` rotates them in a running workspace without a restart.
 In the guest each secret is a 0400 file under `/run/hvm/secrets` on a tmpfs,
 and the exported ones reach login shells through `/etc/profile.d` and every
-`hvm exec` (README smoke checks 22 to 25).
+`hvm exec` (smoke checks 22 to 25).
 
 Port forwarding rides the system ssh through `hvm forward`, one ssh session
 per command as `hvm ssh`, so yamux inside `dial-stdio` is not needed.
@@ -159,7 +160,7 @@ agent skips a line of `/run/hvm/env` it cannot parse and logs it,
 pinned absolute, `hvm resize` takes no `--secrets`, the secrets file is kept
 out of the build context by file identity, and the interrupt grace applies
 only to a remote endpoint without a tty. Two flaky tests were fixed and CI
-moved to actions on Node 24 (README smoke checks 26 to 29).
+moved to actions on Node 24 (smoke checks 26 to 29).
 
 Closed without a change:
 
@@ -199,7 +200,7 @@ needs one `hvm rebuild`. Snapshots have their own per-user quota,
 `--max-snapshot-gib`, defaulting to `--max-disk-gib`'s value, and
 `Reconcile` leaves suspended rows alone, so they survive an hvmd restart and
 a host reboot, and resolves rows a restart cut off mid-suspend or mid-resume
-(README smoke checks 30 to 35).
+(smoke checks 30 to 35).
 
 Decided during implementation:
 
@@ -247,7 +248,7 @@ for `Finalize` and the agent alike, so a cloned disk takes its own name and
 address at its first start; that bumped the protocol to 6, so a workspace
 built by 5a or v0.2.0 needs one `hvm rebuild`. `Reconcile` resumes or
 adopts a VM a restart caught mid-take and drops interrupted snapshots and
-restore leftovers (README smoke checks 36 to 42).
+restore leftovers (smoke checks 36 to 42).
 
 Decided during design:
 
@@ -304,7 +305,7 @@ enables systemd-networkd, `storage.IdentityFiles` no longer renders the
 networkd file, and the agent no longer reloads networkd or waits for the
 system bus. The protocol stays 6, so a workspace built under 5b starts
 without a rebuild, its old agent and networkd setting the address the
-kernel already set (README smoke checks 43 to 49; the no-rebuild property
+kernel already set (smoke checks 43 to 49; the no-rebuild property
 lasted until 6b took the protocol to 7).
 
 Decided during design:
@@ -333,7 +334,7 @@ the follow-ups the 6a reviews and smoke run parked:
 
 - Protocol 7: `wire.Identity` carries hostname and DNS only, the address
   and gateway having moved to the kernel command line in 6a. Every
-  workspace built under 6a or before needs one `hvm rebuild`, as README
+  workspace built under 6a or before needs one `hvm rebuild`, as
   smoke check 42 now shows; a clone or restore of a 6a snapshot meets the
   same message.
 - A failed provisioning stage is named by the `hvm:` line it printed, as in

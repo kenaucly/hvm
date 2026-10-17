@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-HVM boots a plain Dockerfile as a long-lived, jailed Firecracker microVM workspace on a shared multi-user Linux host. Three Go binaries from one module (`github.com/kenaucly/hvm`, Go 1.24, pure Go, no cgo): `hvmd` (root daemon under systemd), `hvm` (CLI, also cross-built for laptops) and `hvm-agent` (static, baked into every workspace image). The README is the user manual and the smoke-check list; `docs/INSTALL.md` is the install manual; `docs/ROADMAP.md` tracks phases. Never state the next phase from memory, read the roadmap.
+HVM boots a plain Dockerfile as a long-lived, jailed Firecracker microVM workspace on a shared multi-user Linux host. Three Go binaries from one module (`github.com/kenaucly/hvm`, Go 1.24, pure Go, no cgo): `hvmd` (root daemon under systemd), `hvm` (CLI, also cross-built for laptops) and `hvm-agent` (static, baked into every workspace image). The README is the user manual; `docs/SMOKE-CHECKS.md` is the numbered smoke-check list; `docs/INSTALL.md` is the install manual; `docs/ROADMAP.md` tracks phases; `skills/hvm/` is the Claude Code skill for agents that drive `hvm`, kept in step with the CLI. Never state the next phase from memory, read the roadmap.
 
 ## Commands
 
@@ -21,7 +21,7 @@ sudo scripts/fetch-firecracker.sh && sudo scripts/fetch-kernel.sh   # Firecracke
 
 Tests that need root, `mkfs.ext4`, a pty, `setsid`, vsock or `bash` skip themselves with a message; `go test ./scripts` runs the shell tests through a Go harness; the tests stat the scripts, and `TestRelease` the sources it packs, so an edit invalidates the Go test cache, and `-count=1` is only for running them again unchanged, as when chasing a flake. `scripts/install-release.sh` (shipped in the release archive as `install.sh`) modifies `/opt`, `/etc` and systemd: only ever run it with `--check` in development.
 
-End-to-end checks are the numbered smoke checks in the README, run on a KVM host with Docker after `sudo scripts/install.sh`; `hvm create -f examples/ubuntu/hvm.yaml` is the standard workspace. A release is cut by pushing a `v*` tag: `.github/workflows/release.yml` runs the checks, `scripts/release.sh` and `gh release create`.
+End-to-end checks are the numbered smoke checks in `docs/SMOKE-CHECKS.md`, run on a KVM host with Docker after `sudo scripts/install.sh`; `hvm create -f examples/ubuntu/hvm.yaml` is the standard workspace. A release is cut by pushing a `v*` tag: `.github/workflows/release.yml` runs the checks, `scripts/release.sh` and `gh release create`.
 
 ## Architecture
 
@@ -41,5 +41,5 @@ End-to-end checks are the numbered smoke checks in the README, run on a KVM host
 
 - Error messages and log lines are lower-case, carry no parentheses and no em-dashes; the CLI prints them as `hvm: <message>` and exits 1 (2 for usage, 125 when the guest refuses or the connection is lost, 130 silently on interrupt). Prose in docs and comments has no em-dashes either.
 - Shell scripts are POSIX sh with `set -eu`; GNU tar and coreutils are assumed on the host.
-- Work is phased: a spec in `docs/superpowers/specs/`, a plan in `docs/superpowers/plans/`, then implementation on a branch off `main` and a fast-forward merge back. A behaviour that changes after a spec shipped is recorded in that spec as an `Amended in <phase>:` sentence rather than by rewriting it. The README's smoke checks and known limitations are updated in the same change as the behaviour.
+- Work is phased: a spec in `docs/superpowers/specs/`, a plan in `docs/superpowers/plans/`, then implementation on a branch off `main` and a fast-forward merge back. A behaviour that changes after a spec shipped is recorded in that spec as an `Amended in <phase>:` sentence rather than by rewriting it. The smoke checks in `docs/SMOKE-CHECKS.md`, the README's known limitations and `skills/hvm/` are updated in the same change as the behaviour; smoke checks are only ever appended, since the roadmap cites them by number.
 - Guest images are Debian or RHEL family; the guest's address comes from the kernel command line, not a network manager; uids and gids 10000 to 26383 are reserved for VMs.
