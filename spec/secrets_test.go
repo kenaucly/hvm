@@ -195,3 +195,89 @@ func TestCheckSecretName(t *testing.T) {
 	assert.EqualError(t, CheckSecretName(1, long), "secrets[1].name: "+long+" is longer than 64 bytes")
 	assert.EqualError(t, CheckSecretName(0, "PATH"), "secrets[0].name: PATH is reserved")
 }
+
+func TestLoadSecretsListTarget(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	w := load(t, "name: demo\nsecrets:\n"+
+		"  - {name: k, file: ~/.k, optional: true, path: ~/.ssh/id_ed25519, owner: dev, mode: \"0400\"}\n")
+	assert.Equal(t, []Secret{{
+		Name: "k", Optional: true, Path: "~/.ssh/id_ed25519", Owner: "dev", Mode: "0400",
+		Source: Source{File: filepath.Join(home, ".k")},
+	}}, w.Secrets)
+}
+
+// targetCases are the path, owner and mode inputs CheckSecretTarget refuses,
+// each with its message for secrets[i] after the "secrets[i]." prefix.
+var targetCases = map[string]struct{ path, owner, mode, msg string }{
+	"relative":       {"etc/key", "", "", `path: "etc/key" is not absolute; use /... or ~/...`},
+	"tilde alone":    {"~", "", "", `path: "~" is not absolute; use /... or ~/...`},
+	"tilde user":     {"~dev/x", "", "", `path: "~dev/x" is not absolute; use /... or ~/...`},
+	"run hvm below":  {"/run/hvm/secrets/x", "", "", "path: /run/hvm/secrets/x is inside /run/hvm"},
+	"run hvm itself": {"/run/hvm", "", "", "path: /run/hvm is inside /run/hvm"},
+	"run hvm x":      {"/run/hvm/x", "", "", "path: /run/hvm/x is inside /run/hvm"},
+	"proc":           {"/proc/x", "", "", "path: /proc/x is inside /proc"},
+	"sys":            {"/sys/x", "", "", "path: /sys/x is inside /sys"},
+	"dev":            {"/dev/x", "", "", "path: /dev/x is inside /dev"},
+	"unclean":        {"/a/../b", "", "", `path: must be a clean path, got "/a/../b"`},
+	"trailing slash": {"/etc/k/", "", "", `path: must be a clean path, got "/etc/k/"`},
+	"tilde dotdot":   {"~/..", "", "", `path: must be a clean path, got "~/.."`},
+	"tilde unclean":  {"~/a//b", "", "", `path: must be a clean path, got "~/a//b"`},
+	"root":           {"/", "", "", "path: must not be /"},
+	"owner alone":    {"", "dev", "", "owner: needs path"},
+	"mode alone":     {"", "", "0600", "mode: needs path"},
+	"mode 0200":      {"/etc/k", "", "0200", `mode: "0200" is not three or four octal digits from 0400 to 0777`},
+	"mode 0800":      {"/etc/k", "", "0800", `mode: "0800" is not three or four octal digits from 0400 to 0777`},
+	"mode 1777":      {"/etc/k", "", "1777", `mode: "1777" is not three or four octal digits from 0400 to 0777`},
+	"mode 60":        {"/etc/k", "", "60", `mode: "60" is not three or four octal digits from 0400 to 0777`},
+	"mode 00600":     {"/etc/k", "", "00600", `mode: "00600" is not three or four octal digits from 0400 to 0777`},
+	"mode 0o600":     {"/etc/k", "", "0o600", `mode: "0o600" is not three or four octal digits from 0400 to 0777`},
+}
+
+// targetAccepted are path, owner and mode triples CheckSecretTarget passes.
+var targetAccepted = [][3]string{
+	{"", "", ""},
+	{"/etc/k", "", ""},
+	{"/etc/k", "", "600"},
+	{"/etc/k", "", "0777"},
+	{"/etc/k", "", "0400"},
+	{"/etc/k", "dev", "0640"},
+	{"~/.ssh/id_ed25519", "", ""},
+	{"/run/hvmx", "", ""},
+	{"/devices/k", "", ""},
+	{"/run/k", "", ""},
+}
+
+func TestValidateSecretsTarget(t *testing.T) {
+	validate := func(path, owner, mode string) error {
+		w := Workspace{Name: "demo", Secrets: []Secret{{Name: "k", Path: path, Owner: owner, Mode: mode}}}
+		w.ApplyDefaults()
+		return w.Validate()
+	}
+	for name, c := range targetCases {
+		t.Run(name, func(t *testing.T) {
+			assert.EqualError(t, validate(c.path, c.owner, c.mode), "secrets[0]."+c.msg)
+		})
+	}
+	for _, a := range targetAccepted {
+		assert.NoError(t, validate(a[0], a[1], a[2]), a)
+	}
+}
+
+func TestLoadSecretsListTargetPrefixed(t *testing.T) {
+	_, err := loadErr(t, "name: demo\nsecrets:\n  - {name: k, path: etc/key}\n")
+	require.Error(t, err)
+	assert.True(t, strings.HasSuffix(err.Error(), `hvm.yaml: secrets[0].path: "etc/key" is not absolute; use /... or ~/...`), err.Error())
+}
+
+func TestCheckSecretTarget(t *testing.T) {
+	for name, c := range targetCases {
+		t.Run(name, func(t *testing.T) {
+			assert.EqualError(t, CheckSecretTarget(2, c.path, c.owner, c.mode), "secrets[2]."+c.msg)
+		})
+	}
+	for _, a := range targetAccepted {
+		assert.NoError(t, CheckSecretTarget(2, a[0], a[1], a[2]), a)
+	}
+	assert.Equal(t, "0600", DefaultSecretMode)
+}

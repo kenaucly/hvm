@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kenaucly/hvm/api"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -178,4 +179,50 @@ func TestValidateData(t *testing.T) {
 	err := w.Validate()
 	assert.ErrorContains(t, err, "data.mount: /usr is a path the image owns")
 	assert.ErrorContains(t, err, "data.size_gib: must be 1-1024, got 2000")
+}
+
+func TestLoadHooks(t *testing.T) {
+	w := load(t, "name: demo\nhooks:\n  on_create:\n    - git clone x ~/app\n    - cd ~/app && make\n"+
+		"  on_start: [\"true\"]\n  on_secrets:\n")
+	assert.Equal(t, api.Hooks{OnCreate: []string{"git clone x ~/app", "cd ~/app && make"}, OnStart: []string{"true"}, OnSecrets: nil}, w.Hooks)
+	assert.True(t, load(t, "name: demo\n").Hooks.IsZero())
+	assert.True(t, load(t, "name: demo\nhooks: {on_create: [], on_start: []}\n").Hooks.IsZero(), "an empty list is the same as none")
+}
+
+func TestLoadHooksRejectsUnknownKey(t *testing.T) {
+	_, err := loadErr(t, "name: demo\nhooks: {on_stop: [x]}\n")
+	assert.ErrorContains(t, err, "field on_stop not found in type api.Hooks")
+}
+
+func TestValidateHooks(t *testing.T) {
+	many := func(n int) []string {
+		c := make([]string, n)
+		for i := range c {
+			c[i] = "true"
+		}
+		return c
+	}
+	validate := func(h api.Hooks) error {
+		w := Workspace{Name: "demo", Hooks: h}
+		w.ApplyDefaults()
+		return w.Validate()
+	}
+	for name, c := range map[string]struct {
+		hooks api.Hooks
+		msg   string
+	}{
+		"empty command":     {api.Hooks{OnCreate: []string{"true", ""}}, "hooks.on_create[1]: command is empty"},
+		"too long":          {api.Hooks{OnCreate: []string{strings.Repeat("x", 4097)}}, "hooks.on_create[0]: command is longer than 4096 bytes"},
+		"too many commands": {api.Hooks{OnStart: many(65)}, "hooks.on_start: 65 commands is over the limit of 64"},
+		"on_secrets":        {api.Hooks{OnSecrets: []string{""}}, "hooks.on_secrets[0]: command is empty"},
+	} {
+		t.Run(name, func(t *testing.T) { assert.EqualError(t, validate(c.hooks), c.msg) })
+	}
+	assert.NoError(t, validate(api.Hooks{
+		OnCreate:  []string{strings.Repeat("x", MaxHookCommand)},
+		OnStart:   many(MaxHookCommands),
+		OnSecrets: many(MaxHookCommands),
+	}), "a 4096-byte command and 64 commands pass")
+	assert.Equal(t, 4096, MaxHookCommand)
+	assert.Equal(t, 64, MaxHookCommands)
 }

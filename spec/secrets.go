@@ -37,6 +37,57 @@ func CheckSecretName(i int, name string) error {
 	return nil
 }
 
+// DefaultSecretMode is the permissions of a secret's copy at its path when
+// the declaration gives no mode.
+const DefaultSecretMode = "0600"
+
+// secretModePattern is what a secret's mode must match: three or four octal
+// digits from 0400 to 0777.
+var secretModePattern = regexp.MustCompile(`^0?[4-7][0-7]{2}$`)
+
+// guestReserved are the guest directories a secret's path must not lie in.
+var guestReserved = []string{"/run/hvm", "/proc", "/sys", "/dev"}
+
+// CheckSecretTarget returns the first violation of the path, owner and mode
+// of the secret at index i, or nil. Path is absolute or starts with ~/, and
+// is clean: the part after ~ for the latter. An absolute path must not be /
+// and must not lie in a guestReserved directory. Owner and mode need path;
+// the owner itself is checked in the guest.
+func CheckSecretTarget(i int, path, owner, mode string) error {
+	if path == "" {
+		switch {
+		case owner != "":
+			return fmt.Errorf("secrets[%d].owner: needs path", i)
+		case mode != "":
+			return fmt.Errorf("secrets[%d].mode: needs path", i)
+		}
+		return nil
+	}
+	p := path
+	if strings.HasPrefix(path, "~/") {
+		p = path[1:]
+	}
+	switch {
+	case !filepath.IsAbs(p):
+		return fmt.Errorf("secrets[%d].path: %q is not absolute; use /... or ~/...", i, path)
+	case filepath.Clean(p) != p:
+		return fmt.Errorf("secrets[%d].path: must be a clean path, got %q", i, path)
+	case p == "/":
+		return fmt.Errorf("secrets[%d].path: must not be /", i)
+	}
+	if p == path {
+		for _, r := range guestReserved {
+			if p == r || strings.HasPrefix(p, r+"/") {
+				return fmt.Errorf("secrets[%d].path: %s is inside %s", i, path, r)
+			}
+		}
+	}
+	if mode != "" && !secretModePattern.MatchString(mode) {
+		return fmt.Errorf("secrets[%d].mode: %q is not three or four octal digits from 0400 to 0777", i, mode)
+	}
+	return nil
+}
+
 // Source says where a secret's value comes from; exactly one field is set.
 type Source struct {
 	Env     string `yaml:"env"`
@@ -92,31 +143,45 @@ func (s *Source) UnmarshalYAML(node *yaml.Node) error {
 	return nil
 }
 
-// Secret is one entry of hvm.yaml's secrets list.
+// Secret is one entry of hvm.yaml's secrets list. Optional skips a source
+// that does not resolve instead of failing; Path is where the guest keeps a
+// copy of the value, owned by Owner with permissions Mode.
 type Secret struct {
-	Name   string `yaml:"name"`
-	Export bool   `yaml:"export"`
-	Source `yaml:",inline"`
+	Name     string `yaml:"name"`
+	Export   bool   `yaml:"export"`
+	Optional bool   `yaml:"optional"`
+	Path     string `yaml:"path"`
+	Owner    string `yaml:"owner"`
+	Mode     string `yaml:"mode"`
+	Source   `yaml:",inline"`
 }
 
 // UnmarshalYAML decodes a secrets list entry, refusing unknown keys. It
 // shadows the method promoted from Source.
 func (s *Secret) UnmarshalYAML(node *yaml.Node) error {
 	var raw struct {
-		Name    string `yaml:"name"`
-		Export  bool   `yaml:"export"`
-		Env     string `yaml:"env"`
-		File    string `yaml:"file"`
-		Command string `yaml:"command"`
-		Value   string `yaml:"value"`
+		Name     string `yaml:"name"`
+		Export   bool   `yaml:"export"`
+		Optional bool   `yaml:"optional"`
+		Path     string `yaml:"path"`
+		Owner    string `yaml:"owner"`
+		Mode     string `yaml:"mode"`
+		Env      string `yaml:"env"`
+		File     string `yaml:"file"`
+		Command  string `yaml:"command"`
+		Value    string `yaml:"value"`
 	}
 	if err := node.Decode(&raw); err != nil {
 		return err
 	}
-	if err := knownKeys(node, "spec.Secret", "name", "export", "env", "file", "command", "value"); err != nil {
+	if err := knownKeys(node, "spec.Secret", "name", "export", "optional", "path", "owner", "mode", "env", "file", "command", "value"); err != nil {
 		return err
 	}
-	*s = Secret{Name: raw.Name, Export: raw.Export, Source: Source{Env: raw.Env, File: raw.File, Command: raw.Command, Value: raw.Value}}
+	*s = Secret{
+		Name: raw.Name, Export: raw.Export, Optional: raw.Optional,
+		Path: raw.Path, Owner: raw.Owner, Mode: raw.Mode,
+		Source: Source{Env: raw.Env, File: raw.File, Command: raw.Command, Value: raw.Value},
+	}
 	return nil
 }
 
@@ -153,6 +218,9 @@ func validateSecrets(secrets []Secret) []error {
 		}
 		if s.Value != "" {
 			errs = append(errs, fmt.Errorf("secret %s: value is not allowed here; put it in hvm.secrets.yaml", s.Name))
+		}
+		if err := CheckSecretTarget(i, s.Path, s.Owner, s.Mode); err != nil {
+			errs = append(errs, err)
 		}
 	}
 	return errs

@@ -55,6 +55,21 @@ type Network struct {
 	DNS []string `json:"dns"`
 }
 
+// Hooks are the shell commands a workspace runs in the guest: OnCreate once
+// per root disk, after create and after each rebuild; OnStart after every
+// boot; OnSecrets after hvm secrets delivers to a running workspace. An empty
+// list is the same as none.
+type Hooks struct {
+	OnCreate  []string `json:"on_create,omitempty" yaml:"on_create"`
+	OnStart   []string `json:"on_start,omitempty" yaml:"on_start"`
+	OnSecrets []string `json:"on_secrets,omitempty" yaml:"on_secrets"`
+}
+
+// IsZero reports whether every hook is empty.
+func (h Hooks) IsZero() bool {
+	return len(h.OnCreate) == 0 && len(h.OnStart) == 0 && len(h.OnSecrets) == 0
+}
+
 // DataSpec declares the persistent data disk. The key opts in: a nil
 // DataSpec means no data disk, while an empty Mount or a nil SizeGiB takes
 // the spec package's default.

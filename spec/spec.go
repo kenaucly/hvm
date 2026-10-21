@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/kenaucly/hvm/api"
 	"gopkg.in/yaml.v3"
 )
 
@@ -22,6 +23,7 @@ type Workspace struct {
 	Network   Network   `yaml:"network"`
 	Data      *Data     `yaml:"data"` // nil without the key or with a null value
 	Secrets   []Secret  `yaml:"secrets"`
+	Hooks     api.Hooks `yaml:"hooks"`
 }
 
 // Build locates the Dockerfile the workspace boots from.
@@ -102,6 +104,13 @@ func (d *Data) UnmarshalYAML(node *yaml.Node) error {
 type Network struct {
 	DNS []string `yaml:"dns"`
 }
+
+// Hook limits: a command is 1 to MaxHookCommand bytes and a hook holds at
+// most MaxHookCommands of them.
+const (
+	MaxHookCommand  = 4096
+	MaxHookCommands = 64
+)
 
 const (
 	defaultContext    = "."
@@ -249,7 +258,31 @@ func (w *Workspace) Validate() error {
 		}
 	}
 	errs = append(errs, validateSecrets(w.Secrets)...)
+	errs = append(errs, validateHooks(w.Hooks)...)
 	return errors.Join(errs...)
+}
+
+// validateHooks returns the violations of the hook limits, on_create first,
+// then on_start, then on_secrets.
+func validateHooks(h api.Hooks) []error {
+	var errs []error
+	for _, hook := range []struct {
+		key  string
+		cmds []string
+	}{{"on_create", h.OnCreate}, {"on_start", h.OnStart}, {"on_secrets", h.OnSecrets}} {
+		if n := len(hook.cmds); n > MaxHookCommands {
+			errs = append(errs, fmt.Errorf("hooks.%s: %d commands is over the limit of %d", hook.key, n, MaxHookCommands))
+		}
+		for i, c := range hook.cmds {
+			switch {
+			case c == "":
+				errs = append(errs, fmt.Errorf("hooks.%s[%d]: command is empty", hook.key, i))
+			case len(c) > MaxHookCommand:
+				errs = append(errs, fmt.Errorf("hooks.%s[%d]: command is longer than %d bytes", hook.key, i, MaxHookCommand))
+			}
+		}
+	}
+	return errs
 }
 
 // CheckMount returns the data.mount violation for p, or nil.
