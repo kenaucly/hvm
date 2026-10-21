@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/kenaucly/hvm/agent/wire"
@@ -106,15 +108,25 @@ func (m *Manager) setupRequest(ctx context.Context, w store.Workspace) (wire.Set
 }
 
 // setupFromRows builds the Setup for workspace w with secret rows rows, in
-// their order: the data mount, the secrets, the default user and the
-// identity.
+// their order: the data mount, the secrets with their copies' paths, owners
+// and modes, the default user and the identity. A stored mode that does not
+// parse as octal, which secrets.Check keeps out, is logged and sent as 0,
+// the agent's default.
 func setupFromRows(w store.Workspace, rows []store.Secret) wire.Setup {
 	req := wire.Setup{User: w.DefaultUser, Identity: identityOf(w)}
 	if hasData(w) {
 		req.Mounts = []wire.Mount{{Label: storage.DataLabel, Path: w.DataMount}}
 	}
 	for _, s := range rows {
-		req.Secrets = append(req.Secrets, wire.Secret{Name: s.Name, Export: s.Export, Value: s.Value})
+		var mode uint64
+		if s.Mode != "" {
+			var err error
+			if mode, err = strconv.ParseUint(s.Mode, 8, 32); err != nil {
+				slog.Error("secret mode does not parse", "workspace", w.ID, "secret", s.Name, "mode", s.Mode, "err", err)
+				mode = 0
+			}
+		}
+		req.Secrets = append(req.Secrets, wire.Secret{Name: s.Name, Export: s.Export, Value: s.Value, Path: s.Path, Owner: s.Owner, Mode: uint32(mode)})
 	}
 	return req
 }
@@ -134,7 +146,7 @@ func secretRows(list []api.Secret) ([]store.Secret, error) {
 	}
 	rows := make([]store.Secret, len(list))
 	for i, s := range list {
-		rows[i] = store.Secret{Name: s.Name, Export: s.Export, Value: s.Value}
+		rows[i] = store.Secret{Name: s.Name, Export: s.Export, Value: s.Value, Path: s.Path, Owner: s.Owner, Mode: s.Mode}
 	}
 	return rows, nil
 }
@@ -148,7 +160,7 @@ func (m *Manager) secretInfos(ctx context.Context, id string) ([]api.SecretInfo,
 	}
 	out := make([]api.SecretInfo, len(rows))
 	for i, s := range rows {
-		out[i] = api.SecretInfo{Name: s.Name, Export: s.Export}
+		out[i] = api.SecretInfo{Name: s.Name, Export: s.Export, Path: s.Path, Owner: s.Owner, Mode: s.Mode}
 	}
 	return out, nil
 }

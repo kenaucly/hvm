@@ -98,11 +98,10 @@ func TestTypeString(t *testing.T) {
 	assert.Equal(t, "type 42", Type(42).String())
 }
 
-// TestSetupCarriesIdentity pins protocol 7: a Setup carries the workspace's
-// identity, hostname and DNS only, under the spec's JSON names and
-// round-trips whole.
+// TestSetupCarriesIdentity pins a Setup carrying the workspace's identity,
+// hostname and DNS only, under the spec's JSON names and round-trips whole.
 func TestSetupCarriesIdentity(t *testing.T) {
-	assert.Equal(t, 7, Protocol)
+	assert.Equal(t, 8, Protocol)
 	req := Setup{User: "dev", Identity: Identity{Hostname: "demo2", DNS: []string{"1.1.1.1"}}}
 	var buf bytes.Buffer
 	require.NoError(t, NewEncoder(&buf).WriteJSON(TypeSetup, req))
@@ -112,6 +111,40 @@ func TestSetupCarriesIdentity(t *testing.T) {
 	var got Setup
 	require.NoError(t, f.Unmarshal(&got))
 	assert.Equal(t, req, got)
+}
+
+// TestProtocolEightFields pins the fields protocol 8 adds under their JSON
+// names, each left out when zero so that the payloads of protocol 7 are
+// unchanged.
+func TestProtocolEightFields(t *testing.T) {
+	assert.Equal(t, 8, Protocol)
+	for _, tc := range []struct {
+		v        any
+		want     string
+		zero     any
+		zeroWant string
+	}{
+		{
+			Secret{Name: "k", Value: []byte("v"), Path: "~/.ssh/id", Owner: "dev", Mode: 0o400},
+			`{"name":"k","export":false,"value":"dg==","path":"~/.ssh/id","owner":"dev","mode":256}`,
+			Secret{Name: "k", Value: []byte("v")},
+			`{"name":"k","export":false,"value":"dg=="}`,
+		},
+		{Thaw{Paths: []string{"/home"}, Now: 42}, `{"paths":["/home"],"now":42}`, Thaw{Paths: []string{"/home"}}, `{"paths":["/home"]}`},
+		{
+			ExecRequest{Argv: []string{"id"}, Hook: "on_start"},
+			`{"argv":["id"],"user":"","dir":"","hook":"on_start"}`,
+			ExecRequest{Argv: []string{"id"}},
+			`{"argv":["id"],"user":"","dir":""}`,
+		},
+	} {
+		b, err := json.Marshal(tc.v)
+		require.NoError(t, err)
+		assert.JSONEq(t, tc.want, string(b))
+		b, err = json.Marshal(tc.zero)
+		require.NoError(t, err)
+		assert.JSONEq(t, tc.zeroWant, string(b))
+	}
 }
 
 func TestNewTypeNames(t *testing.T) {

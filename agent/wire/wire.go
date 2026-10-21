@@ -5,7 +5,8 @@
 // The agent sends Hello first. The host's next frame picks the session: Exec
 // runs a command, Connect opens a raw byte pipe to a guest TCP port once the
 // agent answers Connected, Setup applies the workspace's identity, mounts
-// data disks, writes the secrets and ends with Done, Freeze syncs and freezes filesystems and Thaw thaws them,
+// data disks, writes the secrets and ends with Done, Freeze syncs and
+// freezes filesystems and Thaw thaws them and steps the clock forward,
 // each ending with Done. During an exec the agent grants Stdin bytes with
 // Credit frames, StdinWindow on accepting the Exec and CreditStep each time
 // that many more bytes have reached the command; the host never has more
@@ -28,9 +29,9 @@ import (
 
 const (
 	// Protocol is the compatibility contract the agent announces in Hello.
-	// 7 is the identity without address and gateway, which the kernel
-	// command line carries since phase 6a.
-	Protocol = 7
+	// 8 adds a secret's copy at a path, the host's time in Thaw and the
+	// hook name of an exec, which an agent of 7 would silently ignore.
+	Protocol = 8
 	// Port is the agent's vsock port.
 	Port uint32 = 1024
 	// MaxPayload is the longest payload a Decoder accepts or an Encoder
@@ -139,7 +140,9 @@ type Hello struct {
 // empty User means root; an empty Dir means the user's home, else "/". With
 // Pty the command runs on a pseudo-terminal sized Rows by Cols with TERM set
 // to Term; an empty Term means xterm and a zero size means 24 by 80. Term,
-// Rows and Cols only matter with Pty.
+// Rows and Cols only matter with Pty. Hook, when set, names the hook the
+// command belongs to, on_create, on_start or on_secrets, and becomes
+// HVM_HOOK in its environment; any other name is refused.
 type ExecRequest struct {
 	Argv []string `json:"argv"`
 	User string   `json:"user"`
@@ -148,6 +151,7 @@ type ExecRequest struct {
 	Term string   `json:"term,omitempty"`
 	Rows uint16   `json:"rows,omitempty"`
 	Cols uint16   `json:"cols,omitempty"`
+	Hook string   `json:"hook,omitempty"`
 }
 
 // Connect asks the agent to open a raw byte pipe to Port on the guest's
@@ -182,11 +186,17 @@ type Identity struct {
 
 // Secret is one runtime secret: a file named Name under /run/hvm/secrets
 // holding Value and, with Export, an environment variable Name of login
-// shells and exec sessions.
+// shells and exec sessions. With Path, an absolute path or one starting
+// with ~/ for Owner's home, the agent also writes a copy there, owned by
+// Owner, "" meaning the Setup's User, with the permission bits Mode, 0
+// meaning 0600.
 type Secret struct {
 	Name   string `json:"name"`
 	Export bool   `json:"export"`
 	Value  []byte `json:"value"`
+	Path   string `json:"path,omitempty"`
+	Owner  string `json:"owner,omitempty"`
+	Mode   uint32 `json:"mode,omitempty"`
 }
 
 // Freeze asks the agent to flush every filesystem and freeze the ones at
@@ -197,10 +207,13 @@ type Freeze struct {
 	Paths []string `json:"paths"`
 }
 
-// Thaw undoes a Freeze of the mounts at Paths, thawing them in order.
-// Answered with Done or Error.
+// Thaw undoes a Freeze of the mounts at Paths, thawing them in order, then
+// steps the guest's clock forward to Now, the host's time in Unix
+// nanoseconds when the request was built, if the guest is behind by more
+// than a second; 0 means no step. Answered with Done or Error.
 type Thaw struct {
 	Paths []string `json:"paths"`
+	Now   int64    `json:"now,omitempty"`
 }
 
 // Size is a terminal size, carried by a Resize frame.

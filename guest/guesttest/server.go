@@ -36,6 +36,7 @@ type Server struct {
 	requests []wire.Type
 	setups   []wire.Setup
 	freezes  []wire.Freeze
+	thaws    []wire.Thaw
 }
 
 // Listen starts a Server that serves each connection with h after the
@@ -139,8 +140,8 @@ func errorFrame(t testing.TB, msg string) wire.Frame {
 }
 
 // mounting returns a Server whose agent records the type of each request,
-// and the payload of each Setup and Freeze, and answers it as answer does
-// with replies.
+// and the payload of each Setup, Freeze and Thaw, and answers it as answer
+// does with replies.
 func mounting(t testing.TB, hello wire.Hello, replies map[wire.Type]wire.Frame) *Server {
 	t.Helper()
 	s := &Server{}
@@ -157,8 +158,8 @@ func mounting(t testing.TB, hello wire.Hello, replies map[wire.Type]wire.Frame) 
 	}))
 }
 
-// record notes the request f: its type and, for a Setup or a Freeze whose
-// payload decodes, the payload.
+// record notes the request f: its type and, for a Setup, a Freeze or a
+// Thaw whose payload decodes, the payload.
 func (s *Server) record(f wire.Frame) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -173,6 +174,11 @@ func (s *Server) record(f wire.Frame) {
 		var req wire.Freeze
 		if f.Unmarshal(&req) == nil {
 			s.freezes = append(s.freezes, req)
+		}
+	case wire.TypeThaw:
+		var req wire.Thaw
+		if f.Unmarshal(&req) == nil {
+			s.thaws = append(s.thaws, req)
 		}
 	}
 }
@@ -208,6 +214,13 @@ func (s *Server) Freezes() []wire.Freeze {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]wire.Freeze(nil), s.freezes...)
+}
+
+// Thaws returns every Thaw request received so far, in order.
+func (s *Server) Thaws() []wire.Thaw {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]wire.Thaw(nil), s.thaws...)
 }
 
 // Setups returns every Setup request received so far, in order.

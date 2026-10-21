@@ -15,3 +15,6 @@ func fsSync() {}
 
 // fsIoctl fails: the agent freezes only on Linux.
 func fsIoctl(string, uint) error { return errFreezeUnsupported }
+
+// clockSettime fails: the agent sets the clock only on Linux.
+func clockSettime(int64) error { return errFreezeUnsupported }

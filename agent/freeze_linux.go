@@ -16,3 +16,11 @@ func fsIoctl(path string, req uint) error {
 	defer unix.Close(fd)
 	return unix.IoctlSetInt(fd, req, 0)
 }
+
+// clockSettime sets CLOCK_REALTIME to ns Unix nanoseconds: clock_settime(2).
+// Its errors are bare errnos, so that a log line reads
+// "clock: settime: operation not permitted".
+func clockSettime(ns int64) error {
+	ts := unix.NsecToTimespec(ns)
+	return unix.ClockSettime(unix.CLOCK_REALTIME, &ts)
+}

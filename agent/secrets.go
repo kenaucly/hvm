@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -25,44 +26,55 @@ const (
 // errNotTmpfs is WriteSecrets' answer when Root's parent is not a tmpfs.
 var errNotTmpfs = errors.New("/run is not a tmpfs")
 
+// errUnknownUser is what lookupIDs wraps for a name the guest does not have.
+var errUnknownUser = errors.New("unknown user")
+
 // SecretWriter writes a Setup's secret set for a user.
 type SecretWriter interface {
-	// WriteSecrets makes the secret files match secrets exactly and the
-	// env file hold the exported ones; user "" is root. Errors read
-	// "/run is not a tmpfs", "user dev: unknown user" or
-	// "secret npmrc: write: <os error>".
+	// WriteSecrets makes the secret files match secrets exactly, the env
+	// file hold the exported ones and each secret with a path have its
+	// copy there; user "" is root. Errors read "/run is not a tmpfs",
+	// "user dev: unknown user", "secret npmrc: write: <os error>",
+	// "secret k: owner alice: unknown user" or
+	// "secret k: path /run/hvm/x is inside /run/hvm".
 	WriteSecrets(user string, secrets []wire.Secret) error
 }
 
 // RunSecrets is the real SecretWriter under Root, default /run/hvm. Its zero
 // value is the real one; the unexported fields replace parts of it in tests.
 type RunSecrets struct {
-	// Root is the directory holding secrets/ and env; "" means /run/hvm.
+	// Root is the directory holding secrets/, env and paths; "" means
+	// /run/hvm.
 	Root string
 	// isTmpfs reports whether dir is on a tmpfs; nil means statfs.
 	isTmpfs func(dir string) (bool, error)
-	// lookup resolves a user to its uid and gid; nil means the guest's
-	// passwd file through lookupUser.
-	lookup func(user string) (uid, gid int, err error)
+	// lookup resolves a user to its uid, gid and home directory, wrapping
+	// errUnknownUser for a user the guest does not have; nil means the
+	// guest's passwd file through lookupIDs.
+	lookup func(user string) (uid, gid int, home string, err error)
 	// chown sets the owner of an open file or directory; nil means
 	// f.Chown.
 	chown func(f *os.File, uid, gid int) error
+	// log takes the lines about recorded copies left in place; nil means
+	// slog.Default().
+	log *slog.Logger
 }
 
 // WriteSecrets checks that Root's parent is a tmpfs before anything else,
-// then that every name is valid and that user exists, so a refused set
-// writes nothing. It makes Root 0755, Root/secrets 0700 owned by user and
-// one 0400 file per secret in it, owned by user, each replaced by rename so
-// a rotated value is never missing or half-written. Regular files in
-// Root/secrets the set does not name are removed; directories and symlinks
-// are left alone. The exported secrets go to Root/env, one EnvLine each,
-// owned by root with user's group and mode 0440: user reads and sources it
-// but cannot change it, since root login shells source it and every exec,
-// root's included, takes its variables. With none, Root/env is removed.
-// An empty set creates and chowns no directory; it only removes Root/env
-// and sweeps Root/secrets when an earlier set left it. A failure partway
-// leaves a mixed set until the next Setup. It holds setupMu for its whole
-// run.
+// then that every name is valid, that user exists and that every copy's
+// path and owner resolve, so a refused set writes nothing. It makes Root
+// 0755, Root/secrets 0700 owned by user and one 0400 file per secret in it,
+// owned by user, each replaced by rename so a rotated value is never
+// missing or half-written. Regular files in Root/secrets the set does not
+// name are removed; directories and symlinks are left alone. The exported
+// secrets go to Root/env, one EnvLine each, owned by root with user's group
+// and mode 0440: user reads and sources it but cannot change it, since root
+// login shells source it and every exec, root's included, takes its
+// variables. With none, Root/env is removed. An empty set creates and
+// chowns no directory; it only removes Root/env and sweeps Root/secrets
+// when an earlier set left it. The copies at the secrets' paths follow, as
+// placeCopies writes them. A failure partway leaves a mixed set until the
+// next Setup. It holds setupMu for its whole run.
 func (s RunSecrets) WriteSecrets(user string, secrets []wire.Secret) error {
 	setupMu.Lock()
 	defer setupMu.Unlock()
@@ -70,6 +82,7 @@ func (s RunSecrets) WriteSecrets(user string, secrets []wire.Secret) error {
 	if root == "" {
 		root = secretsRoot
 	}
+	root = filepath.Clean(root)
 	if isTmpfs == nil {
 		isTmpfs = statfsTmpfs
 	}
@@ -79,6 +92,10 @@ func (s RunSecrets) WriteSecrets(user string, secrets []wire.Secret) error {
 	chown := s.chown
 	if chown == nil {
 		chown = (*os.File).Chown
+	}
+	log := s.log
+	if log == nil {
+		log = slog.Default()
 	}
 
 	tmpfs, err := isTmpfs(filepath.Dir(root))
@@ -93,7 +110,11 @@ func (s RunSecrets) WriteSecrets(user string, secrets []wire.Secret) error {
 			return fmt.Errorf("secret %q: not a valid name", sec.Name)
 		}
 	}
-	uid, gid, err := lookup(user)
+	uid, gid, home, err := lookup(user)
+	if err != nil {
+		return err
+	}
+	targets, err := resolveTargets(root, user, account{uid, gid, home}, secrets, lookup)
 	if err != nil {
 		return err
 	}
@@ -131,8 +152,17 @@ func (s RunSecrets) WriteSecrets(user string, secrets []wire.Secret) error {
 		return fmt.Errorf("secrets env: %w", err)
 	}
 
+	if err := sweepSecrets(dir, keep); err != nil {
+		return err
+	}
+	return placeCopies(root, secrets, targets, chown, log)
+}
+
+// sweepSecrets removes the regular files in dir, Root/secrets, that keep
+// does not name. A missing dir is fine when keep is empty.
+func sweepSecrets(dir string, keep map[string]bool) error {
 	entries, err := os.ReadDir(dir)
-	if errors.Is(err, fs.ErrNotExist) && len(secrets) == 0 {
+	if errors.Is(err, fs.ErrNotExist) && len(keep) == 0 {
 		return nil
 	}
 	if err != nil {
@@ -144,6 +174,206 @@ func (s RunSecrets) WriteSecrets(user string, secrets []wire.Secret) error {
 		}
 		if err := os.Remove(filepath.Join(dir, e.Name())); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("secrets: %w", err)
+		}
+	}
+	return nil
+}
+
+// account is a guest user as a secret's copy needs it.
+type account struct {
+	uid, gid int
+	home     string
+}
+
+// target is where a secret's copy goes: its absolute path and its owner.
+// A zero path means the secret has no copy.
+type target struct {
+	path  string
+	owner account
+}
+
+// resolveTargets returns the target of each secret, in order: the owner,
+// user's account def when Owner is empty, else Owner's through lookup, and
+// the path, ~/ replaced by the owner's home and cleaned. An unknown owner
+// is "secret k: owner alice: unknown user", a path at or under root
+// "secret k: path /run/hvm/secrets/x is inside /run/hvm". The CLI has
+// checked every other rule of a path; the agent also refuses one that
+// does not come out absolute, as from a home that is not, and one with a
+// newline, which would split the record of paths placeCopies keeps.
+func resolveTargets(root, user string, def account, secrets []wire.Secret, lookup func(string) (int, int, string, error)) ([]target, error) {
+	owners := map[string]account{user: def}
+	targets := make([]target, len(secrets))
+	for i, sec := range secrets {
+		if sec.Path == "" {
+			continue
+		}
+		name := sec.Owner
+		if name == "" {
+			name = user
+		}
+		owner, ok := owners[name]
+		if !ok {
+			uid, gid, home, err := lookup(name)
+			if errors.Is(err, errUnknownUser) {
+				return nil, fmt.Errorf("secret %s: owner %s: unknown user", sec.Name, name)
+			}
+			if err != nil {
+				return nil, fmt.Errorf("secret %s: owner %s: %w", sec.Name, name, err)
+			}
+			owner = account{uid, gid, home}
+			owners[name] = owner
+		}
+		path := sec.Path
+		if rest, ok := strings.CutPrefix(path, "~/"); ok {
+			path = filepath.Join(owner.home, rest)
+		}
+		path = filepath.Clean(path)
+		if strings.Contains(path, "\n") {
+			return nil, fmt.Errorf("secret %s: path %q contains a newline", sec.Name, path)
+		}
+		if !filepath.IsAbs(path) {
+			return nil, fmt.Errorf("secret %s: path %s is not absolute", sec.Name, path)
+		}
+		if path == root || strings.HasPrefix(path, root+string(filepath.Separator)) {
+			return nil, fmt.Errorf("secret %s: path %s is inside %s", sec.Name, path, root)
+		}
+		targets[i] = target{path: path, owner: owner}
+	}
+	return targets, nil
+}
+
+// placeCopies makes the copies outside root match targets, the resolved
+// target of each of secrets. It reads root/paths, the copies the last
+// Setup wrote, and removes each one targets no longer names while Lstat
+// still finds a regular file there; one that is now something else, or
+// gone, or that cannot be removed is logged and left. It then records the
+// new paths in root/paths, mode 0600 owned by root, one per line, or
+// removes root/paths when there are none, before writing a copy, so that
+// a failure partway never leaves a copy the next Setup does not know of.
+// Last it writes each copy: its missing parent directories made 0700 and
+// owned by its owner, then the file replaced by rename with Mode, or 0600
+// when Mode is 0, and the same owner. Dropped copies go first, so a path
+// that moves from one secret to another keeps the new copy.
+func placeCopies(root string, secrets []wire.Secret, targets []target, chown func(f *os.File, uid, gid int) error, log *slog.Logger) error {
+	want := map[string]bool{}
+	var paths []string
+	for _, tg := range targets {
+		if tg.path != "" && !want[tg.path] {
+			want[tg.path] = true
+			paths = append(paths, tg.path)
+		}
+	}
+
+	recorded, err := readPaths(filepath.Join(root, "paths"))
+	if err != nil {
+		return fmt.Errorf("secrets paths: %w", err)
+	}
+	for _, p := range recorded {
+		if !want[p] {
+			removeCopy(p, log)
+		}
+	}
+
+	if len(paths) == 0 {
+		if err := os.Remove(filepath.Join(root, "paths")); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("secrets paths: %w", err)
+		}
+		return nil
+	}
+	list := []byte(strings.Join(paths, "\n") + "\n")
+	if err := replaceFile(root, "paths", list, 0o600, func(f *os.File) error { return chown(f, 0, 0) }); err != nil {
+		return fmt.Errorf("secrets paths: write: %w", err)
+	}
+
+	for i, sec := range secrets {
+		tg := targets[i]
+		if tg.path == "" {
+			continue
+		}
+		own := func(f *os.File) error { return chown(f, tg.owner.uid, tg.owner.gid) }
+		dir := filepath.Dir(tg.path)
+		if err := makeParents(dir, own); err != nil {
+			return fmt.Errorf("secret %s: write: %w", sec.Name, stepError(err))
+		}
+		mode := os.FileMode(sec.Mode) & fs.ModePerm
+		if mode == 0 {
+			mode = 0o600
+		}
+		if err := replaceFile(dir, filepath.Base(tg.path), sec.Value, mode, own); err != nil {
+			return fmt.Errorf("secret %s: write: %w", sec.Name, err)
+		}
+	}
+	return nil
+}
+
+// readPaths returns the absolute paths listed in the file at path, one per
+// line; a missing file lists none. A line that is not an absolute clean
+// path is skipped, so that no removal ever goes by a relative one.
+func readPaths(path string) ([]string, error) {
+	b, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, line := range strings.Split(string(b), "\n") {
+		if filepath.IsAbs(line) && filepath.Clean(line) == line {
+			out = append(out, line)
+		}
+	}
+	return out, nil
+}
+
+// removeCopy unlinks path, a copy an earlier Setup wrote, when Lstat finds
+// a regular file there, and logs why it left it otherwise. Unlink, unlike
+// os.Remove, never removes a directory that took the file's place.
+func removeCopy(path string, log *slog.Logger) {
+	fi, err := os.Lstat(path)
+	switch {
+	case err != nil:
+		log.Info("secret copy left in place", "path", path, "err", stepError(err))
+	case !fi.Mode().IsRegular():
+		log.Info("secret copy left in place", "path", path, "reason", "not a regular file")
+	default:
+		if err := unix.Unlink(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			log.Warn("secret copy not removed", "path", path, "err", err)
+		}
+	}
+}
+
+// makeParents creates each missing directory of dir, top down, with mode
+// 0700 and the owner own sets on it. A directory that exists, a symlink to
+// one included, is left as it is, whatever its mode and owner.
+func makeParents(dir string, own func(f *os.File) error) error {
+	var missing []string
+	for d := dir; ; d = filepath.Dir(d) {
+		_, err := os.Stat(d)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		missing = append(missing, d)
+		if filepath.Dir(d) == d {
+			break
+		}
+	}
+	for i := len(missing) - 1; i >= 0; i-- {
+		d := missing[i]
+		if err := os.Mkdir(d, 0o700); err != nil {
+			if errors.Is(err, fs.ErrExist) {
+				continue
+			}
+			return err
+		}
+		if err := os.Chmod(d, 0o700); err != nil {
+			return err
+		}
+		if err := chownPath(d, own); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -169,7 +399,9 @@ func chownPath(path string, chown func(f *os.File) error) error {
 }
 
 // replaceFile writes data to dir/name with mode perm and the owner chown
-// sets on the open file, through a temporary file in dir renamed over it.
+// sets on the open file, through a temporary file in dir, flushed with
+// fsync and renamed over it, so that a copy on a disk is never found empty
+// after a crash. The rename replaces a symlink at dir/name, never follows it.
 // An error leaves no temporary file behind and names the failed step
 // without the temporary path, as in "no space left on device" or
 // "chown: operation not permitted".
@@ -192,6 +424,9 @@ func replaceFile(dir, name string, data []byte, perm os.FileMode, chown func(f *
 		return stepError(err)
 	}
 	if err := chown(f); err != nil {
+		return stepError(err)
+	}
+	if err := f.Sync(); err != nil {
 		return stepError(err)
 	}
 	if err := f.Close(); err != nil {
@@ -229,23 +464,24 @@ func statfsTmpfs(dir string) (bool, error) {
 	return st.Type == unix.TMPFS_MAGIC, nil
 }
 
-// lookupIDs resolves name through lookupUser to its numeric uid and gid; a
-// name that does not resolve is "user dev: unknown user".
-func lookupIDs(name string) (uid, gid int, err error) {
+// lookupIDs resolves name through lookupUser to its numeric uid and gid and
+// its home directory; a name that does not resolve is
+// "user dev: unknown user", wrapping errUnknownUser.
+func lookupIDs(name string) (uid, gid int, home string, err error) {
 	u, err := lookupUser(name)
 	if err != nil {
 		if name == "" {
-			return 0, 0, err
+			return 0, 0, "", err
 		}
-		return 0, 0, fmt.Errorf("user %s: unknown user", name)
+		return 0, 0, "", fmt.Errorf("user %s: %w", name, errUnknownUser)
 	}
 	if uid, err = strconv.Atoi(u.Uid); err != nil {
-		return 0, 0, fmt.Errorf("user %s: uid %q: %w", u.Username, u.Uid, err)
+		return 0, 0, "", fmt.Errorf("user %s: uid %q: %w", u.Username, u.Uid, err)
 	}
 	if gid, err = strconv.Atoi(u.Gid); err != nil {
-		return 0, 0, fmt.Errorf("user %s: gid %q: %w", u.Username, u.Gid, err)
+		return 0, 0, "", fmt.Errorf("user %s: gid %q: %w", u.Username, u.Gid, err)
 	}
-	return uid, gid, nil
+	return uid, gid, u.HomeDir, nil
 }
 
 // validSecretName reports whether name is letters, digits and _, not

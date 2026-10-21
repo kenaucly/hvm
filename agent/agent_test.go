@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"strings"
@@ -181,7 +182,7 @@ func serveIdentifier(t *testing.T, ctx context.Context, r agent.Runner, m agent.
 	var hello wire.Hello
 	require.NoError(t, f.Unmarshal(&hello))
 	assert.Equal(t, wire.Protocol, hello.Protocol)
-	assert.Equal(t, 7, hello.Protocol)
+	assert.Equal(t, 8, hello.Protocol)
 	assert.Equal(t, "test", hello.Version)
 	return host, enc, dec, done
 }
@@ -403,6 +404,28 @@ func TestServeRelativeDirIsError(t *testing.T) {
 	expectError(t, dec, `dir must be absolute: "src"`)
 	assert.NoError(t, waitDone(t, done))
 	assert.False(t, r.wasStarted())
+}
+
+func TestServeExecRefusesUnknownHook(t *testing.T) {
+	for _, hook := range []string{"on_stop", "ON_START", " on_start"} {
+		r := newFakeRunner()
+		_, enc, dec, done := session(t, r)
+		sendExec(t, enc, wire.ExecRequest{Argv: []string{"id"}, Hook: hook})
+		expectError(t, dec, fmt.Sprintf("hook %q: unknown name", hook))
+		assert.NoError(t, waitDone(t, done))
+		assert.False(t, r.wasStarted(), hook)
+	}
+	for _, hook := range []string{"on_create", "on_start", "on_secrets"} {
+		r := newFakeRunner()
+		_, enc, dec, done := session(t, r)
+		sendExec(t, enc, wire.ExecRequest{Argv: []string{"id"}, Hook: hook})
+		waitStarted(t, r)
+		assert.Equal(t, hook, r.req.Hook)
+		readCredit(t, dec)
+		r.proc.finish(0)
+		expectExit(t, dec, 0)
+		assert.NoError(t, waitDone(t, done))
+	}
 }
 
 func TestServeDisconnectTerminatesThenKills(t *testing.T) {
@@ -1026,9 +1049,11 @@ func TestServeSetupNilIdentifier(t *testing.T) {
 }
 
 // fakeFreezer records each Freeze and Thaw as "freeze <paths>" or
-// "thaw <paths>" and fails them all with err when it is set.
+// "thaw <paths>", and the now of each Thaw, and fails them all with err
+// when it is set.
 type fakeFreezer struct {
 	calls []string
+	nows  []int64
 	err   error
 }
 
@@ -1037,8 +1062,9 @@ func (z *fakeFreezer) Freeze(paths []string) error {
 	return z.err
 }
 
-func (z *fakeFreezer) Thaw(paths []string) error {
+func (z *fakeFreezer) Thaw(paths []string, now int64) error {
 	z.calls = append(z.calls, "thaw "+strings.Join(paths, " "))
+	z.nows = append(z.nows, now)
 	return z.err
 }
 
@@ -1067,6 +1093,19 @@ func TestServeThawAnswersDone(t *testing.T) {
 	assert.Equal(t, []string{"thaw /home /data"}, z.calls)
 	_, err := dec.Read()
 	assert.ErrorIs(t, err, io.EOF, "the session ends after Done")
+	host.Close()
+	assert.NoError(t, waitDone(t, done))
+}
+
+func TestServeThawPassesNow(t *testing.T) {
+	z := &fakeFreezer{}
+	host, enc, dec, done := serveFreezer(t, context.Background(), nil, nil, nil, z)
+	require.NoError(t, enc.WriteJSON(wire.TypeThaw, wire.Thaw{Paths: []string{"/home"}, Now: 1234567890}))
+
+	f := readFrame(t, dec)
+	assert.Equal(t, wire.TypeDone, f.Type, "payload %q", f.Payload)
+	assert.Equal(t, []string{"thaw /home"}, z.calls)
+	assert.Equal(t, []int64{1234567890}, z.nows)
 	host.Close()
 	assert.NoError(t, waitDone(t, done))
 }

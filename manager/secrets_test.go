@@ -3,6 +3,7 @@ package manager_test
 import (
 	"bytes"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -108,6 +109,39 @@ func TestSetupFromRows(t *testing.T) {
 	w = store.Workspace{DefaultUser: "dev"}
 	assert.Equal(t, wire.Setup{User: "dev", Identity: IdentityOf(w)}, SetupFromRows(w, nil),
 		"no data disk and no rows")
+}
+
+func TestSetupCarriesTargets(t *testing.T) {
+	w := store.Workspace{DefaultUser: "dev"}
+	rows := []store.Secret{
+		{Name: "k", Value: []byte("v"), Path: "~/.k", Owner: "dev", Mode: "0400"},
+		{Name: "m", Value: []byte("w"), Path: "/etc/m", Mode: "640"},
+		{Name: "n", Value: []byte("x")},
+	}
+	assert.Equal(t, []wire.Secret{
+		{Name: "k", Value: []byte("v"), Path: "~/.k", Owner: "dev", Mode: 0o400},
+		{Name: "m", Value: []byte("w"), Path: "/etc/m", Mode: 0o640},
+		{Name: "n", Value: []byte("x")},
+	}, SetupFromRows(w, rows).Secrets)
+
+	// A stored mode that does not parse is a programming error: it is
+	// logged and sent as 0, the defaults.
+	var logs bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	got := SetupFromRows(w, []store.Secret{{Name: "k", Path: "~/.k", Mode: "0x9"}}).Secrets
+	assert.Equal(t, []wire.Secret{{Name: "k", Path: "~/.k"}}, got)
+	assert.Contains(t, logs.String(), `mode=0x9`, logs.String())
+
+	f := newFixture(t)
+	f.withAgent(t, guesttest.Mounting(t, wire.Hello{Protocol: wire.Protocol}))
+	ws := f.create(t, 1000, "demo")
+	list := []api.Secret{{Name: "k", Value: []byte("v"), Path: "~/.k", Owner: "dev", Mode: "0400"}}
+	gotW, err := f.m.SetSecrets(ctx, 1000, "demo", list)
+	require.NoError(t, err)
+	assert.Equal(t, []api.SecretInfo{{Name: "k", Path: "~/.k", Owner: "dev", Mode: "0400"}}, gotW.Secrets)
+	assert.Equal(t, []store.Secret{{Name: "k", Value: []byte("v"), Path: "~/.k", Owner: "dev", Mode: "0400"}}, secretRows(t, f, ws.ID))
 }
 
 func TestSetupCarriesWorkspaceIdentity(t *testing.T) {

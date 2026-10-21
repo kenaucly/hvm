@@ -37,7 +37,7 @@ func loopMount(t *testing.T) string {
 		t.Skipf("mount -o loop: %v: %s", err, out)
 	}
 	t.Cleanup(func() {
-		_ = agent.FSFreezer{}.Thaw([]string{mnt})
+		_ = agent.FSFreezer{}.Thaw([]string{mnt}, 0)
 		if out, err := exec.Command("umount", mnt).CombinedOutput(); err != nil {
 			t.Errorf("umount %s: %v: %s", mnt, err, out)
 		}
@@ -72,12 +72,12 @@ func TestFSFreezerFreezesALoopMount(t *testing.T) {
 	case <-time.After(200 * time.Millisecond):
 	}
 
-	require.NoError(t, fz.Thaw([]string{mnt}))
+	require.NoError(t, fz.Thaw([]string{mnt}, 0))
 	select {
 	case err := <-wrote:
 		assert.NoError(t, err)
 	case <-time.After(5 * time.Second):
 		t.Fatal("the write did not return after the thaw")
 	}
-	assert.NoError(t, fz.Thaw([]string{mnt}), "thawing twice is fine")
+	assert.NoError(t, fz.Thaw([]string{mnt}, 0), "thawing twice is fine")
 }

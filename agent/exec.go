@@ -38,9 +38,9 @@ type ExecRunner struct {
 // in req.Dir (the user's home when empty, or "/" when the home is not a
 // directory), with a fixed environment followed by the variables of the
 // env file, none when it does not exist or when req.User is neither root
-// nor in the file's group, in a process group of its own on
-// pipes or, with req.Pty, in a session of its own on a new pty with TERM
-// set. ctx is not tied to the command: Serve ends it with its own SIGTERM,
+// nor in the file's group, then HVM_HOOK when req.Hook is set, in a
+// process group of its own on pipes or, with req.Pty, in a session of its
+// own on a new pty with TERM set last. ctx is not tied to the command: Serve ends it with its own SIGTERM,
 // SIGKILL sequence.
 func (r ExecRunner) Start(_ context.Context, req wire.ExecRequest) (Process, error) {
 	u, err := lookupUser(req.User)
@@ -89,6 +89,9 @@ func (r ExecRunner) Start(_ context.Context, req wire.ExecRequest) (Process, err
 		"HVM_WORKSPACE=" + hostname,
 	}
 	cmd.Env = append(cmd.Env, secrets...)
+	if req.Hook != "" {
+		cmd.Env = append(cmd.Env, "HVM_HOOK="+req.Hook)
+	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{}
 	if int(uid) != os.Getuid() || int(gid) != os.Getgid() {
 		cmd.SysProcAttr.Credential = &syscall.Credential{

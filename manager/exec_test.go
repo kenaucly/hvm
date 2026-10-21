@@ -134,15 +134,15 @@ func TestExecFillsDefaultUser(t *testing.T) {
 	assert.Equal(t, "nobody", (<-got).User, "a given user is left alone")
 }
 
-// TestExecRefusesProtocolSix pins the refusal of the agent the phase before
-// this one baked: the message carries the number it announced.
-func TestExecRefusesProtocolSix(t *testing.T) {
+// TestExecRefusesProtocolSeven pins the refusal of the agent the phase
+// before this one baked: the message carries the number it announced.
+func TestExecRefusesProtocolSeven(t *testing.T) {
 	f := newFixture(t)
 	f.running(t, 1000, "demo")
-	f.withAgent(t, guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: 6}, nil))) // swap after start
+	f.withAgent(t, guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: 7}, nil))) // swap after start
 	_, err := f.m.Exec(ctx, 1000, "demo", wire.ExecRequest{Argv: []string{"id"}})
 	assert.ErrorIs(t, err, guest.ErrProtocol)
-	assert.ErrorContains(t, err, "protocol 6 not supported; run hvm rebuild")
+	assert.ErrorContains(t, err, "protocol 7 not supported; run hvm rebuild")
 }
 
 func TestExecProtocolMismatchIsErrGuest(t *testing.T) {

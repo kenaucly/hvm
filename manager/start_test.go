@@ -172,13 +172,13 @@ func TestStartWaitsForLateSSHD(t *testing.T) {
 func TestStartFailsAtOnceOnProtocolMismatch(t *testing.T) {
 	f := newFixture(t)
 	ShortenAgentTimeout(t, 5*time.Second)
-	f.withAgent(t, guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: 1}, nil)))
+	f.withAgent(t, guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: 7}, nil)))
 	w := f.create(t, 1000, "demo")
 	f.r.show = []string{showActive}
 	f.r.afterKill = showKilled
 	start := time.Now()
 	_, err := f.m.Start(ctx, 1000, "demo")
-	require.EqualError(t, err, "agent: protocol 1 not supported; run hvm rebuild")
+	require.EqualError(t, err, "agent: protocol 7 not supported; run hvm rebuild")
 	assert.Less(t, time.Since(start), 2*time.Second)
 	row, _ := f.st.GetByID(ctx, w.ID)
 	assert.Equal(t, "stopped", row.State)
@@ -734,6 +734,9 @@ func TestStartResumesSuspended(t *testing.T) {
 
 	assert.Equal(t, []wire.Type{wire.TypeFreeze, wire.TypeThaw, wire.TypeSetup, wire.TypeConnect}, tail(f.agent.Requests(), 4))
 	assert.Len(t, f.agent.Setups(), setups+1, "a setup is sent at every start")
+	thaws := f.agent.Thaws()
+	require.NotEmpty(t, thaws)
+	assert.InDelta(t, time.Now().UnixNano(), thaws[len(thaws)-1].Now, float64(time.Minute), "the thaw carries the host's time")
 }
 
 func TestStartResumeOmitsClockRealtimeWithoutTSC(t *testing.T) {

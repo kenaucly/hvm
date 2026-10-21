@@ -2,6 +2,7 @@ package agent
 
 import (
 	"io"
+	"log/slog"
 	"os"
 	"testing"
 	"time"
@@ -20,11 +21,15 @@ func NewLabelMounter(resolve func(label string) (string, error), mountinfo func(
 	return LabelMounter{resolve: resolve, mountinfo: mountinfo, mount: mount}
 }
 
-// NewRunSecrets returns a RunSecrets under root using isTmpfs, lookup and
-// chown in place of the real ones; nil keeps the real one.
-func NewRunSecrets(root string, isTmpfs func(dir string) (bool, error), lookup func(user string) (uid, gid int, err error), chown func(f *os.File, uid, gid int) error) RunSecrets {
-	return RunSecrets{Root: root, isTmpfs: isTmpfs, lookup: lookup, chown: chown}
+// NewRunSecrets returns a RunSecrets under root using isTmpfs, lookup,
+// chown and log in place of the real ones; nil keeps the real one.
+func NewRunSecrets(root string, isTmpfs func(dir string) (bool, error), lookup func(user string) (uid, gid int, home string, err error), chown func(f *os.File, uid, gid int) error, log *slog.Logger) RunSecrets {
+	return RunSecrets{Root: root, isTmpfs: isTmpfs, lookup: lookup, chown: chown, log: log}
 }
+
+// ErrUnknownUser is what the lookup of RunSecrets wraps for a user the
+// guest does not have.
+var ErrUnknownUser = errUnknownUser
 
 // StatfsTmpfs is the real isTmpfs of RunSecrets.
 var StatfsTmpfs = statfsTmpfs
@@ -32,10 +37,10 @@ var StatfsTmpfs = statfsTmpfs
 // OpenPty is the pty opener of ExecRunner.
 var OpenPty = openPty
 
-// NewFSFreezer returns an FSFreezer using sync and ioctl in place of the
-// real ones; nil keeps the real one.
-func NewFSFreezer(sync func(), ioctl func(path string, req uint) error) FSFreezer {
-	return FSFreezer{sync: sync, ioctl: ioctl}
+// NewFSFreezer returns an FSFreezer using sync, ioctl, now, settime and log
+// in place of the real ones; nil keeps the real one.
+func NewFSFreezer(sync func(), ioctl func(path string, req uint) error, now func() int64, settime func(ns int64) error, log *slog.Logger) FSFreezer {
+	return FSFreezer{sync: sync, ioctl: ioctl, now: now, settime: settime, log: log}
 }
 
 // NewOSIdentifier returns an OSIdentifier over root using kernelHostname

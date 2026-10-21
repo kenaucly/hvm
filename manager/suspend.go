@@ -227,9 +227,11 @@ func freezeRequest(w store.Workspace) wire.Freeze {
 	return wire.Freeze{Paths: dataPaths(w)}
 }
 
-// thawRequest builds the Thaw that undoes freezeRequest(w).
+// thawRequest builds the Thaw that undoes freezeRequest(w), with the host's
+// time now, so that a guest whose clock stood still while it was paused or
+// suspended steps it forward.
 func thawRequest(w store.Workspace) wire.Thaw {
-	return wire.Thaw{Paths: dataPaths(w)}
+	return wire.Thaw{Paths: dataPaths(w), Now: time.Now().UnixNano()}
 }
 
 // dataPaths returns w's data mount path as a list, nil when w has no data

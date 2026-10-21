@@ -196,12 +196,13 @@ func isZeroIdentity(id wire.Identity) bool {
 	return id.Hostname == "" && len(id.DNS) == 0
 }
 
-// serveFreeze answers the Freeze or Thaw f through fz: Done once every path
-// is done, else Error with why.
+// serveFreeze answers the Freeze or Thaw f through fz, a Thaw passing on
+// its Now: Done once every path is done, else Error with why.
 func serveFreeze(enc *wire.Encoder, f wire.Frame, fz Freezer) error {
 	what := f.Type.String()
 	var (
 		paths []string
+		now   int64
 		err   error
 	)
 	if f.Type == wire.TypeFreeze {
@@ -211,7 +212,7 @@ func serveFreeze(enc *wire.Encoder, f wire.Frame, fz Freezer) error {
 	} else {
 		var req wire.Thaw
 		err = f.Unmarshal(&req)
-		paths = req.Paths
+		paths, now = req.Paths, req.Now
 	}
 	if err != nil {
 		_ = sendError(enc, "bad "+what+" request: "+err.Error())
@@ -225,11 +226,11 @@ func serveFreeze(enc *wire.Encoder, f wire.Frame, fz Freezer) error {
 	if fz == nil {
 		return sendError(enc, "no freezer")
 	}
-	run := fz.Freeze
+	run := func() error { return fz.Freeze(paths) }
 	if f.Type == wire.TypeThaw {
-		run = fz.Thaw
+		run = func() error { return fz.Thaw(paths, now) }
 	}
-	if err := run(paths); err != nil {
+	if err := run(); err != nil {
 		return sendError(enc, err.Error())
 	}
 	if err := enc.Write(wire.Frame{Type: wire.TypeDone}); err != nil {
@@ -268,6 +269,11 @@ func checkRequest(req wire.ExecRequest) string {
 	}
 	if req.Dir != "" && !filepath.IsAbs(req.Dir) {
 		return fmt.Sprintf("dir must be absolute: %q", req.Dir)
+	}
+	switch req.Hook {
+	case "", "on_create", "on_start", "on_secrets":
+	default:
+		return fmt.Sprintf("hook %q: unknown name", req.Hook)
 	}
 	return ""
 }

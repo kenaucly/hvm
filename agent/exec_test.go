@@ -159,6 +159,46 @@ func TestExecRunnerEnvFileOrder(t *testing.T) {
 	assert.Equal(t, []string{"PATH", "HOME", "USER", "LANG", "HVM_WORKSPACE", "A", "B", "TERM"}, keys)
 }
 
+// envKeys runs env through r for req and returns the variable names it
+// printed, in order, without the ones the shell or env add.
+func envKeys(t *testing.T, r agent.ExecRunner, req wire.ExecRequest) []string {
+	t.Helper()
+	req.Argv, req.User = []string{"env"}, self(t)
+	p, err := r.Start(context.Background(), req)
+	require.NoError(t, err)
+	out, _ := io.ReadAll(p.Stdout())
+	_, _ = p.Wait()
+	var keys []string
+	for _, line := range strings.Split(strings.TrimSpace(strings.ReplaceAll(string(out), "\r\n", "\n")), "\n") {
+		key, _, _ := strings.Cut(line, "=")
+		keys = append(keys, key)
+	}
+	return keys
+}
+
+// TestExecRunnerHookVariable pins HVM_HOOK: after the env file's variables
+// and before TERM, and only when the request names a hook.
+func TestExecRunnerHookVariable(t *testing.T) {
+	envFile := filepath.Join(t.TempDir(), "env")
+	require.NoError(t, os.WriteFile(envFile, []byte(agent.EnvLine("A", []byte("1"))), 0o400))
+	r := agent.ExecRunner{Hostname: "ws", EnvFile: envFile}
+
+	assert.Equal(t, []string{"PATH", "HOME", "USER", "LANG", "HVM_WORKSPACE", "A", "HVM_HOOK"},
+		envKeys(t, r, wire.ExecRequest{Hook: "on_start"}))
+	assert.Equal(t, []string{"PATH", "HOME", "USER", "LANG", "HVM_WORKSPACE", "A"},
+		envKeys(t, r, wire.ExecRequest{}), "no hook, no variable")
+
+	p, err := r.Start(context.Background(), wire.ExecRequest{Argv: []string{"sh", "-c", "echo $HVM_HOOK"}, User: self(t), Hook: "on_create"})
+	require.NoError(t, err)
+	res := collect(t, p)
+	require.NoError(t, res.err)
+	assert.Equal(t, "on_create\n", res.stdout)
+
+	needPty(t)
+	assert.Equal(t, []string{"PATH", "HOME", "USER", "LANG", "HVM_WORKSPACE", "A", "HVM_HOOK", "TERM"},
+		envKeys(t, r, wire.ExecRequest{Hook: "on_start", Pty: true}))
+}
+
 // TestExecRunnerHostnameFromIdentifier pins that HVM_WORKSPACE follows the
 // Identifier, so an exec after a rename sees the applied name.
 func TestExecRunnerHostnameFromIdentifier(t *testing.T) {
