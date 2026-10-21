@@ -11,6 +11,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/kenaucly/hvm/api"
 )
 
 var ctx = context.Background()
@@ -48,7 +50,7 @@ func TestOpenMigratesAndIsIdempotent(t *testing.T) {
 	require.NoError(t, err)
 	v, err := s.schemaVersion(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, 6, v)
+	assert.Equal(t, 7, v)
 	var mode string
 	require.NoError(t, s.db.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&mode))
 	assert.Equal(t, "wal", mode)
@@ -180,7 +182,7 @@ func TestMigrationAddsDefaultUser(t *testing.T) {
 	defer s.Close()
 	v, err := s.schemaVersion(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, 6, v)
+	assert.Equal(t, 7, v)
 	w, err := s.GetByID(ctx, "abc")
 	require.NoError(t, err)
 	assert.Equal(t, "", w.DefaultUser, "existing rows have no default user")
@@ -222,7 +224,7 @@ func TestMigrationAddsDataDisk(t *testing.T) {
 	defer s.Close()
 	v, err := s.schemaVersion(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, 6, v)
+	assert.Equal(t, 7, v)
 	w, err := s.Get(ctx, 1000, "old")
 	require.NoError(t, err)
 	assert.Equal(t, "", w.DataMount, "existing rows have no data disk")
@@ -279,7 +281,7 @@ func TestMigrationAddsSecrets(t *testing.T) {
 	defer s.Close()
 	v, err := s.schemaVersion(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, 6, v)
+	assert.Equal(t, 7, v)
 	w, err := s.Get(ctx, 1000, "old")
 	require.NoError(t, err)
 	assert.Equal(t, "abc", w.ID)
@@ -388,7 +390,7 @@ func TestMigrationAddsSnapshot(t *testing.T) {
 	defer s.Close()
 	v, err := s.schemaVersion(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, 6, v)
+	assert.Equal(t, 7, v)
 	w, err := s.Get(ctx, 1000, "old")
 	require.NoError(t, err)
 	assert.Equal(t, "abc", w.ID)
@@ -462,7 +464,7 @@ func TestMigrationAddsSnapshots(t *testing.T) {
 	defer s.Close()
 	v, err := s.schemaVersion(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, 6, v)
+	assert.Equal(t, 7, v)
 	w, err := s.Get(ctx, 1000, "old")
 	require.NoError(t, err)
 	assert.Equal(t, "abc", w.ID)
@@ -485,4 +487,125 @@ func TestSnapshottingStateListsAsNotStopped(t *testing.T) {
 	ns, err := s.NotStopped(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, []string{a.ID}, ids(ns))
+}
+
+func TestMigrationAddsHooksAndTargets(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hvm.db")
+	db, err := sql.Open("sqlite", path)
+	require.NoError(t, err)
+	for _, m := range migrations[:6] {
+		_, err = db.ExecContext(ctx, m)
+		require.NoError(t, err)
+	}
+	for _, stmt := range []string{
+		"INSERT INTO schema_version (version) VALUES (6)",
+		`INSERT INTO workspaces (id, name, owner_uid, idx, state, last_error, vcpus, memory_mib, disk_gib,
+		dns, image_tag, firecracker_version, kernel_path, created_at, updated_at, default_user, data_mount, data_gib,
+		snapshot_firecracker, snapshot_kernel)
+		VALUES ('abc', 'old', 1000, 0, 'stopped', '', 2, 2048, 10, '["1.1.1.1"]', 'hvm/1000/old', 'v', '/k', '2026-10-21T00:00:00Z', '2026-10-21T00:00:00Z', 'dev', '/home', 20, '', '')`,
+		"INSERT INTO secrets (workspace_id, name, export, value) VALUES ('abc', 'TOKEN', 1, x'74')",
+		`INSERT INTO snapshots (id, owner_uid, label, source, state, vcpus, memory_mib, disk_gib,
+		dns, data_mount, data_gib, default_user, created_at)
+		VALUES ('def', 1000, 'clean', 'old', 'ready', 2, 2048, 10, '["1.1.1.1"]', '/home', 20, 'dev', '2026-10-21T00:00:00Z')`,
+		"INSERT INTO snapshot_secrets (snapshot_id, name, export, value) VALUES ('def', 'TOKEN', 1, x'74')",
+	} {
+		_, err = db.ExecContext(ctx, stmt)
+		require.NoError(t, err)
+	}
+	require.NoError(t, db.Close())
+
+	s, err := Open(path)
+	require.NoError(t, err)
+	defer s.Close()
+	v, err := s.schemaVersion(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 7, v)
+	w, err := s.Get(ctx, 1000, "old")
+	require.NoError(t, err)
+	assert.True(t, w.Hooks.IsZero())
+	assert.False(t, w.CreatePending)
+	sec, err := s.Secrets(ctx, w.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []Secret{{Name: "TOKEN", Export: true, Value: []byte("t")}}, sec)
+	sn, err := s.GetSnapshot(ctx, 1000, "clean")
+	require.NoError(t, err)
+	assert.True(t, sn.Hooks.IsZero())
+	assert.False(t, sn.CreatePending)
+	sec, err = s.SnapshotSecrets(ctx, sn.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []Secret{{Name: "TOKEN", Export: true, Value: []byte("t")}}, sec)
+}
+
+func TestHooksAndCreatePendingRoundTrip(t *testing.T) {
+	s := open(t)
+	d := demo("demo", 1000)
+	d.Hooks = api.Hooks{OnCreate: []string{"a"}}
+	d.CreatePending = true
+	w, err := s.Create(ctx, d, nil)
+	require.NoError(t, err)
+	got, err := s.GetByID(ctx, w.ID)
+	require.NoError(t, err)
+	assert.Equal(t, w, got)
+	assert.Equal(t, api.Hooks{OnCreate: []string{"a"}}, got.Hooks)
+	assert.True(t, got.CreatePending)
+	var raw string
+	require.NoError(t, s.db.QueryRowContext(ctx, "SELECT hooks FROM workspaces WHERE id = ?", w.ID).Scan(&raw))
+	assert.JSONEq(t, `{"on_create":["a"]}`, raw)
+
+	other := api.Hooks{OnStart: []string{"b", "c"}, OnSecrets: []string{"d"}}
+	require.NoError(t, s.UpdateSpec(ctx, w.ID, SpecUpdate{VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10, Hooks: other}))
+	got, err = s.GetByID(ctx, w.ID)
+	require.NoError(t, err)
+	assert.Equal(t, other, got.Hooks)
+	assert.True(t, got.CreatePending, "UpdateSpec leaves create_pending")
+
+	before := got.UpdatedAt
+	require.NoError(t, s.SetCreatePending(ctx, w.ID, false))
+	got, err = s.GetByID(ctx, w.ID)
+	require.NoError(t, err)
+	assert.False(t, got.CreatePending)
+	assert.True(t, got.UpdatedAt.After(before))
+	require.NoError(t, s.SetCreatePending(ctx, w.ID, true))
+	got, err = s.GetByID(ctx, w.ID)
+	require.NoError(t, err)
+	assert.True(t, got.CreatePending)
+	assert.ErrorIs(t, s.SetCreatePending(ctx, "nope", false), ErrNotFound)
+
+	require.NoError(t, s.UpdateSpec(ctx, w.ID, SpecUpdate{VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10}))
+	got, err = s.GetByID(ctx, w.ID)
+	require.NoError(t, err)
+	assert.True(t, got.Hooks.IsZero())
+	require.NoError(t, s.db.QueryRowContext(ctx, "SELECT hooks FROM workspaces WHERE id = ?", w.ID).Scan(&raw))
+	assert.Empty(t, raw, "zero hooks are stored as an empty string")
+
+	plain, err := s.Create(ctx, demo("plain", 1000), nil)
+	require.NoError(t, err)
+	got, err = s.GetByID(ctx, plain.ID)
+	require.NoError(t, err)
+	assert.True(t, got.Hooks.IsZero())
+	assert.False(t, got.CreatePending)
+
+	_, err = s.db.ExecContext(ctx, "UPDATE workspaces SET hooks = '{' WHERE id = ?", w.ID)
+	require.NoError(t, err)
+	_, err = s.GetByID(ctx, w.ID)
+	assert.ErrorContains(t, err, "workspace "+w.ID+" hooks")
+}
+
+func TestSecretsTargetRoundTrip(t *testing.T) {
+	s := open(t)
+	secrets := []Secret{
+		{Name: "CERT", Value: []byte("pem"), Path: "/etc/ssl/cert.pem", Owner: "dev:dev", Mode: "0640"},
+		{Name: "TOKEN", Export: true, Value: []byte("t0k")},
+	}
+	w, err := s.Create(ctx, demo("demo", 1000), secrets)
+	require.NoError(t, err)
+	got, err := s.Secrets(ctx, w.ID)
+	require.NoError(t, err)
+	assert.Equal(t, secrets, got)
+
+	replaced := []Secret{{Name: "KEY", Value: []byte("k"), Path: "/home/dev/.key", Owner: "dev", Mode: "600"}}
+	require.NoError(t, s.ReplaceSecrets(ctx, w.ID, replaced))
+	got, err = s.Secrets(ctx, w.ID)
+	require.NoError(t, err)
+	assert.Equal(t, replaced, got)
 }

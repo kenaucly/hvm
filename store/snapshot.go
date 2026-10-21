@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/kenaucly/hvm/api"
 )
 
 // Snapshot is one persisted labelled snapshot: the spec, default user and
@@ -22,22 +24,31 @@ type Snapshot struct {
 	DataGiB                   int
 	DefaultUser               string
 	CreatedAt                 time.Time // UTC
+	Hooks                     api.Hooks // stored as JSON, "" when zero
+	// CreatePending carries the workspace's flag that the on_create hook
+	// still has to run for the root disk.
+	CreatePending bool
 }
 
 // snapshotColumns lists the snapshots columns in the order scanSnapshot
 // reads them.
 const snapshotColumns = `id, owner_uid, label, source, state, vcpus, memory_mib, disk_gib,
-	dns, data_mount, data_gib, default_user, created_at`
+	dns, data_mount, data_gib, default_user, created_at, hooks, create_pending`
 
 // CreateSnapshot inserts sn in state "creating" with a fresh id and its
-// secrets in one transaction, or returns ErrSnapshotExists when the owner
-// has the label, and returns the stored record.
+// secrets in one transaction, writing its Hooks and CreatePending as given,
+// or returns ErrSnapshotExists when the owner has the label, and returns the
+// stored record.
 func (s *Store) CreateSnapshot(ctx context.Context, sn Snapshot, secrets []Secret) (Snapshot, error) {
 	id, err := newID()
 	if err != nil {
 		return Snapshot{}, err
 	}
 	dns, err := json.Marshal(sn.DNS)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	hooks, err := hooksJSON(sn.Hooks)
 	if err != nil {
 		return Snapshot{}, err
 	}
@@ -55,9 +66,9 @@ func (s *Store) CreateSnapshot(ctx context.Context, sn Snapshot, secrets []Secre
 		return Snapshot{}, ErrSnapshotExists
 	}
 	sn.ID, sn.State, sn.CreatedAt = id, SnapshotStateCreating, time.Now().UTC().Round(0)
-	if _, err := tx.ExecContext(ctx, "INSERT INTO snapshots ("+snapshotColumns+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+	if _, err := tx.ExecContext(ctx, "INSERT INTO snapshots ("+snapshotColumns+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
 		sn.ID, sn.OwnerUID, sn.Label, sn.Source, sn.State, sn.VCPUs, sn.MemoryMiB, sn.DiskGiB,
-		string(dns), sn.DataMount, sn.DataGiB, sn.DefaultUser, stamp(sn.CreatedAt)); err != nil {
+		string(dns), sn.DataMount, sn.DataGiB, sn.DefaultUser, stamp(sn.CreatedAt), hooks, sn.CreatePending); err != nil {
 		return Snapshot{}, err
 	}
 	if err := insertSecrets(ctx, tx, "snapshot_secrets", "snapshot_id", sn.ID, secrets); err != nil {
@@ -130,9 +141,9 @@ func snapshotNotFound(err error) error {
 // ErrSnapshotNotFound.
 func scanSnapshot(r scanner) (Snapshot, error) {
 	var sn Snapshot
-	var dns, created string
+	var dns, created, hooks string
 	err := r.Scan(&sn.ID, &sn.OwnerUID, &sn.Label, &sn.Source, &sn.State, &sn.VCPUs, &sn.MemoryMiB, &sn.DiskGiB,
-		&dns, &sn.DataMount, &sn.DataGiB, &sn.DefaultUser, &created)
+		&dns, &sn.DataMount, &sn.DataGiB, &sn.DefaultUser, &created, &hooks, &sn.CreatePending)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Snapshot{}, ErrSnapshotNotFound
 	}
@@ -143,6 +154,9 @@ func scanSnapshot(r scanner) (Snapshot, error) {
 		if err := json.Unmarshal([]byte(dns), &sn.DNS); err != nil {
 			return Snapshot{}, fmt.Errorf("snapshot %s dns: %w", sn.ID, err)
 		}
+	}
+	if sn.Hooks, err = parseHooks(hooks); err != nil {
+		return Snapshot{}, fmt.Errorf("snapshot %s hooks: %w", sn.ID, err)
 	}
 	sn.CreatedAt, err = time.Parse(time.RFC3339Nano, created)
 	return sn, err

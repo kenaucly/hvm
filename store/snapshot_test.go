@@ -7,6 +7,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/kenaucly/hvm/api"
 )
 
 func demoSnapshot(label string, owner int) Snapshot {
@@ -25,9 +27,12 @@ func TestSnapshotRoundTrip(t *testing.T) {
 	s := open(t)
 	secrets := []Secret{
 		{Name: "TOKEN", Export: true, Value: []byte("t0k")},
-		{Name: "API_KEY", Value: []byte("k3y")},
+		{Name: "API_KEY", Value: []byte("k3y"), Path: "/etc/app/key", Owner: "dev", Mode: "0600"},
 	}
-	sn, err := s.CreateSnapshot(ctx, demoSnapshot("clean", 1000), secrets)
+	in := demoSnapshot("clean", 1000)
+	in.Hooks = api.Hooks{OnCreate: []string{"make setup"}, OnStart: []string{"make serve"}}
+	in.CreatePending = true
+	sn, err := s.CreateSnapshot(ctx, in, secrets)
 	require.NoError(t, err)
 	assert.Equal(t, SnapshotStateCreating, sn.State)
 	assert.Regexp(t, regexp.MustCompile(`^[0-9a-f]{12}$`), sn.ID)
@@ -42,11 +47,13 @@ func TestSnapshotRoundTrip(t *testing.T) {
 	assert.Equal(t, "/home", got.DataMount)
 	assert.Equal(t, 20, got.DataGiB)
 	assert.Equal(t, "dev", got.DefaultUser)
+	assert.Equal(t, in.Hooks, got.Hooks)
+	assert.True(t, got.CreatePending)
 
 	sec, err := s.SnapshotSecrets(ctx, sn.ID)
 	require.NoError(t, err)
 	assert.Equal(t, []Secret{
-		{Name: "API_KEY", Value: []byte("k3y")},
+		{Name: "API_KEY", Value: []byte("k3y"), Path: "/etc/app/key", Owner: "dev", Mode: "0600"},
 		{Name: "TOKEN", Export: true, Value: []byte("t0k")},
 	}, sec)
 
@@ -60,6 +67,8 @@ func TestSnapshotRoundTrip(t *testing.T) {
 	list, err := s.ListSnapshots(ctx, 1000, false)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"alpha", "clean"}, labels(list))
+	assert.True(t, list[0].Hooks.IsZero())
+	assert.False(t, list[0].CreatePending)
 
 	require.NoError(t, s.DeleteSnapshot(ctx, sn.ID))
 	_, err = s.GetSnapshot(ctx, 1000, "clean")

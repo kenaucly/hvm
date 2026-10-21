@@ -34,6 +34,16 @@ CREATE TABLE snapshot_secrets (
     snapshot_id TEXT NOT NULL REFERENCES snapshots(id) ON DELETE CASCADE,
     name TEXT NOT NULL, export INTEGER NOT NULL, value BLOB NOT NULL,
     PRIMARY KEY (snapshot_id, name));`,
+	`ALTER TABLE workspaces ADD COLUMN hooks TEXT NOT NULL DEFAULT '';
+ALTER TABLE workspaces ADD COLUMN create_pending INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE snapshots ADD COLUMN hooks TEXT NOT NULL DEFAULT '';
+ALTER TABLE snapshots ADD COLUMN create_pending INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE secrets ADD COLUMN path TEXT NOT NULL DEFAULT '';
+ALTER TABLE secrets ADD COLUMN owner TEXT NOT NULL DEFAULT '';
+ALTER TABLE secrets ADD COLUMN mode TEXT NOT NULL DEFAULT '';
+ALTER TABLE snapshot_secrets ADD COLUMN path TEXT NOT NULL DEFAULT '';
+ALTER TABLE snapshot_secrets ADD COLUMN owner TEXT NOT NULL DEFAULT '';
+ALTER TABLE snapshot_secrets ADD COLUMN mode TEXT NOT NULL DEFAULT '';`,
 }
 
 // migrate applies every migration newer than the database's schema version,

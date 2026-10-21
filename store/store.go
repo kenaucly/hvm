@@ -15,6 +15,7 @@ import (
 
 	_ "modernc.org/sqlite" // registers the "sqlite" database/sql driver
 
+	"github.com/kenaucly/hvm/api"
 	"github.com/kenaucly/hvm/network"
 )
 
@@ -72,6 +73,10 @@ type Workspace struct {
 	// and host kernel release that took the workspace's snapshot, "" when
 	// it has none.
 	SnapshotFirecracker, SnapshotKernel string
+	Hooks                               api.Hooks // stored as JSON, "" when zero
+	// CreatePending says the on_create hook still has to run for this
+	// root disk.
+	CreatePending bool
 }
 
 // SpecUpdate is what a rebuild or resize writes back.
@@ -81,6 +86,7 @@ type SpecUpdate struct {
 	DataMount                 string
 	DataGiB                   int
 	DefaultUser               string
+	Hooks                     api.Hooks
 }
 
 // Secret is one stored secret of a workspace. An empty value is stored as
@@ -90,6 +96,9 @@ type Secret struct {
 	Name   string
 	Export bool
 	Value  []byte
+	// Path, Owner and Mode place the secret as a file in the guest, ""
+	// when not declared; Mode is the octal string as declared.
+	Path, Owner, Mode string
 }
 
 // Store is the workspace database.
@@ -101,7 +110,7 @@ type Store struct {
 // columns lists the workspaces columns in the order scan reads them.
 const columns = `id, name, owner_uid, idx, state, last_error, vcpus, memory_mib, disk_gib,
 	dns, image_tag, firecracker_version, kernel_path, created_at, updated_at, default_user, data_mount, data_gib,
-	snapshot_firecracker, snapshot_kernel`
+	snapshot_firecracker, snapshot_kernel, hooks, create_pending`
 
 // Open opens the database at path, creating it with mode 0600 if needed,
 // and migrates it to the current schema.
@@ -230,10 +239,14 @@ func insert(ctx context.Context, tx *sql.Tx, w Workspace) error {
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, "INSERT INTO workspaces ("+columns+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+	hooks, err := hooksJSON(w.Hooks)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, "INSERT INTO workspaces ("+columns+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
 		w.ID, w.Name, w.OwnerUID, w.Idx, w.State, w.LastError, w.VCPUs, w.MemoryMiB, w.DiskGiB,
 		string(dns), w.ImageTag, w.FirecrackerVersion, w.KernelPath, stamp(w.CreatedAt), stamp(w.UpdatedAt), w.DefaultUser,
-		w.DataMount, w.DataGiB, w.SnapshotFirecracker, w.SnapshotKernel)
+		w.DataMount, w.DataGiB, w.SnapshotFirecracker, w.SnapshotKernel, hooks, w.CreatePending)
 	return err
 }
 
@@ -249,8 +262,9 @@ func insertSecrets(ctx context.Context, tx *sql.Tx, table, column, id string, se
 		if value == nil {
 			value = []byte{}
 		}
-		if _, err := tx.ExecContext(ctx, "INSERT INTO "+table+" ("+column+", name, export, value) VALUES (?,?,?,?)",
-			id, sec.Name, export, value); err != nil {
+		if _, err := tx.ExecContext(ctx,
+			"INSERT INTO "+table+" ("+column+", name, export, value, path, owner, mode) VALUES (?,?,?,?,?,?,?)",
+			id, sec.Name, export, value, sec.Path, sec.Owner, sec.Mode); err != nil {
 			return fmt.Errorf("secret %s: %w", sec.Name, err)
 		}
 	}
@@ -294,7 +308,7 @@ func (s *Store) Secrets(ctx context.Context, id string) ([]Secret, error) {
 // querySecrets returns the rows of table whose column is id in name order,
 // an empty slice when there are none.
 func (s *Store) querySecrets(ctx context.Context, table, column, id string) ([]Secret, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT name, export, value FROM "+table+" WHERE "+column+" = ? ORDER BY name", id)
+	rows, err := s.db.QueryContext(ctx, "SELECT name, export, value, path, owner, mode FROM "+table+" WHERE "+column+" = ? ORDER BY name", id)
 	if err != nil {
 		return nil, err
 	}
@@ -303,7 +317,7 @@ func (s *Store) querySecrets(ctx context.Context, table, column, id string) ([]S
 	for rows.Next() {
 		var sec Secret
 		var export int
-		if err := rows.Scan(&sec.Name, &export, &sec.Value); err != nil {
+		if err := rows.Scan(&sec.Name, &export, &sec.Value, &sec.Path, &sec.Owner, &sec.Mode); err != nil {
 			return nil, err
 		}
 		sec.Export = export != 0
@@ -361,16 +375,27 @@ func (s *Store) SetSnapshot(ctx context.Context, id, firecracker, kernel string)
 		firecracker, kernel, stamp(time.Now()), id)
 }
 
+// SetCreatePending records whether the on_create hook still has to run for
+// the workspace's root disk and bumps its updated_at, or returns ErrNotFound.
+func (s *Store) SetCreatePending(ctx context.Context, id string, pending bool) error {
+	return s.exec(ctx, "UPDATE workspaces SET create_pending = ?, updated_at = ? WHERE id = ?",
+		pending, stamp(time.Now()), id)
+}
+
 // UpdateSpec writes u to workspace id and bumps its updated_at, or returns
-// ErrNotFound.
+// ErrNotFound. It leaves create_pending alone.
 func (s *Store) UpdateSpec(ctx context.Context, id string, u SpecUpdate) error {
 	dns, err := json.Marshal(u.DNS)
 	if err != nil {
 		return err
 	}
+	hooks, err := hooksJSON(u.Hooks)
+	if err != nil {
+		return err
+	}
 	return s.exec(ctx, `UPDATE workspaces SET vcpus = ?, memory_mib = ?, disk_gib = ?, dns = ?,
-		data_mount = ?, data_gib = ?, default_user = ?, updated_at = ? WHERE id = ?`,
-		u.VCPUs, u.MemoryMiB, u.DiskGiB, string(dns), u.DataMount, u.DataGiB, u.DefaultUser, stamp(time.Now()), id)
+		data_mount = ?, data_gib = ?, default_user = ?, hooks = ?, updated_at = ? WHERE id = ?`,
+		u.VCPUs, u.MemoryMiB, u.DiskGiB, string(dns), u.DataMount, u.DataGiB, u.DefaultUser, hooks, stamp(time.Now()), id)
 }
 
 // Delete removes the workspace with id, or returns ErrNotFound.
@@ -419,10 +444,10 @@ type scanner interface{ Scan(dest ...any) error }
 func scan(r scanner) (Workspace, error) {
 	var w Workspace
 	var dns sql.NullString
-	var created, updated string
+	var created, updated, hooks string
 	err := r.Scan(&w.ID, &w.Name, &w.OwnerUID, &w.Idx, &w.State, &w.LastError, &w.VCPUs, &w.MemoryMiB, &w.DiskGiB,
 		&dns, &w.ImageTag, &w.FirecrackerVersion, &w.KernelPath, &created, &updated, &w.DefaultUser,
-		&w.DataMount, &w.DataGiB, &w.SnapshotFirecracker, &w.SnapshotKernel)
+		&w.DataMount, &w.DataGiB, &w.SnapshotFirecracker, &w.SnapshotKernel, &hooks, &w.CreatePending)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Workspace{}, ErrNotFound
 	}
@@ -434,6 +459,9 @@ func scan(r scanner) (Workspace, error) {
 			return Workspace{}, fmt.Errorf("workspace %s dns: %w", w.ID, err)
 		}
 	}
+	if w.Hooks, err = parseHooks(hooks); err != nil {
+		return Workspace{}, fmt.Errorf("workspace %s hooks: %w", w.ID, err)
+	}
 	if w.CreatedAt, err = time.Parse(time.RFC3339Nano, created); err != nil {
 		return Workspace{}, err
 	}
@@ -443,3 +471,22 @@ func scan(r scanner) (Workspace, error) {
 
 // stamp formats t as UTC RFC 3339 with nanoseconds.
 func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
+
+// hooksJSON returns the stored form of h: its JSON, or "" when h is zero.
+func hooksJSON(h api.Hooks) (string, error) {
+	if h.IsZero() {
+		return "", nil
+	}
+	b, err := json.Marshal(h)
+	return string(b), err
+}
+
+// parseHooks reads the stored form of hooks back, the zero value for "".
+func parseHooks(s string) (api.Hooks, error) {
+	var h api.Hooks
+	if s == "" {
+		return h, nil
+	}
+	err := json.Unmarshal([]byte(s), &h)
+	return h, err
+}
