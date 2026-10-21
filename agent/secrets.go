@@ -17,10 +17,14 @@ import (
 
 // secretsRoot is where RunSecrets writes by default, and defaultEnvFile the
 // env file under it that ExecRunner reads back. /run is a tmpfs under
-// systemd, so a secret never reaches the root disk.
+// systemd, so a secret never reaches the root disk. recordFile is where
+// RunSecrets records the copies it wrote at the secrets' paths by default:
+// on the root disk, so that a copy dropped while the workspace is stopped,
+// or in a snapshot it was cloned from, is still known at the next Setup.
 const (
 	secretsRoot    = "/run/hvm"
 	defaultEnvFile = secretsRoot + "/env"
+	recordFile     = "/var/lib/hvm/paths"
 )
 
 // errNotTmpfs is WriteSecrets' answer when Root's parent is not a tmpfs.
@@ -43,9 +47,11 @@ type SecretWriter interface {
 // RunSecrets is the real SecretWriter under Root, default /run/hvm. Its zero
 // value is the real one; the unexported fields replace parts of it in tests.
 type RunSecrets struct {
-	// Root is the directory holding secrets/, env and paths; "" means
-	// /run/hvm.
+	// Root is the directory holding secrets/ and env; "" means /run/hvm.
 	Root string
+	// Record is the file listing the copies written at the secrets'
+	// paths; "" means /var/lib/hvm/paths.
+	Record string
 	// isTmpfs reports whether dir is on a tmpfs; nil means statfs.
 	isTmpfs func(dir string) (bool, error)
 	// lookup resolves a user to its uid, gid and home directory, wrapping
@@ -83,6 +89,11 @@ func (s RunSecrets) WriteSecrets(user string, secrets []wire.Secret) error {
 		root = secretsRoot
 	}
 	root = filepath.Clean(root)
+	record := s.Record
+	if record == "" {
+		record = recordFile
+	}
+	record = filepath.Clean(record)
 	if isTmpfs == nil {
 		isTmpfs = statfsTmpfs
 	}
@@ -155,7 +166,7 @@ func (s RunSecrets) WriteSecrets(user string, secrets []wire.Secret) error {
 	if err := sweepSecrets(dir, keep); err != nil {
 		return err
 	}
-	return placeCopies(root, secrets, targets, chown, log)
+	return placeCopies(record, secrets, targets, chown, log)
 }
 
 // sweepSecrets removes the regular files in dir, Root/secrets, that keep
@@ -199,7 +210,7 @@ type target struct {
 // "secret k: path /run/hvm/secrets/x is inside /run/hvm". The CLI has
 // checked every other rule of a path; the agent also refuses one that
 // does not come out absolute, as from a home that is not, and one with a
-// newline, which would split the record of paths placeCopies keeps.
+// newline, which would split the record placeCopies keeps.
 func resolveTargets(root, user string, def account, secrets []wire.Secret, lookup func(string) (int, int, string, error)) ([]target, error) {
 	owners := map[string]account{user: def}
 	targets := make([]target, len(secrets))
@@ -218,7 +229,8 @@ func resolveTargets(root, user string, def account, secrets []wire.Secret, looku
 				return nil, fmt.Errorf("secret %s: owner %s: unknown user", sec.Name, name)
 			}
 			if err != nil {
-				return nil, fmt.Errorf("secret %s: owner %s: %w", sec.Name, name, err)
+				// The error names the user already: "user alice: uid ...".
+				return nil, fmt.Errorf("secret %s: %w", sec.Name, err)
 			}
 			owner = account{uid, gid, home}
 			owners[name] = owner
@@ -242,19 +254,20 @@ func resolveTargets(root, user string, def account, secrets []wire.Secret, looku
 	return targets, nil
 }
 
-// placeCopies makes the copies outside root match targets, the resolved
-// target of each of secrets. It reads root/paths, the copies the last
-// Setup wrote, and removes each one targets no longer names while Lstat
-// still finds a regular file there; one that is now something else, or
-// gone, or that cannot be removed is logged and left. It then records the
-// new paths in root/paths, mode 0600 owned by root, one per line, or
-// removes root/paths when there are none, before writing a copy, so that
-// a failure partway never leaves a copy the next Setup does not know of.
-// Last it writes each copy: its missing parent directories made 0700 and
-// owned by its owner, then the file replaced by rename with Mode, or 0600
-// when Mode is 0, and the same owner. Dropped copies go first, so a path
-// that moves from one secret to another keeps the new copy.
-func placeCopies(root string, secrets []wire.Secret, targets []target, chown func(f *os.File, uid, gid int) error, log *slog.Logger) error {
+// placeCopies makes the copies match targets, the resolved target of each
+// of secrets. It reads the file record, the copies earlier Setups wrote,
+// and removes each one targets no longer names while Lstat still finds a
+// regular file there; one that is now something else, or gone, or that
+// cannot be removed is logged and left. Dropped copies go first, so a path
+// that moves from one secret to another keeps the new copy. It then writes
+// each copy: its missing parent directories made 0700 and owned by its
+// owner, then the file replaced by rename with Mode, or 0600 when Mode is
+// 0, and the same owner, stopping at the first failure. Whether the copies
+// all succeed or one fails, it last rewrites the record with writeRecord
+// as the copies this run wrote and the recorded ones still wanted, so the
+// record never names a path no Setup wrote. A record that cannot be
+// written after a failed copy is logged, and the copy's error returned.
+func placeCopies(record string, secrets []wire.Secret, targets []target, chown func(f *os.File, uid, gid int) error, log *slog.Logger) error {
 	want := map[string]bool{}
 	var paths []string
 	for _, tg := range targets {
@@ -264,27 +277,40 @@ func placeCopies(root string, secrets []wire.Secret, targets []target, chown fun
 		}
 	}
 
-	recorded, err := readPaths(filepath.Join(root, "paths"))
+	recorded, err := readPaths(record)
 	if err != nil {
-		return fmt.Errorf("secrets paths: %w", err)
+		return fmt.Errorf("secrets record: %w", err)
 	}
+	kept := map[string]bool{}
 	for _, p := range recorded {
-		if !want[p] {
+		if want[p] {
+			kept[p] = true
+		} else {
 			removeCopy(p, log)
 		}
 	}
 
-	if len(paths) == 0 {
-		if err := os.Remove(filepath.Join(root, "paths")); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("secrets paths: %w", err)
+	written := map[string]bool{}
+	err = writeCopies(secrets, targets, chown, written)
+	var list []string
+	for _, p := range paths {
+		if written[p] || kept[p] {
+			list = append(list, p)
 		}
-		return nil
 	}
-	list := []byte(strings.Join(paths, "\n") + "\n")
-	if err := replaceFile(root, "paths", list, 0o600, func(f *os.File) error { return chown(f, 0, 0) }); err != nil {
-		return fmt.Errorf("secrets paths: write: %w", err)
+	if rerr := writeRecord(record, list, chown); rerr != nil {
+		if err != nil {
+			log.Warn("secret copies not recorded", "path", record, "err", rerr)
+			return err
+		}
+		return rerr
 	}
+	return err
+}
 
+// writeCopies writes the copy of each secret that has a target, in order,
+// adding each path it wrote to written, and stops at the first failure.
+func writeCopies(secrets []wire.Secret, targets []target, chown func(f *os.File, uid, gid int) error, written map[string]bool) error {
 	for i, sec := range secrets {
 		tg := targets[i]
 		if tg.path == "" {
@@ -302,6 +328,29 @@ func placeCopies(root string, secrets []wire.Secret, targets []target, chown fun
 		if err := replaceFile(dir, filepath.Base(tg.path), sec.Value, mode, own); err != nil {
 			return fmt.Errorf("secret %s: write: %w", sec.Name, err)
 		}
+		written[tg.path] = true
+	}
+	return nil
+}
+
+// writeRecord replaces the file record with paths, one per line, mode 0600
+// owned by root, its missing directories made 0700 owned by root; with no
+// paths it removes record.
+func writeRecord(record string, paths []string, chown func(f *os.File, uid, gid int) error) error {
+	if len(paths) == 0 {
+		if err := os.Remove(record); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("secrets record: %w", stepError(err))
+		}
+		return nil
+	}
+	root := func(f *os.File) error { return chown(f, 0, 0) }
+	dir := filepath.Dir(record)
+	if err := makeParents(dir, root); err != nil {
+		return fmt.Errorf("secrets record: %w", stepError(err))
+	}
+	list := []byte(strings.Join(paths, "\n") + "\n")
+	if err := replaceFile(dir, filepath.Base(record), list, 0o600, root); err != nil {
+		return fmt.Errorf("secrets record: write: %w", err)
 	}
 	return nil
 }

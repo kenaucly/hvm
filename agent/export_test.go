@@ -21,11 +21,19 @@ func NewLabelMounter(resolve func(label string) (string, error), mountinfo func(
 	return LabelMounter{resolve: resolve, mountinfo: mountinfo, mount: mount}
 }
 
-// NewRunSecrets returns a RunSecrets under root using isTmpfs, lookup,
-// chown and log in place of the real ones; nil keeps the real one.
-func NewRunSecrets(root string, isTmpfs func(dir string) (bool, error), lookup func(user string) (uid, gid int, home string, err error), chown func(f *os.File, uid, gid int) error, log *slog.Logger) RunSecrets {
-	return RunSecrets{Root: root, isTmpfs: isTmpfs, lookup: lookup, chown: chown, log: log}
+// NewRunSecrets returns a RunSecrets under root with its record of copies
+// at record, using isTmpfs, lookup, chown and log in place of the real
+// ones; nil keeps the real one. An empty record panics: a test must never
+// reach the default, which on the host is hvmd's own data directory.
+func NewRunSecrets(root, record string, isTmpfs func(dir string) (bool, error), lookup func(user string) (uid, gid int, home string, err error), chown func(f *os.File, uid, gid int) error, log *slog.Logger) RunSecrets {
+	if record == "" {
+		panic("NewRunSecrets: empty record")
+	}
+	return RunSecrets{Root: root, Record: record, isTmpfs: isTmpfs, lookup: lookup, chown: chown, log: log}
 }
+
+// RecordFile is the default Record of RunSecrets.
+const RecordFile = recordFile
 
 // ErrUnknownUser is what the lookup of RunSecrets wraps for a user the
 // guest does not have.

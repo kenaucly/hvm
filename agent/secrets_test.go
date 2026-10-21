@@ -56,6 +56,8 @@ func (l *fakeLookup) lookup(name string) (int, int, string, error) {
 		return devUID, devGID, filepath.Join(l.home, "dev"), nil
 	case name == "alice" && l.alice:
 		return aliceUID, aliceGID, filepath.Join(l.home, "alice"), nil
+	case name == "broken":
+		return 0, 0, "", fmt.Errorf("user broken: uid %q: invalid syntax", "x")
 	}
 	return 0, 0, "", fmt.Errorf("user %s: %w", name, agent.ErrUnknownUser)
 }
@@ -93,7 +95,14 @@ func secretsLogged(t *testing.T) (agent.RunSecrets, string, *fakeLookup, *bytes.
 	l := &fakeLookup{home: t.TempDir()}
 	var logs bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&logs, nil))
-	return agent.NewRunSecrets(root, yes, l.lookup, l.chown, log), root, l, &logs
+	return agent.NewRunSecrets(root, recordUnder(t), yes, l.lookup, l.chown, log), root, l, &logs
+}
+
+// recordUnder returns a record of copies in a directory that does not
+// exist yet under a fresh temporary directory.
+func recordUnder(t *testing.T) string {
+	t.Helper()
+	return filepath.Join(t.TempDir(), "lib", "paths")
 }
 
 // names returns the sorted names in dir.
@@ -195,14 +204,14 @@ func TestWriteSecretsNotTmpfs(t *testing.T) {
 	l := &fakeLookup{home: t.TempDir()}
 	var asked string
 	no := func(dir string) (bool, error) { asked = dir; return false, nil }
-	err := agent.NewRunSecrets(root, no, l.lookup, l.chown, nil).WriteSecrets("dev", []wire.Secret{{Name: "TOKEN", Value: []byte("t")}})
+	err := agent.NewRunSecrets(root, recordUnder(t), no, l.lookup, l.chown, nil).WriteSecrets("dev", []wire.Secret{{Name: "TOKEN", Value: []byte("t")}})
 	assert.EqualError(t, err, "/run is not a tmpfs")
 	assert.Equal(t, filepath.Dir(root), asked, "the check is on Root's parent")
 	_, err = os.Stat(root)
 	assert.ErrorIs(t, err, os.ErrNotExist, "nothing is created")
 
 	failing := func(string) (bool, error) { return false, errors.New("statfs /run: permission denied") }
-	err = agent.NewRunSecrets(root, failing, l.lookup, l.chown, nil).WriteSecrets("dev", nil)
+	err = agent.NewRunSecrets(root, recordUnder(t), failing, l.lookup, l.chown, nil).WriteSecrets("dev", nil)
 	assert.EqualError(t, err, "statfs /run: permission denied")
 	_, err = os.Stat(root)
 	assert.ErrorIs(t, err, os.ErrNotExist)
@@ -211,7 +220,7 @@ func TestWriteSecretsNotTmpfs(t *testing.T) {
 func TestWriteSecretsUnknownUser(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "hvm")
 	// The real lookup, through the test host's passwd file.
-	err := agent.NewRunSecrets(root, yes, nil, nil, nil).WriteSecrets("nobody2", []wire.Secret{{Name: "TOKEN", Value: []byte("t")}})
+	err := agent.NewRunSecrets(root, recordUnder(t), yes, nil, nil, nil).WriteSecrets("nobody2", []wire.Secret{{Name: "TOKEN", Value: []byte("t")}})
 	assert.EqualError(t, err, "user nobody2: unknown user")
 	_, err = os.Stat(root)
 	assert.ErrorIs(t, err, os.ErrNotExist, "nothing is created")
@@ -270,7 +279,7 @@ func TestWriteSecretsWriteErrorLeavesNoTemp(t *testing.T) {
 		}
 		return errors.New("chown: operation not permitted")
 	}
-	err := agent.NewRunSecrets(root, yes, l.lookup, chown, nil).WriteSecrets("dev", []wire.Secret{{Name: "A", Value: []byte("a")}})
+	err := agent.NewRunSecrets(root, recordUnder(t), yes, l.lookup, chown, nil).WriteSecrets("dev", []wire.Secret{{Name: "A", Value: []byte("a")}})
 	assert.EqualError(t, err, "secret A: write: chown: operation not permitted")
 	assert.Empty(t, names(t, filepath.Join(root, "secrets")), "no temporary file is left")
 }
@@ -282,13 +291,15 @@ func TestWriteSecretsRealChown(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "hvm")
 	l := &fakeLookup{home: t.TempDir()}
 	// The fake lookup, the real default chown.
-	require.NoError(t, agent.NewRunSecrets(root, yes, l.lookup, nil, nil).WriteSecrets("dev", []wire.Secret{{Name: "TOKEN", Export: true, Value: []byte("t"), Path: "~/.ssh/t"}}))
+	record := recordUnder(t)
+	require.NoError(t, agent.NewRunSecrets(root, record, yes, l.lookup, nil, nil).WriteSecrets("dev", []wire.Secret{{Name: "TOKEN", Export: true, Value: []byte("t"), Path: "~/.ssh/t"}}))
 	home := filepath.Join(l.home, "dev")
 	for path, want := range map[string][2]uint32{
 		filepath.Join(root, "secrets"):          {devUID, devGID},
 		filepath.Join(root, "secrets", "TOKEN"): {devUID, devGID},
 		filepath.Join(root, "env"):              {0, devGID},
-		filepath.Join(root, "paths"):            {0, 0},
+		filepath.Dir(record):                    {0, 0},
+		record:                                  {0, 0},
 		home:                                    {devUID, devGID},
 		filepath.Join(home, ".ssh"):             {devUID, devGID},
 		filepath.Join(home, ".ssh", "t"):        {devUID, devGID},
@@ -328,22 +339,24 @@ func TestWriteSecretsCopiesToPath(t *testing.T) {
 	assert.Equal(t, []string{"id"}, names(t, filepath.Join(home, ".ssh")), "no temporary file is left")
 	assert.Equal(t, "key", readString(t, filepath.Join(root, "secrets", "k")), "the canonical file stays")
 
-	assert.Equal(t, target+"\n", readString(t, filepath.Join(root, "paths")))
-	assertMode(t, filepath.Join(root, "paths"), 0o600)
-	assert.Equal(t, []string{"paths", "secrets"}, names(t, root))
+	assert.Equal(t, target+"\n", readString(t, sw.Record))
+	assertMode(t, sw.Record, 0o600)
+	assertMode(t, filepath.Dir(sw.Record), 0o700)
+	assert.Equal(t, []string{"secrets"}, names(t, root), "the record is not on the tmpfs")
 
-	secrets, ssh := filepath.Join(root, "secrets"), filepath.Join(home, ".ssh")
+	secrets, ssh, lib := filepath.Join(root, "secrets"), filepath.Join(home, ".ssh"), filepath.Dir(sw.Record)
 	assert.Equal(t, []chownCall{
 		{dir: secrets, uid: devUID, gid: devGID},
 		{dir: secrets, file: true, uid: devUID, gid: devGID},
-		{dir: root, file: true, uid: 0, gid: 0},
 		{dir: ssh, uid: devUID, gid: devGID},
 		{dir: ssh, file: true, uid: devUID, gid: devGID},
-	}, l.chowns, "the paths file, written before the copies, is root's; the made parent and the copy are the owner's")
+		{dir: lib, uid: 0, gid: 0},
+		{dir: lib, file: true, uid: 0, gid: 0},
+	}, l.chowns, "the made parent and the copy are the owner's; the record, written last, and its directory are root's")
 }
 
 func TestWriteSecretsPathDefaults(t *testing.T) {
-	sw, root, l := secretsUnder(t)
+	sw, _, l := secretsUnder(t)
 	home := devHome(t, l)
 	abs := filepath.Join(l.home, "abs", "x")
 	require.NoError(t, sw.WriteSecrets("dev", []wire.Secret{
@@ -355,7 +368,7 @@ func TestWriteSecretsPathDefaults(t *testing.T) {
 	assertMode(t, filepath.Dir(abs), 0o700)
 	assert.Equal(t, "1", readString(t, filepath.Join(home, ".a")))
 	assert.Equal(t, "2", readString(t, abs))
-	assert.Equal(t, filepath.Join(home, ".a")+"\n"+abs+"\n", readString(t, filepath.Join(root, "paths")))
+	assert.Equal(t, filepath.Join(home, ".a")+"\n"+abs+"\n", readString(t, sw.Record))
 	assert.Equal(t, []string{"dev"}, l.names, "no owner is the Setup's user")
 	assert.Contains(t, l.chowns, chownCall{dir: home, file: true, uid: devUID, gid: devGID})
 	assert.Contains(t, l.chowns, chownCall{dir: filepath.Dir(abs), uid: devUID, gid: devGID})
@@ -373,9 +386,10 @@ func TestWriteSecretsPathOwner(t *testing.T) {
 	assert.Equal(t, []chownCall{
 		{dir: filepath.Join(root, "secrets"), uid: devUID, gid: devGID},
 		{dir: filepath.Join(root, "secrets"), file: true, uid: devUID, gid: devGID},
-		{dir: root, file: true, uid: 0, gid: 0},
 		{dir: home, uid: aliceUID, gid: aliceGID},
 		{dir: home, file: true, uid: aliceUID, gid: aliceGID},
+		{dir: filepath.Dir(sw.Record), uid: 0, gid: 0},
+		{dir: filepath.Dir(sw.Record), file: true, uid: 0, gid: 0},
 	}, l.chowns, "the canonical file stays the Setup user's")
 
 	sw, root, _ = secretsUnder(t)
@@ -386,6 +400,10 @@ func TestWriteSecretsPathOwner(t *testing.T) {
 	assert.EqualError(t, err, "secret k: owner alice: unknown user")
 	_, err = os.Stat(root)
 	assert.ErrorIs(t, err, os.ErrNotExist, "nothing is written")
+
+	// Any other lookup error already names the user, once.
+	err = sw.WriteSecrets("dev", []wire.Secret{{Name: "k", Value: []byte("v"), Path: "~/.k", Owner: "broken"}})
+	assert.EqualError(t, err, `secret k: user broken: uid "x": invalid syntax`)
 }
 
 func TestWriteSecretsRefusesPathUnderRoot(t *testing.T) {
@@ -417,7 +435,7 @@ func TestWriteSecretsRefusesPathUnderRoot(t *testing.T) {
 func TestWriteSecretsRemovesDroppedPath(t *testing.T) {
 	sw, root, l, logs := secretsLogged(t)
 	home := devHome(t, l)
-	paths := filepath.Join(root, "paths")
+	paths := sw.Record
 	other := filepath.Join(home, ".other")
 	require.NoError(t, os.WriteFile(other, []byte("mine"), 0o600))
 
@@ -462,8 +480,62 @@ func TestWriteSecretsRemovesDroppedPath(t *testing.T) {
 	assert.NotContains(t, logs.String(), "level=ERROR")
 }
 
-func TestWriteSecretsPathRotation(t *testing.T) {
+func TestRecordFileDefault(t *testing.T) {
+	assert.Equal(t, "/var/lib/hvm/paths", agent.RecordFile, "on the root disk, not the tmpfs")
+}
+
+// TestWriteSecretsRecordOutlivesTmpfs pins why the record is on the root
+// disk: a boot empties /run/hvm, and a copy dropped while the workspace
+// was stopped must still go at the next Setup.
+func TestWriteSecretsRecordOutlivesTmpfs(t *testing.T) {
 	sw, root, l := secretsUnder(t)
+	home := devHome(t, l)
+	require.NoError(t, sw.WriteSecrets("dev", []wire.Secret{{Name: "k", Value: []byte("v"), Path: "~/.k"}}))
+	require.FileExists(t, filepath.Join(home, ".k"))
+
+	require.NoError(t, os.RemoveAll(root))
+	require.NoError(t, sw.WriteSecrets("dev", []wire.Secret{{Name: "j", Value: []byte("w")}}))
+	assert.NoFileExists(t, filepath.Join(home, ".k"), "the boot emptied the tmpfs, not the record")
+	assert.NoFileExists(t, sw.Record, "no copy is left")
+}
+
+// TestWriteSecretsRecordAfterFailedCopy pins the record after a copy fails:
+// the copies this run wrote and the recorded ones still wanted, never a
+// path no Setup wrote, so that a later Setup cannot unlink a user's own
+// file there.
+func TestWriteSecretsRecordAfterFailedCopy(t *testing.T) {
+	sw, _, l := secretsUnder(t)
+	home := devHome(t, l)
+	require.NoError(t, os.WriteFile(filepath.Join(home, "blocker"), nil, 0o600))
+	a, c, d := filepath.Join(home, ".a"), filepath.Join(home, ".c"), filepath.Join(home, ".d")
+	require.NoError(t, sw.WriteSecrets("dev", []wire.Secret{
+		{Name: "a", Value: []byte("a1"), Path: "~/.a"},
+		{Name: "c", Value: []byte("c1"), Path: "~/.c"},
+	}))
+
+	err := sw.WriteSecrets("dev", []wire.Secret{
+		{Name: "a", Value: []byte("a2"), Path: "~/.a"},
+		{Name: "b", Value: []byte("b"), Path: "~/blocker/x"},
+		{Name: "c", Value: []byte("c2"), Path: "~/.c"},
+		{Name: "d", Value: []byte("d"), Path: "~/.d"},
+	})
+	assert.EqualError(t, err, "secret b: write: open: not a directory")
+	assert.Equal(t, "a2", readString(t, a), "the copies before the failure are written")
+	assert.Equal(t, "c1", readString(t, c), "the copies after it are not")
+	assert.NoFileExists(t, d)
+	assert.Equal(t, a+"\n"+c+"\n", readString(t, sw.Record), "a written, c recorded earlier, d never written")
+
+	// d is now the user's own file: the next Setup without it leaves it.
+	require.NoError(t, os.WriteFile(d, []byte("mine"), 0o600))
+	require.NoError(t, sw.WriteSecrets("dev", nil))
+	assert.NoFileExists(t, a)
+	assert.NoFileExists(t, c)
+	assert.Equal(t, "mine", readString(t, d))
+	assert.NoFileExists(t, sw.Record)
+}
+
+func TestWriteSecretsPathRotation(t *testing.T) {
+	sw, _, l := secretsUnder(t)
 	home := devHome(t, l)
 	target := filepath.Join(home, ".k")
 	inode := func() uint64 {
@@ -482,7 +554,7 @@ func TestWriteSecretsPathRotation(t *testing.T) {
 	// A path that passes to another secret keeps its copy, with the new value.
 	require.NoError(t, sw.WriteSecrets("dev", []wire.Secret{{Name: "j", Value: []byte("three"), Path: "~/.k"}}))
 	assert.Equal(t, "three", readString(t, target))
-	assert.Equal(t, target+"\n", readString(t, filepath.Join(root, "paths")))
+	assert.Equal(t, target+"\n", readString(t, sw.Record))
 }
 
 func TestEnvLineAndParse(t *testing.T) {

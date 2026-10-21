@@ -40,8 +40,8 @@ type ExecRunner struct {
 // env file, none when it does not exist or when req.User is neither root
 // nor in the file's group, then HVM_HOOK when req.Hook is set, in a
 // process group of its own on pipes or, with req.Pty, in a session of its
-// own on a new pty with TERM set last. ctx is not tied to the command: Serve ends it with its own SIGTERM,
-// SIGKILL sequence.
+// own on a new pty with TERM set last. ctx is not tied to the command:
+// Serve ends it with its own SIGTERM, SIGKILL sequence.
 func (r ExecRunner) Start(_ context.Context, req wire.ExecRequest) (Process, error) {
 	u, err := lookupUser(req.User)
 	if err != nil {
