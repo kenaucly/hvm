@@ -25,7 +25,7 @@ Out of scope, discarded or deferred from the feedback: `hvm apply`, a dry run, a
 
 ## `hvm.yaml` (`spec`)
 
-A `hooks` mapping with the optional keys `on_create`, `on_start` and `on_secrets`, each a list of strings; an unknown key is refused as everywhere. A command is a non-empty string of at most 4096 bytes; a hook holds at most 64 of them; an empty list is the same as the key left out. The whole mapping may be left out. `ApplyDefaults` leaves hooks alone and `Validate` enforces the limits with the messages in the error table.
+A `hooks` mapping with the optional keys `on_create`, `on_start` and `on_secrets`, each a list of strings; an unknown key is refused as everywhere. The type is `api.Hooks`, carrying both JSON and YAML tags, so `spec`, `store` and `manager` share it. A command is a non-empty string of at most 4096 bytes; a hook holds at most 64 of them; an empty list is the same as the key left out. The whole mapping may be left out. `ApplyDefaults` leaves hooks alone and `Validate` enforces the limits with the messages in the error table.
 
 ```yaml
 hooks:
@@ -61,7 +61,7 @@ secrets:
 
 `Resolve` takes the declarations as before. For a secret with `optional: true`, any failure of its source, an unset variable, an unreadable file, a failing or silent command, or no source at all with the variable named after the secret unset, drops the secret from the result and prints `secret NAME: not set, skipped` on stderr; a required secret fails as today. The result carries `Path`, `Owner` and `Mode` through to `api.Secret`.
 
-`hvm secrets --check [-f hvm.yaml] [--secrets FILE]` resolves every declared secret on this machine exactly as `hvm create` would and prints one row per declaration, `NAME`, `SOURCE` and `STATUS`, through the existing table writer: the source as `env GITHUB_TOKEN`, `file ~/.npmrc`, `command` or `value`, and the status `ok`, `missing: <reason>` or `optional, missing: <reason>`, where the reason is the resolve error without the `secret NAME:` prefix. No value is printed and no request reaches hvmd; `--check` with a context set still runs locally. The exit status is 1 when a required secret is missing, else 0. `--check` is exclusive with the update it otherwise performs.
+`hvm secrets --check [-f hvm.yaml] [--secrets FILE]` resolves every declared secret on this machine exactly as `hvm create` would and prints one row per declaration, `NAME`, `SOURCE` and `STATUS`, through the existing table writer: the source as `env GITHUB_TOKEN`, `file /home/me/.npmrc` with the path as `Load` resolved it, `command` or `value`, and the status `ok`, `missing: <reason>` or `optional, missing: <reason>`, where the reason is the resolve error without the `secret NAME:` prefix. No value is printed and no request reaches hvmd; `--check` with a context set still runs locally. The exit status is 1 when a required secret is missing, else 0. `--check` is exclusive with the update it otherwise performs.
 
 ## API (`api`), client (`client`) and store (`store`)
 
@@ -81,7 +81,7 @@ Migration 7 adds to `workspaces` and to `snapshots` the columns `hooks TEXT NOT 
 
 `Thaw` with a non-zero `Now`: after the mounts are thawed, the agent reads `CLOCK_REALTIME` and, when it is behind `Now` by more than one second, calls `clock_settime(CLOCK_REALTIME, Now)` and logs `clock stepped forward by <duration>`; a guest ahead of `Now`, or within a second, is left alone, so the clock never goes backward. A failed `clock_settime` is logged and does not fail the thaw. The `Freeze` and `Thaw` paths are already Linux-only files; the clock step joins `freeze_linux.go` with a seam for the clock in tests.
 
-Otherwise a hook is an `ExecRequest` and its environment is as 4b-2 left it, plus `HVM_HOOK`. `ExecRequest` gains `Hook string`, `json:"hook,omitempty"`, the hook's name, which the agent exports as `HVM_HOOK` when it is set, after its own variables and the secrets, so it can shadow nothing; `hvm exec` never sets it. A name that is not `on_create`, `on_start` or `on_secrets` is refused with `hook: unknown name`.
+Otherwise a hook is an `ExecRequest` and its environment is as 4b-2 left it, plus `HVM_HOOK`. `ExecRequest` gains `Hook string`, `json:"hook,omitempty"`, the hook's name, which the agent exports as `HVM_HOOK` when it is set, after its own variables and the secrets, so it can shadow nothing; `hvm exec` never sets it. A name that is not `on_create`, `on_start` or `on_secrets` is refused with `hook "on_stop": unknown name`.
 
 ## hvmd (`manager`, `daemon`, `guest`)
 
@@ -103,18 +103,18 @@ The daemon's start and secrets routes stream NDJSON through `lineWriter` as crea
 
 | Where | Condition | Message |
 | --- | --- | --- |
-| CLI | unknown hook | `<path>: hooks: unknown key on_stop; want on_create, on_start, on_secrets` |
+| CLI | unknown hook | `<path>: line 12: field on_stop not found in type api.Hooks`, the YAML decoder's own message, as for every other mapping |
 | CLI | empty command | `<path>: hooks.on_create[1]: command is empty` |
 | CLI | command too long | `<path>: hooks.on_create[0]: command is longer than 4096 bytes` |
 | CLI | too many commands | `<path>: hooks.on_start: 65 commands is over the limit of 64` |
 | CLI | relative path | `<path>: secrets[0].path: "etc/key" is not absolute; use /... or ~/...` |
 | CLI | path refused | `<path>: secrets[0].path: /run/hvm/secrets/x is inside /run/hvm`, the same with `/proc`, `/sys`, `/dev`, `~` and `/` |
 | CLI | owner or mode without path | `<path>: secrets[0].owner: needs path` |
-| CLI | bad mode | `<path>: secrets[0].mode: "600" is not three or four octal digits from 0400 to 0777` |
+| CLI | bad mode | `<path>: secrets[0].mode: "0200" is not three or four octal digits from 0400 to 0777` |
 | CLI | optional secret missing | stderr `secret CLAUDE_CODE_OAUTH_TOKEN: not set, skipped`; the command continues |
 | CLI | `--check` with a required secret missing | the table, then exit 1 with no `hvm:` line |
 | CLI | `--check` with `--socket` or `--context` | accepted and ignored; the check is local |
-| hvmd | hook command failed | `on_create 2/2 failed: exit status 1; workspace is running` (start), `on_secrets 1/1 failed: exit status 1; secrets delivered` (secrets); the exit status text is `exit status N` or `signal: killed` as the agent reports it |
+| hvmd | hook command failed | `on_create 2/2 failed: exit status 1; workspace is running` (start), `on_secrets 1/1 failed: exit status 1; secrets delivered` (secrets); the exit status text is `exit status N`, the agent's `Exit` frame carrying a code only |
 | hvmd | client left during a hook | `on_create 2/2 interrupted` in the log; the client sees nothing |
 | hvmd | hook could not start | `on_start 1/1: guest unreachable: <message>` |
 | hvmd | old agent | `agent: protocol 7 not supported; run hvm rebuild` (start), the existing messages elsewhere |
