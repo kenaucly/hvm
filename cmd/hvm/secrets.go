@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"text/tabwriter"
 
 	"github.com/kenaucly/hvm/api"
 	"github.com/kenaucly/hvm/secrets"
@@ -13,15 +14,19 @@ import (
 
 // secretsCmd resolves the secrets of the hvm.yaml named by -f on this
 // machine and stores them with hvmd, which delivers them at once to a
-// running workspace.
+// running workspace. With --check it only reports, through checkSecrets,
+// whether each one resolves, and never contacts hvmd.
 func secretsCmd(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.Writer) error {
-	path, secretsPath, err := specFlags("secrets", args, stderr)
+	path, secretsPath, check, err := secretsFlags(args, stderr)
 	if err != nil {
 		return err
 	}
 	ws, err := spec.Load(path)
 	if err != nil {
 		return err
+	}
+	if check {
+		return checkSecrets(ws, filepath.Dir(path), secretsPath, ep.getenv, stdout, stderr)
 	}
 	list, err := resolveSecrets(ws, filepath.Dir(path), secretsPath, ep.getenv, stderr)
 	if err != nil {
@@ -38,16 +43,75 @@ func secretsCmd(ctx context.Context, ep *endpoint, args []string, stdout, stderr
 	return nil
 }
 
-// resolveSecrets loads secretsPath when it is not "" and resolves ws's
-// declarations with getenv and ShellRunner(stderr); dir is hvm.yaml's
-// directory, where command sources run.
-func resolveSecrets(ws *spec.Workspace, dir, secretsPath string, getenv func(string) string, stderr io.Writer) ([]api.Secret, error) {
-	var overrides map[string]spec.Source
-	if secretsPath != "" {
-		var err error
-		if overrides, err = spec.LoadSecrets(secretsPath); err != nil {
-			return nil, err
-		}
+// secretsFlags parses the -f and --secrets flags as specFlags does, and
+// --check.
+func secretsFlags(args []string, stderr io.Writer) (path, secretsPath string, check bool, err error) {
+	fs := newFlagSet("secrets", stderr)
+	c := fs.Bool("check", false, "report whether each secret resolves on this machine, without values and without contacting hvmd")
+	path, secretsPath, err = parseSpecFlags(fs, args, stderr)
+	return path, secretsPath, *c, err
+}
+
+// checkSecrets prints to stdout a NAME SOURCE STATUS table of whether each
+// of ws's secrets resolves on this machine, never a value, and returns
+// exit status 1 with no message when a required one does not. The other
+// arguments are resolveSecrets'.
+func checkSecrets(ws *spec.Workspace, dir, secretsPath string, getenv func(string) string, stdout, stderr io.Writer) error {
+	overrides, err := loadOverrides(secretsPath)
+	if err != nil {
+		return err
 	}
-	return secrets.Resolve(dir, ws.Secrets, overrides, getenv, secrets.ShellRunner(stderr))
+	list, err := secrets.Report(dir, ws.Secrets, overrides, getenv, secrets.ShellRunner(stderr))
+	if err != nil {
+		return err
+	}
+	tw := tabwriter.NewWriter(stdout, 0, 8, 2, ' ', 0)
+	fmt.Fprintln(tw, "NAME\tSOURCE\tSTATUS")
+	missing := false
+	for _, st := range list {
+		status := "ok"
+		switch {
+		case st.Err != nil && st.Optional:
+			status = "optional, missing: " + st.Err.Error()
+		case st.Err != nil:
+			status = "missing: " + st.Err.Error()
+			missing = true
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\n", st.Name, st.Source, status)
+	}
+	if err := tw.Flush(); err != nil {
+		return err
+	}
+	if missing {
+		return &exitError{Code: 1}
+	}
+	return nil
+}
+
+// resolveSecrets loads secretsPath when it is not "" and resolves ws's
+// declarations with getenv and ShellRunner(stderr), printing on stderr a
+// line for each optional secret left out; dir is hvm.yaml's directory,
+// where command sources run.
+func resolveSecrets(ws *spec.Workspace, dir, secretsPath string, getenv func(string) string, stderr io.Writer) ([]api.Secret, error) {
+	overrides, err := loadOverrides(secretsPath)
+	if err != nil {
+		return nil, err
+	}
+	list, skipped, err := secrets.Resolve(dir, ws.Secrets, overrides, getenv, secrets.ShellRunner(stderr))
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range skipped {
+		fmt.Fprintf(stderr, "secret %s: not set, skipped\n", name)
+	}
+	return list, nil
+}
+
+// loadOverrides loads the secrets file at secretsPath, or returns none when
+// secretsPath is "".
+func loadOverrides(secretsPath string) (map[string]spec.Source, error) {
+	if secretsPath == "" {
+		return nil, nil
+	}
+	return spec.LoadSecrets(secretsPath)
 }

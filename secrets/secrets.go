@@ -62,30 +62,82 @@ func (c *cappedBuffer) Write(p []byte) (int, error) {
 
 // Resolve resolves every declared secret, overrides first, then the
 // declaration's own source, then env(name). dir is hvm.yaml's directory.
-// It fails on the first secret it cannot resolve, and finishes with Check.
-func Resolve(dir string, decls []spec.Secret, overrides map[string]spec.Source, env func(string) string, run Runner) ([]api.Secret, error) {
+// An optional secret whose source does not resolve is left out, its name
+// added to skipped in declaration order; it fails on the first required
+// secret it cannot resolve, and finishes with Check.
+func Resolve(dir string, decls []spec.Secret, overrides map[string]spec.Source, env func(string) string, run Runner) (list []api.Secret, skipped []string, err error) {
+	if err := spec.CheckOverrides(decls, overrides); err != nil {
+		return nil, nil, err
+	}
+	list = make([]api.Secret, 0, len(decls))
+	for _, d := range decls {
+		v, err := resolveOne(source(d, overrides), dir, env, run)
+		switch {
+		case err != nil && d.Optional:
+			skipped = append(skipped, d.Name)
+			continue
+		case err != nil:
+			return nil, nil, fmt.Errorf("secret %s: %w", d.Name, err)
+		}
+		list = append(list, api.Secret{Name: d.Name, Export: d.Export, Path: d.Path, Owner: d.Owner, Mode: d.Mode, Value: v})
+	}
+	if err := Check(list); err != nil {
+		return nil, nil, err
+	}
+	return list, skipped, nil
+}
+
+// Status is whether one declared secret resolves on this machine, as Report
+// gives it: never the value. Source is "env NAME", "file /abs/path",
+// "command" or "value"; Err is nil when the source resolves, else the
+// resolve error without the "secret NAME: " prefix.
+type Status struct {
+	Name     string
+	Source   string
+	Optional bool
+	Err      error
+}
+
+// Report resolves every declared secret as Resolve does, without stopping
+// at a failure, and returns one Status per declaration in order. Values are
+// read and dropped; a command source runs once. Its error is only
+// CheckOverrides'.
+func Report(dir string, decls []spec.Secret, overrides map[string]spec.Source, env func(string) string, run Runner) ([]Status, error) {
 	if err := spec.CheckOverrides(decls, overrides); err != nil {
 		return nil, err
 	}
-	list := make([]api.Secret, 0, len(decls))
+	list := make([]Status, 0, len(decls))
 	for _, d := range decls {
-		src, ok := overrides[d.Name]
-		if !ok {
-			src = d.Source
-		}
-		if src.Kind() == "" {
-			src = spec.Source{Env: d.Name}
-		}
-		v, err := resolveOne(src, dir, env, run)
-		if err != nil {
-			return nil, fmt.Errorf("secret %s: %w", d.Name, err)
-		}
-		list = append(list, api.Secret{Name: d.Name, Export: d.Export, Value: v})
-	}
-	if err := Check(list); err != nil {
-		return nil, err
+		src := source(d, overrides)
+		_, err := resolveOne(src, dir, env, run)
+		list = append(list, Status{Name: d.Name, Source: describe(src), Optional: d.Optional, Err: err})
 	}
 	return list, nil
+}
+
+// source returns the source d resolves from: its override, else its own,
+// else the variable named after it.
+func source(d spec.Secret, overrides map[string]spec.Source) spec.Source {
+	src, ok := overrides[d.Name]
+	if !ok {
+		src = d.Source
+	}
+	if src.Kind() == "" {
+		src = spec.Source{Env: d.Name}
+	}
+	return src
+}
+
+// describe renders src for Report without its value or command line.
+func describe(src spec.Source) string {
+	switch k := src.Kind(); k {
+	case "env":
+		return "env " + src.Env
+	case "file":
+		return "file " + src.File
+	default:
+		return k
+	}
 }
 
 // resolveOne reads the value src names.
@@ -122,8 +174,9 @@ func resolveOne(src spec.Source, dir string, env func(string) string, run Runner
 	}
 }
 
-// Check validates names, uniqueness, reserved names, the NUL rule for
-// exported values and both size limits; the CLI and hvmd both call it.
+// Check validates names, uniqueness, reserved names, the target fields, the
+// NUL rule for exported values and both size limits; the CLI and hvmd both
+// call it.
 func Check(list []api.Secret) error {
 	var errs []error
 	seen := map[string]bool{}
@@ -135,6 +188,9 @@ func Check(list []api.Secret) error {
 			errs = append(errs, fmt.Errorf("secrets[%d].name: %s is declared twice", i, s.Name))
 		}
 		seen[s.Name] = true
+		if err := spec.CheckSecretTarget(i, s.Path, s.Owner, s.Mode); err != nil {
+			errs = append(errs, err)
+		}
 		if s.Export && bytes.IndexByte(s.Value, 0) >= 0 {
 			errs = append(errs, fmt.Errorf("secret %s: exported value contains a NUL byte", s.Name))
 		}

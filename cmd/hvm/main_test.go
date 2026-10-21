@@ -349,7 +349,7 @@ func TestUsage(t *testing.T) {
 	assert.Contains(t, usage, "\n  create [-f hvm.yaml] [--secrets FILE]  build and register a workspace; secrets come from hvm.secrets.yaml next to it\n"+
 		"  rebuild [-f hvm.yaml] [--secrets FILE]  rebuild a stopped workspace from a fresh build; its data disk is kept\n"+
 		"  resize [-f hvm.yaml]    apply the YAML's resources and disk sizes to a stopped workspace; disks only grow\n"+
-		"  secrets [-f hvm.yaml] [--secrets FILE]  resolve the YAML's secrets on this machine and store them; a running workspace gets them at once\n")
+		"  secrets [-f hvm.yaml] [--secrets FILE] [--check]  resolve the YAML's secrets on this machine and store them; a running workspace gets them at once; --check reports whether each resolves and sends nothing\n")
 }
 
 func TestVersionFlag(t *testing.T) {

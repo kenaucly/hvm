@@ -91,10 +91,15 @@ type CreateSpec struct {
 }
 
 // Secret is one secret as create, rebuild and the secrets route carry it.
-// Value marshals as base64.
+// Value marshals as base64. Path, when set, is where the guest also gets a
+// copy, owned by Owner, or the default user when Owner is empty, with Mode,
+// or 0600 when Mode is empty.
 type Secret struct {
 	Name   string `json:"name"`
 	Export bool   `json:"export"` // also a variable in login shells and hvm exec
+	Path   string `json:"path,omitempty"`
+	Owner  string `json:"owner,omitempty"`
+	Mode   string `json:"mode,omitempty"`
 	Value  []byte `json:"value"`
 }
 
@@ -102,6 +107,9 @@ type Secret struct {
 type SecretInfo struct {
 	Name   string `json:"name"`
 	Export bool   `json:"export"`
+	Path   string `json:"path,omitempty"`
+	Owner  string `json:"owner,omitempty"`
+	Mode   string `json:"mode,omitempty"`
 }
 
 // SecretsRequest is the body of PUT /v1/workspaces/{name}/secrets.

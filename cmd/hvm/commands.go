@@ -150,7 +150,12 @@ func specPath(f string) (string, error) {
 // --secrets (default: hvm.secrets.yaml next to the hvm.yaml when it exists,
 // else none).
 func specFlags(name string, args []string, stderr io.Writer) (path, secretsPath string, err error) {
-	fs := newFlagSet(name, stderr)
+	return parseSpecFlags(newFlagSet(name, stderr), args, stderr)
+}
+
+// parseSpecFlags adds -f and --secrets to fs, parses args with it and
+// returns the two paths as specFlags does.
+func parseSpecFlags(fs *flag.FlagSet, args []string, stderr io.Writer) (path, secretsPath string, err error) {
 	f := fs.String("f", "", "path to hvm.yaml (default hvm.yaml in the current directory)")
 	secretsFile := fs.String("secrets", "", "path to the secrets file (default hvm.secrets.yaml next to hvm.yaml, when it exists)")
 	if _, err := parseArgs(fs, args, 0, stderr); err != nil {

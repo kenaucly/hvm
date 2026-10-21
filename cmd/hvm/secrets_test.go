@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -389,4 +390,83 @@ func TestSpecMissingInCurrentDirectory(t *testing.T) {
 		assert.Equal(t, "hvm: no -f given and no hvm.yaml in the current directory\n", errb.String(), "%q", args)
 		assert.Empty(t, out.String(), "%q", args)
 	}
+}
+
+// writeCheckSpec writes an hvm.yaml for demo with body as its secrets list
+// and its Dockerfile.hvm to a new directory, and returns the directory.
+func writeCheckSpec(t *testing.T, body string) string {
+	t.Helper()
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "hvm.yaml"), []byte("name: demo\nsecrets:\n"+body), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "Dockerfile.hvm"), []byte("FROM ubuntu:24.04\n"), 0o644))
+	return dir
+}
+
+const (
+	checkA = "  - name: A\n    env: A\n"
+	checkB = "  - name: B\n    optional: true\n    file: missing\n"
+	checkC = "  - name: C\n    env: C\n"
+)
+
+func TestSecretsCheckTable(t *testing.T) {
+	sock := stubServer(t, http.NewServeMux())
+	vars := map[string]string{"A": "secret-a"}
+
+	dir := writeCheckSpec(t, checkA+checkB+checkC)
+	abs := filepath.Join(dir, "missing")
+	src := len("file "+abs) + 2
+	want := fmt.Sprintf("%-6s%-*s%s\n", "NAME", src, "SOURCE", "STATUS") +
+		fmt.Sprintf("%-6s%-*s%s\n", "A", src, "env A", "ok") +
+		fmt.Sprintf("%-6s%-*s%s\n", "B", src, "file "+abs, "optional, missing: open "+abs+": no such file or directory") +
+		fmt.Sprintf("%-6s%-*s%s\n", "C", src, "env C", "missing: variable C is not set")
+	var out, errb bytes.Buffer
+	code := run(ctx, []string{"secrets", "--check", "-f", filepath.Join(dir, "hvm.yaml")}, &out, &errb, envWith(sock, vars))
+	assert.Equal(t, 1, code)
+	assert.Equal(t, want, out.String())
+	assert.Empty(t, errb.String())
+	assert.NotContains(t, out.String(), "secret-a")
+
+	// Only an optional secret missing is success.
+	dir = writeCheckSpec(t, checkA+checkB)
+	abs = filepath.Join(dir, "missing")
+	src = len("file "+abs) + 2
+	want = fmt.Sprintf("%-6s%-*s%s\n", "NAME", src, "SOURCE", "STATUS") +
+		fmt.Sprintf("%-6s%-*s%s\n", "A", src, "env A", "ok") +
+		fmt.Sprintf("%-6s%-*s%s\n", "B", src, "file "+abs, "optional, missing: open "+abs+": no such file or directory")
+	out.Reset()
+	code = run(ctx, []string{"secrets", "-f", filepath.Join(dir, "hvm.yaml"), "--check"}, &out, &errb, envWith(sock, vars))
+	assert.Equal(t, 0, code, errb.String())
+	assert.Equal(t, want, out.String())
+	assert.Empty(t, errb.String())
+}
+
+func TestSecretsCheckNeverCallsServer(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected request %s %s", r.Method, r.URL)
+	})
+	sock := stubServer(t, mux)
+	dir := writeCheckSpec(t, checkA+checkC)
+	for _, args := range [][]string{
+		{"secrets", "--check", "-f", filepath.Join(dir, "hvm.yaml")},
+		{"--socket", sock, "secrets", "--check", "-f", filepath.Join(dir, "hvm.yaml")},
+	} {
+		var out, errb bytes.Buffer
+		assert.Equal(t, 0, run(ctx, args, &out, &errb, envWith(sock, map[string]string{"A": "a", "C": "c"})), errb.String())
+		assert.Contains(t, out.String(), "NAME")
+		assert.Empty(t, errb.String())
+	}
+}
+
+func TestSecretsSkipsOptional(t *testing.T) {
+	var got [][]api.Secret
+	state := "stopped"
+	sock := secretsStub(t, &got, &state)
+	dir := writeCheckSpec(t, checkA+"  - name: B\n    optional: true\n")
+	var out, errb bytes.Buffer
+	code := run(ctx, []string{"secrets", "-f", filepath.Join(dir, "hvm.yaml")}, &out, &errb, envWith(sock, map[string]string{"A": "a"}))
+	require.Equal(t, 0, code, errb.String())
+	assert.Equal(t, "secret B: not set, skipped\n", errb.String())
+	assert.Equal(t, "secrets of demo updated\n", out.String())
+	assert.Equal(t, [][]api.Secret{{{Name: "A", Value: []byte("a")}}}, got)
 }

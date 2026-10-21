@@ -66,7 +66,7 @@ func TestResolvePrecedence(t *testing.T) {
 	var calls []call
 	run := fakeRunner(t, &calls, map[string]string{"pass show y": "sk\n"})
 
-	got, err := Resolve(dir, decls, overrides, env, run)
+	got, _, err := Resolve(dir, decls, overrides, env, run)
 	require.NoError(t, err)
 	assert.Equal(t, []api.Secret{
 		{Name: "GITHUB_TOKEN", Export: true, Value: []byte("t1")},
@@ -79,22 +79,22 @@ func TestResolvePrecedence(t *testing.T) {
 func TestResolveDefaultsToOwnVariable(t *testing.T) {
 	decls := []spec.Secret{{Name: "GITHUB_TOKEN", Export: true}}
 
-	got, err := Resolve("/w", decls, nil, fakeEnv(map[string]string{"GITHUB_TOKEN": "t0"}), noRunner(t))
+	got, _, err := Resolve("/w", decls, nil, fakeEnv(map[string]string{"GITHUB_TOKEN": "t0"}), noRunner(t))
 	require.NoError(t, err)
 	assert.Equal(t, []api.Secret{{Name: "GITHUB_TOKEN", Export: true, Value: []byte("t0")}}, got)
 
-	_, err = Resolve("/w", decls, nil, fakeEnv(nil), noRunner(t))
+	_, _, err = Resolve("/w", decls, nil, fakeEnv(nil), noRunner(t))
 	require.EqualError(t, err, "secret GITHUB_TOKEN: variable GITHUB_TOKEN is not set")
 
 	overrides := map[string]spec.Source{"GITHUB_TOKEN": {Env: "GH_TOKEN_WORK"}}
-	_, err = Resolve("/w", decls, overrides, fakeEnv(map[string]string{"GITHUB_TOKEN": "t0"}), noRunner(t))
+	_, _, err = Resolve("/w", decls, overrides, fakeEnv(map[string]string{"GITHUB_TOKEN": "t0"}), noRunner(t))
 	require.EqualError(t, err, "secret GITHUB_TOKEN: variable GH_TOKEN_WORK is not set")
 }
 
 func TestResolveUndeclaredOverride(t *testing.T) {
 	decls := []spec.Secret{{Name: "GITHUB_TOKEN"}}
 	overrides := map[string]spec.Source{"OTHER": {Value: "v"}}
-	_, err := Resolve("/w", decls, overrides, fakeEnv(map[string]string{"GITHUB_TOKEN": "t"}), noRunner(t))
+	_, _, err := Resolve("/w", decls, overrides, fakeEnv(map[string]string{"GITHUB_TOKEN": "t"}), noRunner(t))
 	require.EqualError(t, err, "hvm.secrets.yaml: secret OTHER is not declared in hvm.yaml")
 }
 
@@ -104,11 +104,11 @@ func TestResolveValueAndFileErrors(t *testing.T) {
 	decls := []spec.Secret{{Name: "npmrc", Source: spec.Source{File: missing}}}
 
 	overrides := map[string]spec.Source{"npmrc": {Value: "v"}}
-	got, err := Resolve(dir, decls, overrides, fakeEnv(nil), noRunner(t))
+	got, _, err := Resolve(dir, decls, overrides, fakeEnv(nil), noRunner(t))
 	require.NoError(t, err)
 	assert.Equal(t, []api.Secret{{Name: "npmrc", Value: []byte("v")}}, got)
 
-	_, err = Resolve(dir, decls, nil, fakeEnv(nil), noRunner(t))
+	_, _, err = Resolve(dir, decls, nil, fakeEnv(nil), noRunner(t))
 	require.EqualError(t, err, "secret npmrc: open "+missing+": no such file or directory")
 }
 
@@ -119,21 +119,21 @@ func TestResolveCommandErrors(t *testing.T) {
 	require.Error(t, exitErr)
 
 	failing := func(command, dir string) ([]byte, error) { return nil, exitErr }
-	_, err := Resolve(dir, decls, nil, fakeEnv(nil), failing)
+	_, _, err := Resolve(dir, decls, nil, fakeEnv(nil), failing)
 	require.EqualError(t, err, "secret OPENAI_API_KEY: command exited with status 1")
 
 	unstarted := func(command, dir string) ([]byte, error) { return nil, exec.ErrNotFound }
-	_, err = Resolve(dir, decls, nil, fakeEnv(nil), unstarted)
+	_, _, err = Resolve(dir, decls, nil, fakeEnv(nil), unstarted)
 	require.EqualError(t, err, "secret OPENAI_API_KEY: command: executable file not found in $PATH")
 
 	for _, out := range []string{"", "\n"} {
 		var calls []call
-		_, err = Resolve(dir, decls, nil, fakeEnv(nil), fakeRunner(t, &calls, map[string]string{"op read x": out}))
+		_, _, err = Resolve(dir, decls, nil, fakeEnv(nil), fakeRunner(t, &calls, map[string]string{"op read x": out}))
 		require.EqualError(t, err, "secret OPENAI_API_KEY: command printed nothing", "output %q", out)
 	}
 
 	var calls []call
-	got, err := Resolve(dir, decls, nil, fakeEnv(nil), fakeRunner(t, &calls, map[string]string{"op read x": "x\n\n"}))
+	got, _, err := Resolve(dir, decls, nil, fakeEnv(nil), fakeRunner(t, &calls, map[string]string{"op read x": "x\n\n"}))
 	require.NoError(t, err)
 	assert.Equal(t, []api.Secret{{Name: "OPENAI_API_KEY", Export: true, Value: []byte("x\n")}}, got)
 }
@@ -141,7 +141,7 @@ func TestResolveCommandErrors(t *testing.T) {
 func TestResolveChecksResult(t *testing.T) {
 	decls := []spec.Secret{{Name: "TOKEN", Export: true, Source: spec.Source{Command: "c"}}}
 	var calls []call
-	_, err := Resolve("/w", decls, nil, fakeEnv(nil), fakeRunner(t, &calls, map[string]string{"c": "a\x00b"}))
+	_, _, err := Resolve("/w", decls, nil, fakeEnv(nil), fakeRunner(t, &calls, map[string]string{"c": "a\x00b"}))
 	require.EqualError(t, err, "secret TOKEN: exported value contains a NUL byte")
 }
 
@@ -173,7 +173,7 @@ func TestFileSourceOverLimitStopsReading(t *testing.T) {
 	p := filepath.Join(dir, "big")
 	require.NoError(t, os.WriteFile(p, bytes.Repeat([]byte("a"), 200<<10), 0o600))
 	decls := []spec.Secret{{Name: "BIG", Source: spec.Source{File: p}}}
-	_, err := Resolve(dir, decls, nil, fakeEnv(nil), noRunner(t))
+	_, _, err := Resolve(dir, decls, nil, fakeEnv(nil), noRunner(t))
 	require.EqualError(t, err, overLimit)
 }
 
@@ -182,10 +182,10 @@ func TestCommandSourceOverLimitStopsReading(t *testing.T) {
 	decls := []spec.Secret{{Name: "BIG", Source: spec.Source{Command: "c"}}}
 	var calls []call
 	big := fakeRunner(t, &calls, map[string]string{"c": strings.Repeat("a", 200<<10)})
-	_, err := Resolve(dir, decls, nil, fakeEnv(nil), big)
+	_, _, err := Resolve(dir, decls, nil, fakeEnv(nil), big)
 	require.EqualError(t, err, overLimit)
 	decls[0].Command = "head -c 204800 /dev/zero | tr '\\0' a"
-	_, err = Resolve(dir, decls, nil, fakeEnv(nil), ShellRunner(io.Discard))
+	_, _, err = Resolve(dir, decls, nil, fakeEnv(nil), ShellRunner(io.Discard))
 	require.EqualError(t, err, overLimit)
 }
 
@@ -206,7 +206,7 @@ func TestCommandSourceAtLimitKeepsNewlineRule(t *testing.T) {
 	} {
 		decls := []spec.Secret{{Name: "BIG", Source: spec.Source{Command: "c"}}}
 		var calls []call
-		_, err := Resolve(dir, decls, nil, fakeEnv(nil), fakeRunner(t, &calls, map[string]string{"c": out}))
+		_, _, err := Resolve(dir, decls, nil, fakeEnv(nil), fakeRunner(t, &calls, map[string]string{"c": out}))
 		if want == nil {
 			assert.NoError(t, err, "output of %d bytes", len(out))
 		} else {
@@ -270,4 +270,84 @@ func TestCheck(t *testing.T) {
 		"secret my-token: exported value contains a NUL byte",
 		"secret BIG: 65 KiB is over the 64 KiB limit",
 	}, "\n"))
+}
+
+func TestResolveSkipsOptional(t *testing.T) {
+	dir := t.TempDir()
+	_, exitErr := ShellRunner(io.Discard)("exit 1", dir)
+	require.Error(t, exitErr)
+	failing := func(command, dir string) ([]byte, error) { return nil, exitErr }
+	silent := func(command, dir string) ([]byte, error) { return nil, nil }
+	env := fakeEnv(map[string]string{"SET": "b"})
+	for _, tc := range []struct {
+		name string
+		src  spec.Source
+		run  Runner
+	}{
+		{"unset variable", spec.Source{Env: "UNSET"}, noRunner(t)},
+		{"own variable unset", spec.Source{}, noRunner(t)},
+		{"missing file", spec.Source{File: filepath.Join(dir, "missing")}, noRunner(t)},
+		{"failing command", spec.Source{Command: "c"}, failing},
+		{"silent command", spec.Source{Command: "c"}, silent},
+	} {
+		decls := []spec.Secret{
+			{Name: "A", Optional: true, Source: tc.src},
+			{Name: "B", Source: spec.Source{Env: "SET"}},
+		}
+		list, skipped, err := Resolve(dir, decls, nil, env, tc.run)
+		require.NoError(t, err, tc.name)
+		assert.Equal(t, []api.Secret{{Name: "B", Value: []byte("b")}}, list, tc.name)
+		assert.Equal(t, []string{"A"}, skipped, tc.name)
+	}
+
+	// A required secret still fails.
+	decls := []spec.Secret{{Name: "A", Source: spec.Source{Env: "UNSET"}}}
+	_, _, err := Resolve(dir, decls, nil, env, noRunner(t))
+	require.EqualError(t, err, "secret A: variable UNSET is not set")
+}
+
+func TestResolveOptionalWithValueIsKept(t *testing.T) {
+	decls := []spec.Secret{{Name: "A", Optional: true}}
+	list, skipped, err := Resolve("/w", decls, nil, fakeEnv(map[string]string{"A": "a"}), noRunner(t))
+	require.NoError(t, err)
+	assert.Equal(t, []api.Secret{{Name: "A", Value: []byte("a")}}, list)
+	assert.Empty(t, skipped)
+}
+
+func TestResolveCarriesTarget(t *testing.T) {
+	decls := []spec.Secret{{Name: "git_ssh_key", Path: "~/.ssh/id_ed25519", Owner: "alice", Mode: "0400", Source: spec.Source{Value: "k"}}}
+	list, _, err := Resolve("/w", decls, nil, fakeEnv(nil), noRunner(t))
+	require.NoError(t, err)
+	assert.Equal(t, []api.Secret{{Name: "git_ssh_key", Path: "~/.ssh/id_ed25519", Owner: "alice", Mode: "0400", Value: []byte("k")}}, list)
+}
+
+func TestCheckTarget(t *testing.T) {
+	require.EqualError(t, Check([]api.Secret{{Name: "k", Mode: "0600"}}), "secrets[0].mode: needs path")
+	require.NoError(t, Check([]api.Secret{{Name: "k", Path: "/etc/k", Owner: "root", Mode: "0600"}}))
+}
+
+func TestReport(t *testing.T) {
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "missing")
+	decls := []spec.Secret{
+		{Name: "A"},
+		{Name: "B", Optional: true, Source: spec.Source{File: missing}},
+		{Name: "C", Source: spec.Source{Command: "c"}},
+	}
+	var calls []call
+	got, err := Report(dir, decls, nil, fakeEnv(map[string]string{"A": "a"}), fakeRunner(t, &calls, map[string]string{"c": "v\n"}))
+	require.NoError(t, err)
+	assert.Equal(t, []call{{"c", dir}}, calls)
+	require.Len(t, got, 3)
+	assert.Equal(t, Status{Name: "A", Source: "env A"}, got[0])
+	assert.Equal(t, Status{Name: "B", Source: "file " + missing, Optional: true, Err: got[1].Err}, got[1])
+	assert.EqualError(t, got[1].Err, "open "+missing+": no such file or directory")
+	assert.Equal(t, Status{Name: "C", Source: "command"}, got[2])
+
+	// An override supplies the source, and an undeclared one is the error.
+	got, err = Report(dir, decls[:1], map[string]spec.Source{"A": {Value: "x"}}, fakeEnv(nil), noRunner(t))
+	require.NoError(t, err)
+	assert.Equal(t, []Status{{Name: "A", Source: "value"}}, got)
+	_, err = Report(dir, decls, map[string]spec.Source{"OTHER": {Value: "v"}}, fakeEnv(nil), noRunner(t))
+	require.EqualError(t, err, "hvm.secrets.yaml: secret OTHER is not declared in hvm.yaml")
 }

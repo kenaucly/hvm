@@ -33,7 +33,7 @@ commands:
   create [-f hvm.yaml] [--secrets FILE]  build and register a workspace; secrets come from hvm.secrets.yaml next to it
   rebuild [-f hvm.yaml] [--secrets FILE]  rebuild a stopped workspace from a fresh build; its data disk is kept
   resize [-f hvm.yaml]    apply the YAML's resources and disk sizes to a stopped workspace; disks only grow
-  secrets [-f hvm.yaml] [--secrets FILE]  resolve the YAML's secrets on this machine and store them; a running workspace gets them at once
+  secrets [-f hvm.yaml] [--secrets FILE] [--check]  resolve the YAML's secrets on this machine and store them; a running workspace gets them at once; --check reports whether each resolves and sends nothing
   ls                      list workspaces
   inspect NAME            show one workspace as JSON
   start NAME              boot a workspace
