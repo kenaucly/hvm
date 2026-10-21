@@ -32,7 +32,7 @@ func secretsCmd(ctx context.Context, ep *endpoint, args []string, stdout, stderr
 	if err != nil {
 		return err
 	}
-	w, err := ep.client.SetSecrets(ctx, ws.Name, list)
+	w, err := ep.client.SetSecrets(ctx, ws.Name, list, io.Discard)
 	if err != nil {
 		return err
 	}

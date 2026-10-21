@@ -88,6 +88,7 @@ type CreateSpec struct {
 	Network    Network   `json:"network"`
 	Data       *DataSpec `json:"data,omitempty"` // nil for no data disk
 	Secrets    []Secret  `json:"secrets,omitempty"`
+	Hooks      Hooks     `json:"hooks,omitempty"`
 }
 
 // Secret is one secret as create, rebuild and the secrets route carry it.
@@ -142,6 +143,8 @@ type Workspace struct {
 	DefaultUser        string       `json:"default_user"` // the user hvm ssh and exec default to; "root" when the image sets none
 	HostKey            string       `json:"host_key"`     // the guest sshd's public host key line, "" when the workspace has none
 	Secrets            []SecretInfo `json:"secrets"`      // the workspace's secrets, without values
+	Hooks              Hooks        `json:"hooks"`
+	CreatePending      bool         `json:"create_pending"` // on_create has yet to finish with every command at 0
 }
 
 // Snapshot is one labelled snapshot as the API reports it: copies of a
@@ -200,8 +203,9 @@ type ErrorResponse struct {
 	Error string `json:"error"`
 }
 
-// CreateEvent is one line of a create or rebuild response's JSON stream:
-// build output, then either the built workspace or an error.
+// CreateEvent is one line of the JSON stream of every streamed route,
+// create, rebuild, start and secrets: build or hook output, then either the
+// resulting workspace or an error.
 type CreateEvent struct {
 	Log       string     `json:"log,omitempty"`
 	Workspace *Workspace `json:"workspace,omitempty"`

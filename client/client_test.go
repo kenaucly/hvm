@@ -107,6 +107,17 @@ func TestGetEscapesName(t *testing.T) {
 	assert.Equal(t, "a/b c", w.Name)
 }
 
+func TestGetDecodesHooks(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/workspaces/demo", func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"name":"demo","hooks":{"on_create":["make deps"],"on_start":["make serve"]},"create_pending":true}`)
+	})
+	w, err := stub(t, mux).Get(ctx, "demo")
+	require.NoError(t, err)
+	assert.Equal(t, api.Hooks{OnCreate: []string{"make deps"}, OnStart: []string{"make serve"}}, w.Hooks)
+	assert.True(t, w.CreatePending)
+}
+
 func TestSuspendPostsAndDecodes(t *testing.T) {
 	mux := http.NewServeMux()
 	var gotName, gotOwner string
@@ -124,17 +135,66 @@ func TestSuspendPostsAndDecodes(t *testing.T) {
 	assert.Equal(t, "1000", gotOwner)
 }
 
-func TestErrorResponse(t *testing.T) {
+func TestStartStreams(t *testing.T) {
+	mux := http.NewServeMux()
+	var gotOwner string
+	mux.HandleFunc("POST /v1/workspaces/demo/start", func(w http.ResponseWriter, r *http.Request) {
+		gotOwner = r.URL.Query().Get("owner")
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		io.WriteString(w, "{\"log\":\"hvm: on_create 1/1: true\"}\n{\"log\":\"done\"}\n{\"workspace\":{\"name\":\"demo\",\"state\":\"running\"}}\n")
+	})
+	c := stub(t, mux)
+	c.Owner = "1000"
+	var log bytes.Buffer
+	w, err := c.Start(ctx, "demo", &log)
+	require.NoError(t, err)
+	assert.Equal(t, api.Workspace{Name: "demo", State: "running"}, w)
+	assert.Equal(t, "hvm: on_create 1/1: true\ndone\n", log.String())
+	assert.Equal(t, "1000", gotOwner)
+}
+
+func TestStartErrorLine(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/workspaces/demo/start", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		io.WriteString(w, "{\"log\":\"hvm: on_create 1/1: false\"}\n{\"error\":\"on_create 1/1 failed: exit status 1; workspace is running\"}\n")
+	})
+	var log bytes.Buffer
+	w, err := stub(t, mux).Start(ctx, "demo", &log)
+	var e *Error
+	require.ErrorAs(t, err, &e)
+	assert.Equal(t, 200, e.Status)
+	assert.EqualError(t, err, "on_create 1/1 failed: exit status 1; workspace is running")
+	assert.Equal(t, "hvm: on_create 1/1: false\n", log.String())
+	assert.Equal(t, api.Workspace{}, w)
+}
+
+func TestStartRejectedBeforeBody(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/workspaces/{name}/start", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(409)
 		json.NewEncoder(w).Encode(api.ErrorResponse{Error: "wrong workspace state: workspace is running"})
 	})
-	_, err := stub(t, mux).Start(ctx, "demo")
+	var log bytes.Buffer
+	_, err := stub(t, mux).Start(ctx, "demo", &log)
 	var e *Error
 	require.ErrorAs(t, err, &e)
 	assert.Equal(t, 409, e.Status)
 	assert.EqualError(t, err, "wrong workspace state: workspace is running")
+	assert.Empty(t, log.String())
+}
+
+func TestStartStreamWithoutResult(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/workspaces/demo/start", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		io.WriteString(w, "{\"log\":\"x\"}\n")
+	})
+	var log bytes.Buffer
+	_, err := stub(t, mux).Start(ctx, "demo", &log)
+	assert.EqualError(t, err, "start: stream ended without a result")
+	assert.Equal(t, "x\n", log.String())
 }
 
 func TestSuspendErrorResponse(t *testing.T) {
@@ -267,14 +327,49 @@ func TestSetSecretsPutsJSON(t *testing.T) {
 		body, err := io.ReadAll(r.Body)
 		require.NoError(t, err)
 		assert.JSONEq(t, `{"secrets":[{"name":"TOKEN","export":true,"value":"dA=="}]}`, string(body))
-		json.NewEncoder(w).Encode(api.Workspace{Name: "demo", State: "running", Secrets: []api.SecretInfo{{Name: "TOKEN", Export: true}}})
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		json.NewEncoder(w).Encode(api.CreateEvent{Workspace: &api.Workspace{Name: "demo", State: "running", Secrets: []api.SecretInfo{{Name: "TOKEN", Export: true}}}})
 	})
 	c := stub(t, mux)
 	c.Owner = "1000"
-	w, err := c.SetSecrets(ctx, "demo", []api.Secret{{Name: "TOKEN", Export: true, Value: []byte("t")}})
+	var log bytes.Buffer
+	w, err := c.SetSecrets(ctx, "demo", []api.Secret{{Name: "TOKEN", Export: true, Value: []byte("t")}}, &log)
 	require.NoError(t, err)
 	assert.Equal(t, api.Workspace{Name: "demo", State: "running", Secrets: []api.SecretInfo{{Name: "TOKEN", Export: true}}}, w)
 	assert.Equal(t, "1000", gotOwner)
+	assert.Empty(t, log.String())
+}
+
+func TestSetSecretsStreams(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("PUT /v1/workspaces/demo/secrets", func(w http.ResponseWriter, r *http.Request) {
+		var req api.SecretsRequest
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+		assert.Equal(t, api.SecretsRequest{Secrets: []api.Secret{{Name: "KEY", Path: "~/.ssh/id_ed25519", Mode: "0600", Value: []byte("k")}}}, req)
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		io.WriteString(w, "{\"log\":\"hvm: on_secrets 1/1: true\"}\n{\"log\":\"done\"}\n{\"workspace\":{\"name\":\"demo\",\"state\":\"running\"}}\n")
+	})
+	var log bytes.Buffer
+	w, err := stub(t, mux).SetSecrets(ctx, "demo", []api.Secret{{Name: "KEY", Path: "~/.ssh/id_ed25519", Mode: "0600", Value: []byte("k")}}, &log)
+	require.NoError(t, err)
+	assert.Equal(t, api.Workspace{Name: "demo", State: "running"}, w)
+	assert.Equal(t, "hvm: on_secrets 1/1: true\ndone\n", log.String())
+}
+
+func TestSetSecretsErrorLine(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("PUT /v1/workspaces/demo/secrets", func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		io.WriteString(w, "{\"log\":\"hvm: on_secrets 1/1: false\"}\n{\"error\":\"on_secrets 1/1 failed: exit status 1; secrets delivered\"}\n")
+	})
+	var log bytes.Buffer
+	_, err := stub(t, mux).SetSecrets(ctx, "demo", []api.Secret{{Name: "TOKEN", Value: []byte("t")}}, &log)
+	var e *Error
+	require.ErrorAs(t, err, &e)
+	assert.Equal(t, 200, e.Status)
+	assert.EqualError(t, err, "on_secrets 1/1 failed: exit status 1; secrets delivered")
+	assert.Equal(t, "hvm: on_secrets 1/1: false\n", log.String())
 }
 
 func TestSetSecretsError(t *testing.T) {
@@ -284,11 +379,13 @@ func TestSetSecretsError(t *testing.T) {
 		w.WriteHeader(400)
 		json.NewEncoder(w).Encode(api.ErrorResponse{Error: "invalid request: secrets[0].name: PATH is reserved"})
 	})
-	_, err := stub(t, mux).SetSecrets(ctx, "demo", []api.Secret{{Name: "PATH", Value: []byte("x")}})
+	var log bytes.Buffer
+	_, err := stub(t, mux).SetSecrets(ctx, "demo", []api.Secret{{Name: "PATH", Value: []byte("x")}}, &log)
 	var e *Error
 	require.ErrorAs(t, err, &e)
 	assert.Equal(t, 400, e.Status)
 	assert.EqualError(t, err, "invalid request: secrets[0].name: PATH is reserved")
+	assert.Empty(t, log.String())
 }
 
 func TestCreateErrorLine(t *testing.T) {

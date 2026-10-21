@@ -52,7 +52,7 @@ func envWith(sock string, vars map[string]string) func(string) string {
 }
 
 // secretsStub serves PUT /v1/workspaces/demo/secrets, recording each list it
-// receives in *got and answering with demo in the state *state.
+// receives in *got and answering with an event of demo in the state *state.
 func secretsStub(t *testing.T, got *[][]api.Secret, state *string) string {
 	t.Helper()
 	mux := http.NewServeMux()
@@ -61,7 +61,7 @@ func secretsStub(t *testing.T, got *[][]api.Secret, state *string) string {
 		var req api.SecretsRequest
 		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 		*got = append(*got, req.Secrets)
-		json.NewEncoder(w).Encode(api.Workspace{Name: "demo", State: *state})
+		json.NewEncoder(w).Encode(api.CreateEvent{Workspace: &api.Workspace{Name: "demo", State: *state}})
 	})
 	return stubServer(t, mux)
 }

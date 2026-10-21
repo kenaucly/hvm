@@ -400,7 +400,7 @@ func TestStartPrintsNothing(t *testing.T) {
 	var started string
 	mux.HandleFunc("POST /v1/workspaces/{name}/start", func(w http.ResponseWriter, r *http.Request) {
 		started = r.PathValue("name")
-		json.NewEncoder(w).Encode(api.Workspace{Name: started, State: "running"})
+		json.NewEncoder(w).Encode(api.CreateEvent{Workspace: &api.Workspace{Name: started, State: "running"}})
 	})
 	var out, errb bytes.Buffer
 	require.Equal(t, 0, run(ctx, []string{"--socket", stubServer(t, mux), "start", "demo"}, &out, &errb, noEnv), errb.String())

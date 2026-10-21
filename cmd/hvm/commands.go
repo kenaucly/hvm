@@ -263,7 +263,7 @@ func start(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.W
 	if err != nil {
 		return err
 	}
-	_, err = ep.client.Start(ctx, pos[0])
+	_, err = ep.client.Start(ctx, pos[0], io.Discard)
 	return err
 }
 

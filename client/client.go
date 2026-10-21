@@ -23,8 +23,7 @@ import (
 // socket whatever the host.
 const baseURL = "http://hvmd"
 
-// maxEvent caps one line of a create or rebuild response's event stream in
-// bytes.
+// maxEvent caps one line of a streamed response's events in bytes.
 const maxEvent = 1 << 20
 
 // maxErrorBody caps how much of an error response body is read.
@@ -75,7 +74,7 @@ func (c *Client) Close() {
 }
 
 // Error is a failure hvmd reported: a non-2xx response, or the error line
-// that ends a create or rebuild stream.
+// that ends a streamed response.
 type Error struct {
 	Status  int    // the HTTP status
 	Message string // the "error" of the api.ErrorResponse, or the status text
@@ -139,6 +138,14 @@ func (c *Client) build(ctx context.Context, op, path string, cs api.CreateSpec, 
 	if err != nil {
 		return api.Workspace{}, err
 	}
+	return readEvents(resp, op, log)
+}
+
+// readEvents reads resp's stream of api.CreateEvent lines and closes its
+// body. Each log event is written to log with a trailing newline; the
+// workspace event is returned, and the error event as an *Error with the
+// response's status. op names the request in errors of the stream itself.
+func readEvents(resp *http.Response, op string, log io.Writer) (api.Workspace, error) {
 	defer resp.Body.Close()
 	sc := bufio.NewScanner(resp.Body)
 	sc.Buffer(make([]byte, 0, 64<<10), maxEvent)
@@ -191,11 +198,16 @@ func partHeader(name, contentType string) textproto.MIMEHeader {
 	return h
 }
 
-// Start boots the workspace name and returns it.
-func (c *Client) Start(ctx context.Context, name string) (api.Workspace, error) {
-	var w api.Workspace
-	err := c.call(ctx, http.MethodPost, workspacePath(name, "start"), nil, &w)
-	return w, err
+// Start boots the workspace name, runs its hooks and returns it. Each line
+// of hook output is written to log with a trailing newline. A hook that
+// fails is reported as an *Error with the response's status, 200, the
+// workspace still running.
+func (c *Client) Start(ctx context.Context, name string, log io.Writer) (api.Workspace, error) {
+	resp, err := c.do(ctx, http.MethodPost, workspacePath(name, "start"), nil, nil, "")
+	if err != nil {
+		return api.Workspace{}, err
+	}
+	return readEvents(resp, "start", log)
 }
 
 // Suspend snapshots the running workspace name to disk and returns it
@@ -239,23 +251,19 @@ func (c *Client) Resize(ctx context.Context, name string, cs api.CreateSpec) (ap
 	return w, nil
 }
 
-// SetSecrets replaces the workspace name's secrets and returns it.
-func (c *Client) SetSecrets(ctx context.Context, name string, list []api.Secret) (api.Workspace, error) {
+// SetSecrets replaces the workspace name's secrets and returns it; a
+// running workspace also gets them delivered and runs its on_secrets hook.
+// It streams and reports like Start.
+func (c *Client) SetSecrets(ctx context.Context, name string, list []api.Secret, log io.Writer) (api.Workspace, error) {
 	body, err := json.Marshal(api.SecretsRequest{Secrets: list})
 	if err != nil {
 		return api.Workspace{}, err
 	}
-	path := workspacePath(name, "secrets")
-	resp, err := c.do(ctx, http.MethodPut, path, nil, bytes.NewReader(body), "application/json")
+	resp, err := c.do(ctx, http.MethodPut, workspacePath(name, "secrets"), nil, bytes.NewReader(body), "application/json")
 	if err != nil {
 		return api.Workspace{}, err
 	}
-	defer resp.Body.Close()
-	var w api.Workspace
-	if err := json.NewDecoder(resp.Body).Decode(&w); err != nil {
-		return api.Workspace{}, fmt.Errorf("%s %s: decode response: %w", http.MethodPut, path, err)
-	}
-	return w, nil
+	return readEvents(resp, "secrets", log)
 }
 
 // Remove deletes the workspace name; force removes it even when running.
