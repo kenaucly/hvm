@@ -47,7 +47,7 @@ type fakeManager struct {
 	sshKey    func(owner int) (api.SSHKey, error)
 	rebuild   func(owner int, name string, cs api.CreateSpec, ctxTar []byte, log io.Writer, dropData bool) (api.Workspace, error)
 	resize    func(owner int, name string, cs api.CreateSpec) (api.Workspace, error)
-	secrets   func(owner int, name string, list []api.Secret, log io.Writer) (api.Workspace, error)
+	secrets   func(owner int, name string, list []api.Secret, log io.Writer) (api.Workspace, bool, error)
 	takeSnap  func(owner int, name, label string) (api.Snapshot, error)
 	listSnaps func(owner int, all bool) ([]api.Snapshot, error)
 	rmSnap    func(owner int, label string) error
@@ -161,7 +161,7 @@ func (f *fakeManager) Resize(_ context.Context, owner int, name string, cs api.C
 	return f.resize(owner, name, cs)
 }
 
-func (f *fakeManager) SetSecrets(_ context.Context, owner int, name string, list []api.Secret, log io.Writer) (api.Workspace, error) {
+func (f *fakeManager) SetSecrets(_ context.Context, owner int, name string, list []api.Secret, log io.Writer) (api.Workspace, bool, error) {
 	if f.secrets == nil {
 		f.unexpected("SetSecrets")
 	}
@@ -970,11 +970,11 @@ func putSecrets(t *testing.T, c *http.Client, query, body string) *http.Response
 }
 
 func TestSetSecretsAnswersTheWorkspace(t *testing.T) {
-	c := serve(t, &fakeManager{secrets: func(owner int, name string, list []api.Secret, _ io.Writer) (api.Workspace, error) {
+	c := serve(t, &fakeManager{secrets: func(owner int, name string, list []api.Secret, _ io.Writer) (api.Workspace, bool, error) {
 		assert.Equal(t, os.Getuid(), owner)
 		assert.Equal(t, "demo", name)
 		assert.Equal(t, []api.Secret{{Name: "TOKEN", Export: true, Value: []byte("t")}}, list)
-		return api.Workspace{Name: "demo", Secrets: []api.SecretInfo{{Name: "TOKEN", Export: true}}}, nil
+		return api.Workspace{Name: "demo", Secrets: []api.SecretInfo{{Name: "TOKEN", Export: true}}}, false, nil
 	}})
 	resp := putSecrets(t, c, "", `{"secrets":[{"name":"TOKEN","export":true,"value":"dA=="}]}`)
 	assert.Equal(t, 200, resp.StatusCode)
@@ -982,6 +982,7 @@ func TestSetSecretsAnswersTheWorkspace(t *testing.T) {
 	body, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
 	assert.NotContains(t, string(body), `"value"`)
+	assert.NotContains(t, string(body), `"unchanged"`, "a changed set carries no mark")
 	lines := strings.Split(strings.TrimSpace(string(body)), "\n")
 	require.Len(t, lines, 1)
 	var ev api.CreateEvent
@@ -1008,8 +1009,8 @@ func TestSetSecretsErrorMapping(t *testing.T) {
 		{guestError("secrets stored; delivery failed: boom; they apply at the next start"), 502},
 		{store.ErrNotFound, 404},
 	} {
-		c := serve(t, &fakeManager{secrets: func(int, string, []api.Secret, io.Writer) (api.Workspace, error) {
-			return api.Workspace{}, tc.err
+		c := serve(t, &fakeManager{secrets: func(int, string, []api.Secret, io.Writer) (api.Workspace, bool, error) {
+			return api.Workspace{}, false, tc.err
 		}})
 		resp := putSecrets(t, c, "", `{"secrets":[]}`)
 		assert.Equal(t, tc.status, resp.StatusCode, tc.err)
@@ -1026,9 +1027,9 @@ func TestSetSecretsRejectsANonJSONBody(t *testing.T) {
 
 func TestSetSecretsBodyOverLimit(t *testing.T) {
 	called := false
-	c := serve(t, &fakeManager{secrets: func(int, string, []api.Secret, io.Writer) (api.Workspace, error) {
+	c := serve(t, &fakeManager{secrets: func(int, string, []api.Secret, io.Writer) (api.Workspace, bool, error) {
 		called = true
-		return api.Workspace{}, nil
+		return api.Workspace{}, false, nil
 	}})
 	resp := putSecrets(t, c, "", strings.Repeat(" ", maxSecretsRequest+1))
 	assert.Equal(t, 400, resp.StatusCode)
@@ -1038,9 +1039,9 @@ func TestSetSecretsBodyOverLimit(t *testing.T) {
 
 func TestSetSecretsOwnerQuery(t *testing.T) {
 	var gotOwner int
-	c := serve(t, &fakeManager{secrets: func(owner int, _ string, _ []api.Secret, _ io.Writer) (api.Workspace, error) {
+	c := serve(t, &fakeManager{secrets: func(owner int, _ string, _ []api.Secret, _ io.Writer) (api.Workspace, bool, error) {
 		gotOwner = owner
-		return api.Workspace{Name: "demo"}, nil
+		return api.Workspace{Name: "demo"}, false, nil
 	}})
 	resp := putSecrets(t, c, "?owner=1000", `{"secrets":[]}`)
 	if os.Getuid() == 0 {
@@ -1060,9 +1061,9 @@ func TestSetSecretsAcceptsAFullSet(t *testing.T) {
 	body, err := json.Marshal(api.SecretsRequest{Secrets: list})
 	require.NoError(t, err)
 	require.Greater(t, len(body), 1<<20)
-	c := serve(t, &fakeManager{secrets: func(_ int, _ string, got []api.Secret, _ io.Writer) (api.Workspace, error) {
+	c := serve(t, &fakeManager{secrets: func(_ int, _ string, got []api.Secret, _ io.Writer) (api.Workspace, bool, error) {
 		assert.Equal(t, list, got)
-		return api.Workspace{Name: "demo"}, nil
+		return api.Workspace{Name: "demo"}, false, nil
 	}})
 	resp := putSecrets(t, c, "", string(body))
 	assert.Equal(t, 200, resp.StatusCode)
@@ -1319,9 +1320,9 @@ func TestStartErrorBeforeOutput(t *testing.T) {
 }
 
 func TestSetSecretsStreams(t *testing.T) {
-	c := serve(t, &fakeManager{secrets: func(_ int, _ string, _ []api.Secret, log io.Writer) (api.Workspace, error) {
+	c := serve(t, &fakeManager{secrets: func(_ int, _ string, _ []api.Secret, log io.Writer) (api.Workspace, bool, error) {
 		io.WriteString(log, "hvm: on_secrets 1/1: reload\nreloaded\n")
-		return api.Workspace{Name: "demo", Secrets: []api.SecretInfo{{Name: "TOKEN"}}}, nil
+		return api.Workspace{Name: "demo", Secrets: []api.SecretInfo{{Name: "TOKEN"}}}, false, nil
 	}})
 	resp := putSecrets(t, c, "", `{"secrets":[{"name":"TOKEN","value":"dA=="}]}`)
 	assert.Equal(t, 200, resp.StatusCode)
@@ -1333,10 +1334,26 @@ func TestSetSecretsStreams(t *testing.T) {
 	assert.NotContains(t, strings.Join(lines, "\n"), `"value"`)
 }
 
+func TestSecretsStreamMarksUnchanged(t *testing.T) {
+	c := serve(t, &fakeManager{secrets: func(int, string, []api.Secret, io.Writer) (api.Workspace, bool, error) {
+		return api.Workspace{Name: "demo", State: "running"}, true, nil
+	}})
+	resp := putSecrets(t, c, "", `{"secrets":[{"name":"TOKEN","value":"dA=="}]}`)
+	assert.Equal(t, 200, resp.StatusCode)
+	lines := streamLines(t, resp)
+	require.Len(t, lines, 1)
+	assert.Contains(t, lines[0], `"unchanged":true`)
+	var ev api.CreateEvent
+	require.NoError(t, json.Unmarshal([]byte(lines[0]), &ev))
+	assert.True(t, ev.Unchanged)
+	require.NotNil(t, ev.Workspace)
+	assert.Equal(t, "demo", ev.Workspace.Name)
+}
+
 func TestSetSecretsHookErrorAfterOutput(t *testing.T) {
-	c := serve(t, &fakeManager{secrets: func(_ int, _ string, _ []api.Secret, log io.Writer) (api.Workspace, error) {
+	c := serve(t, &fakeManager{secrets: func(_ int, _ string, _ []api.Secret, log io.Writer) (api.Workspace, bool, error) {
 		io.WriteString(log, "hvm: on_secrets 1/1: fail\n")
-		return api.Workspace{Name: "demo"},
+		return api.Workspace{Name: "demo"}, false,
 			fmt.Errorf("%w; secrets delivered", &manager.HookError{Hook: "on_secrets", Index: 1, Count: 1, Code: 1})
 	}})
 	resp := putSecrets(t, c, "", `{"secrets":[{"name":"TOKEN","value":"dA=="}]}`)
@@ -1349,8 +1366,8 @@ func TestSetSecretsHookErrorAfterOutput(t *testing.T) {
 }
 
 func TestSetSecretsErrorBeforeOutput(t *testing.T) {
-	c := serve(t, &fakeManager{secrets: func(int, string, []api.Secret, io.Writer) (api.Workspace, error) {
-		return api.Workspace{}, fmt.Errorf("%w: workspace is starting", manager.ErrState)
+	c := serve(t, &fakeManager{secrets: func(int, string, []api.Secret, io.Writer) (api.Workspace, bool, error) {
+		return api.Workspace{}, false, fmt.Errorf("%w: workspace is starting", manager.ErrState)
 	}})
 	resp := putSecrets(t, c, "", `{"secrets":[{"name":"TOKEN","value":"dA=="}]}`)
 	assert.Equal(t, 409, resp.StatusCode)

@@ -767,7 +767,7 @@ func TestStartResumeOmitsClockRealtimeWithoutTSC(t *testing.T) {
 func TestStartResumeDeliversSecretsStoredWhileSuspended(t *testing.T) {
 	f := newFixture(t)
 	f.suspended(t, 1000, "demo")
-	_, err := f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "TOKEN", Export: true, Value: []byte("t")}}, io.Discard)
+	_, _, err := f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "TOKEN", Export: true, Value: []byte("t")}}, io.Discard)
 	require.NoError(t, err)
 	f.r.show = []string{showActive}
 

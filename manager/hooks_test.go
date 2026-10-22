@@ -31,8 +31,9 @@ type hookScript struct {
 
 // hookAgent is a fake agent for hook tests: it answers a Setup, a Freeze or
 // a Thaw with Done and a Connect with Connected, as guesttest.HoldOpen does,
-// so a start's probes succeed, and an Exec by the script of its command, the
-// last argument of its argv, recording the request.
+// so a start's probes succeed, recording each Setup, and an Exec by the
+// script of its command, the last argument of its argv, recording the
+// request.
 type hookAgent struct {
 	*guesttest.Server
 	scripts map[string]hookScript
@@ -42,6 +43,7 @@ type hookAgent struct {
 
 	mu     sync.Mutex
 	execs  []wire.ExecRequest
+	setups []wire.Setup
 	refuse bool // close every connection after a Connect was answered
 	probed bool
 }
@@ -82,6 +84,12 @@ func (a *hookAgent) serve(conn net.Conn) {
 		a.exec(conn, enc, f)
 		return
 	case wire.TypeSetup, wire.TypeFreeze, wire.TypeThaw:
+		var req wire.Setup
+		if f.Type == wire.TypeSetup && f.Unmarshal(&req) == nil {
+			a.mu.Lock()
+			a.setups = append(a.setups, req)
+			a.mu.Unlock()
+		}
 		if enc.Write(wire.Frame{Type: wire.TypeDone}) != nil {
 			return
 		}
@@ -136,6 +144,13 @@ func (a *hookAgent) Execs() []wire.ExecRequest {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return append([]wire.ExecRequest(nil), a.execs...)
+}
+
+// Setups returns every Setup request received so far, in order.
+func (a *hookAgent) Setups() []wire.Setup {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]wire.Setup(nil), a.setups...)
 }
 
 // hooksOf returns the hook names of reqs, in order.
@@ -390,7 +405,7 @@ func TestSetSecretsRunsHook(t *testing.T) {
 	w := f.createWithHooks(t, 1000, "demo", api.Hooks{OnSecrets: []string{"reload"}})
 
 	var log bytes.Buffer
-	_, err := f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "TOKEN", Value: []byte("t")}}, &log)
+	_, _, err := f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "TOKEN", Value: []byte("t")}}, &log)
 	require.NoError(t, err)
 	assert.Empty(t, log.String(), "a stopped workspace runs nothing")
 	assert.Empty(t, a.Execs())
@@ -398,7 +413,7 @@ func TestSetSecretsRunsHook(t *testing.T) {
 	_, _, err = f.startLogged(t, 1000, "demo")
 	require.NoError(t, err)
 	log.Reset()
-	got, err := f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "TOKEN", Value: []byte("t2")}}, &log)
+	got, _, err := f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "TOKEN", Value: []byte("t2")}}, &log)
 	require.NoError(t, err)
 	assert.Equal(t, "running", got.State)
 	assert.Equal(t, "hvm: on_secrets 1/1: reload\nreloaded\n", log.String())
@@ -410,7 +425,7 @@ func TestSetSecretsRunsHook(t *testing.T) {
 		Hooks: api.Hooks{OnSecrets: []string{"fail"}},
 	}))
 	log.Reset()
-	got, err = f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "TOKEN", Value: []byte("t3")}}, &log)
+	got, _, err = f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "TOKEN", Value: []byte("t3")}}, &log)
 	require.EqualError(t, err, "on_secrets 1/1 failed: exit status 1; secrets delivered")
 	assert.ErrorIs(t, err, ErrHook)
 	assert.Equal(t, "running", got.State)
@@ -427,7 +442,7 @@ func TestSetSecretsHookUnreachable(t *testing.T) {
 	require.NoError(t, err)
 	a.refuseAfterProbes()
 	// The delivery's Setup is refused too: the hook never runs.
-	_, err = f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "TOKEN", Value: []byte("t")}}, io.Discard)
+	_, _, err = f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "TOKEN", Value: []byte("t")}}, io.Discard)
 	require.ErrorIs(t, err, ErrGuest)
 	assert.True(t, strings.HasPrefix(err.Error(), "secrets stored; delivery failed: "), err.Error())
 	assert.Empty(t, a.Execs())

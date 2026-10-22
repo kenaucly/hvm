@@ -102,6 +102,23 @@ func TestSecretsPrintsHookOutput(t *testing.T) {
 	assert.Empty(t, errb.String())
 }
 
+// An unchanged set says so in place of updated, and a running workspace
+// prints no delivered line: nothing was sent.
+func TestSecretsPrintsUnchanged(t *testing.T) {
+	dir := writeSecretsSpec(t)
+	mux := http.NewServeMux()
+	mux.HandleFunc("PUT /v1/workspaces/demo/secrets", func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		io.WriteString(w, "{\"workspace\":{\"name\":\"demo\",\"state\":\"running\"},\"unchanged\":true}\n")
+	})
+	env := envWith(stubServer(t, mux), map[string]string{"TOKEN": "t"})
+	var out, errb bytes.Buffer
+	require.Equal(t, 0, run(ctx, []string{"secrets", "-f", filepath.Join(dir, "hvm.yaml")}, &out, &errb, env), errb.String())
+	assert.Equal(t, "secrets of demo unchanged\n", out.String())
+	assert.Empty(t, errb.String())
+}
+
 // A cancelled secrets update exits 130 without a message, as start does.
 func TestSecretsInterruptedExits130(t *testing.T) {
 	dir := writeSecretsSpec(t)

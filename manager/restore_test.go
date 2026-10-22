@@ -83,7 +83,7 @@ func TestRestoreReplacesDisksAndSpec(t *testing.T) {
 		VCPUs: 4, MemoryMiB: 4096, DiskGiB: 12, DNS: []string{"9.9.9.9"},
 		DataMount: "/home", DataGiB: 4, DefaultUser: "other",
 	}))
-	_, err := f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "LATER", Value: []byte("v")}}, io.Discard)
+	_, _, err := f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "LATER", Value: []byte("v")}}, io.Discard)
 	require.NoError(t, err)
 
 	got, err := f.m.Restore(ctx, 1000, "demo", "clean")

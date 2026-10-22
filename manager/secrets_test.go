@@ -31,7 +31,7 @@ func TestSetSecretsStoredWhenStopped(t *testing.T) {
 	f := newFixture(t)
 	f.withAgent(t, guesttest.Mounting(t, wire.Hello{Protocol: wire.Protocol}))
 	w := f.createWithSecrets(t, 1000, "demo", []api.Secret{{Name: "OLD", Value: []byte("o")}})
-	got, err := f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "TOKEN", Export: true, Value: []byte("t")}}, io.Discard)
+	got, _, err := f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "TOKEN", Export: true, Value: []byte("t")}}, io.Discard)
 	require.NoError(t, err)
 	assert.Equal(t, "stopped", got.State)
 	assert.Equal(t, []api.SecretInfo{{Name: "TOKEN", Export: true}}, got.Secrets)
@@ -48,12 +48,12 @@ func TestSetSecretsDeliversWhenRunning(t *testing.T) {
 	f.r.tree = tree
 	f.r.output("docker image inspect", "dev\n")
 	w := f.createWithData(t, 1000, "demo", "/home", 20)
-	_, err := f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "TOKEN", Export: true, Value: []byte("t")}}, io.Discard)
+	_, _, err := f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "TOKEN", Export: true, Value: []byte("t")}}, io.Discard)
 	require.NoError(t, err)
 	f.r.show = []string{showActive}
 	_, err = f.m.Start(ctx, 1000, "demo", io.Discard)
 	require.NoError(t, err)
-	got, err := f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "TOKEN", Export: true, Value: []byte("t2")}, {Name: "NPMRC", Value: []byte("n")}}, io.Discard)
+	got, _, err := f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "TOKEN", Export: true, Value: []byte("t2")}, {Name: "NPMRC", Value: []byte("n")}}, io.Discard)
 	require.NoError(t, err)
 	assert.Equal(t, "running", got.State)
 	assert.Equal(t, []api.SecretInfo{{Name: "NPMRC"}, {Name: "TOKEN", Export: true}}, got.Secrets)
@@ -76,7 +76,7 @@ func TestSetSecretsDeliveryFailureKeepsRows(t *testing.T) {
 	_, err := f.m.Start(ctx, 1000, "demo", io.Discard)
 	require.NoError(t, err)
 	f.withAgent(t, guesttest.FailingSetup(t, wire.Hello{Protocol: wire.Protocol}, "secret TOKEN: write: boom"))
-	_, err = f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "TOKEN", Export: true, Value: []byte("t2")}}, io.Discard)
+	_, _, err = f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "TOKEN", Export: true, Value: []byte("t2")}}, io.Discard)
 	require.ErrorIs(t, err, ErrGuest)
 	assert.EqualError(t, err, "secrets stored; delivery failed: secret TOKEN: write: boom; they apply at the next start")
 	assert.Len(t, f.agent.Setups(), 1, "the new set was sent")
@@ -92,7 +92,7 @@ func TestSetSecretsOldAgentSaysRebuild(t *testing.T) {
 	_, err := f.m.Start(ctx, 1000, "demo", io.Discard)
 	require.NoError(t, err)
 	f.withAgent(t, guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: 3}, nil)))
-	_, err = f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "TOKEN", Value: []byte("t2")}}, io.Discard)
+	_, _, err = f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "TOKEN", Value: []byte("t2")}}, io.Discard)
 	require.True(t, errors.Is(err, ErrGuest), err)
 	assert.EqualError(t, err, "secrets stored; the guest agent is too old to take them; stop the workspace and run hvm rebuild")
 	assert.Equal(t, []store.Secret{{Name: "TOKEN", Value: []byte("t2")}}, secretRows(t, f, w.ID))
@@ -139,7 +139,7 @@ func TestSetupCarriesTargets(t *testing.T) {
 	f.withAgent(t, guesttest.Mounting(t, wire.Hello{Protocol: wire.Protocol}))
 	ws := f.create(t, 1000, "demo")
 	list := []api.Secret{{Name: "k", Value: []byte("v"), Path: "~/.k", Owner: "dev", Mode: "0400"}}
-	gotW, err := f.m.SetSecrets(ctx, 1000, "demo", list, io.Discard)
+	gotW, _, err := f.m.SetSecrets(ctx, 1000, "demo", list, io.Discard)
 	require.NoError(t, err)
 	assert.Equal(t, []api.SecretInfo{{Name: "k", Path: "~/.k", Owner: "dev", Mode: "0400"}}, gotW.Secrets)
 	assert.Equal(t, []store.Secret{{Name: "k", Value: []byte("v"), Path: "~/.k", Owner: "dev", Mode: "0400"}}, secretRows(t, f, ws.ID))
@@ -160,7 +160,7 @@ func TestSetSecretsUnreachableGuestKeepsRows(t *testing.T) {
 	_, err := f.m.Start(ctx, 1000, "demo", io.Discard)
 	require.NoError(t, err)
 	f.withAgent(t, guesttest.Refusing(t))
-	_, err = f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "TOKEN", Value: []byte("t")}}, io.Discard)
+	_, _, err = f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "TOKEN", Value: []byte("t")}}, io.Discard)
 	require.ErrorIs(t, err, ErrGuest)
 	assert.True(t, strings.HasPrefix(err.Error(), "secrets stored; delivery failed: "), err.Error())
 	assert.Contains(t, err.Error(), "; they apply at the next start")
@@ -173,7 +173,7 @@ func TestSetSecretsBusyDuringStart(t *testing.T) {
 	unlock, err := Lock(f.m, 1000, "demo")
 	require.NoError(t, err)
 	defer unlock()
-	_, err = f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "TOKEN", Value: []byte("t2")}}, io.Discard)
+	_, _, err = f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "TOKEN", Value: []byte("t2")}}, io.Discard)
 	assert.ErrorIs(t, err, ErrBusy)
 	assert.Equal(t, []store.Secret{{Name: "TOKEN", Value: []byte("t")}}, secretRows(t, f, w.ID))
 }
@@ -181,7 +181,7 @@ func TestSetSecretsBusyDuringStart(t *testing.T) {
 func TestSetSecretsLimits(t *testing.T) {
 	f := newFixture(t)
 	w := f.createWithSecrets(t, 1000, "demo", []api.Secret{{Name: "TOKEN", Value: []byte("t")}})
-	_, err := f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "DEPLOY_KEY", Value: bytes.Repeat([]byte("k"), 70<<10)}}, io.Discard)
+	_, _, err := f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "DEPLOY_KEY", Value: bytes.Repeat([]byte("k"), 70<<10)}}, io.Discard)
 	require.ErrorIs(t, err, ErrInvalid)
 	assert.EqualError(t, err, "invalid request: secret DEPLOY_KEY: 70 KiB is over the 64 KiB limit")
 	assert.Equal(t, []store.Secret{{Name: "TOKEN", Value: []byte("t")}}, secretRows(t, f, w.ID))
@@ -189,20 +189,90 @@ func TestSetSecretsLimits(t *testing.T) {
 
 func TestSetSecretsNotFound(t *testing.T) {
 	f := newFixture(t)
-	_, err := f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "TOKEN", Value: []byte("t")}}, io.Discard)
+	_, _, err := f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "TOKEN", Value: []byte("t")}}, io.Discard)
 	assert.True(t, errors.Is(err, store.ErrNotFound), err)
 }
 
 func TestSetSecretsStoredWhenSuspended(t *testing.T) {
 	f := newFixture(t)
 	w := f.suspended(t, 1000, "demo")
-	_, err := f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "OLD", Value: []byte("o")}}, io.Discard)
+	_, _, err := f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "OLD", Value: []byte("o")}}, io.Discard)
 	require.NoError(t, err)
 	setups := len(f.agent.Setups())
-	got, err := f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "TOKEN", Export: true, Value: []byte("t")}}, io.Discard)
+	got, _, err := f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "TOKEN", Export: true, Value: []byte("t")}}, io.Discard)
 	require.NoError(t, err)
 	assert.Equal(t, "suspended", got.State)
 	assert.Equal(t, []api.SecretInfo{{Name: "TOKEN", Export: true}}, got.Secrets)
 	assert.Equal(t, []store.Secret{{Name: "TOKEN", Export: true, Value: []byte("t")}}, secretRows(t, f, w.ID))
 	assert.Len(t, f.agent.Setups(), setups, "a suspended workspace only stores")
+}
+
+// An unchanged set, in any order, stores, delivers and runs nothing.
+func TestSetSecretsUnchangedDoesNothing(t *testing.T) {
+	f := newFixture(t)
+	a := newHookAgent(t, map[string]hookScript{"echo ran": {out: "ran\n"}})
+	f.withAgent(t, a.Server)
+	f.r.output("docker image inspect", "dev\n")
+	w, err := f.m.Create(ctx, 1000, api.CreateSpec{
+		Name:    "demo",
+		Hooks:   api.Hooks{OnSecrets: []string{"echo ran"}},
+		Secrets: []api.Secret{{Name: "A", Value: []byte("1")}, {Name: "B", Value: []byte("2")}},
+	}, contextTar(t), io.Discard)
+	require.NoError(t, err)
+	_, _, err = f.startLogged(t, 1000, "demo")
+	require.NoError(t, err)
+	rows, updated := secretRows(t, f, w.ID), storeRow(t, f, w.ID).UpdatedAt
+	setups, execs := len(a.Setups()), len(a.Execs())
+	require.Equal(t, 1, setups, "the start sent its Setup")
+
+	var log bytes.Buffer
+	got, unchanged, err := f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "B", Value: []byte("2")}, {Name: "A", Value: []byte("1")}}, &log)
+	require.NoError(t, err)
+	assert.True(t, unchanged)
+	assert.Equal(t, "running", got.State)
+	assert.Equal(t, []api.SecretInfo{{Name: "A"}, {Name: "B"}}, got.Secrets)
+	assert.NotContains(t, log.String(), "echo ran", "no on_secrets marker")
+	assert.Empty(t, log.String())
+	assert.Len(t, a.Setups(), setups, "no second Setup")
+	assert.Len(t, a.Execs(), execs, "no hook ran")
+	assert.Equal(t, rows, secretRows(t, f, w.ID))
+	assert.Equal(t, updated, storeRow(t, f, w.ID).UpdatedAt, "the rows were not replaced")
+}
+
+func TestSetSecretsModeChangeStores(t *testing.T) {
+	f := newFixture(t)
+	w := f.createWithSecrets(t, 1000, "demo", []api.Secret{{Name: "A", Value: []byte("1")}, {Name: "npmrc", Value: []byte("n"), Path: "~/.npmrc"}})
+	got, unchanged, err := f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "A", Value: []byte("1")}, {Name: "npmrc", Value: []byte("n"), Path: "~/.npmrc", Mode: "0400"}}, io.Discard)
+	require.NoError(t, err)
+	assert.False(t, unchanged)
+	assert.Equal(t, []api.SecretInfo{{Name: "A"}, {Name: "npmrc", Path: "~/.npmrc", Mode: "0400"}}, got.Secrets)
+	assert.Equal(t, []store.Secret{{Name: "A", Value: []byte("1")}, {Name: "npmrc", Value: []byte("n"), Path: "~/.npmrc", Mode: "0400"}}, secretRows(t, f, w.ID))
+}
+
+func TestSetSecretsValueChangeStores(t *testing.T) {
+	f := newFixture(t)
+	f.withAgent(t, guesttest.Mounting(t, wire.Hello{Protocol: wire.Protocol}))
+	w := f.createWithSecrets(t, 1000, "demo", []api.Secret{{Name: "A", Value: []byte("1")}, {Name: "B", Value: []byte("2")}})
+	f.r.show = []string{showActive}
+	_, err := f.m.Start(ctx, 1000, "demo", io.Discard)
+	require.NoError(t, err)
+	setups := len(f.agent.Setups())
+	_, unchanged, err := f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "A", Value: []byte("1")}, {Name: "B", Value: []byte("3")}}, io.Discard)
+	require.NoError(t, err)
+	assert.False(t, unchanged)
+	want := []store.Secret{{Name: "A", Value: []byte("1")}, {Name: "B", Value: []byte("3")}}
+	assert.Equal(t, want, secretRows(t, f, w.ID))
+	got := f.agent.Setups()
+	require.Len(t, got, setups+1, "the new set was delivered")
+	assert.Equal(t, []wire.Secret{{Name: "A", Value: []byte("1")}, {Name: "B", Value: []byte("3")}}, got[len(got)-1].Secrets)
+}
+
+// The store reads an empty value back as nil; the same empty value sent
+// again is still unchanged.
+func TestSetSecretsUnchangedEmptyValue(t *testing.T) {
+	f := newFixture(t)
+	f.createWithSecrets(t, 1000, "demo", []api.Secret{{Name: "E", Value: []byte{}}})
+	_, unchanged, err := f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "E", Value: []byte{}}}, io.Discard)
+	require.NoError(t, err)
+	assert.True(t, unchanged)
 }

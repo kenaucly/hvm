@@ -1,6 +1,7 @@
 package manager
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -38,26 +39,38 @@ import (
 // runs nothing. A *HookError is returned as "<error>; secrets delivered", an
 // interrupted or unreachable hook's error as runHook words it, each with the
 // workspace.
-func (m *Manager) SetSecrets(ctx context.Context, ownerUID int, name string, list []api.Secret, log io.Writer) (api.Workspace, error) {
+//
+// The bool reports an unchanged set: when the rows of list, in name order,
+// equal the stored ones by secretsEqual, whatever the workspace's state,
+// SetSecrets stores, delivers and runs nothing and returns the workspace.
+func (m *Manager) SetSecrets(ctx context.Context, ownerUID int, name string, list []api.Secret, log io.Writer) (api.Workspace, bool, error) {
 	rows, err := secretRows(list)
 	if err != nil {
-		return api.Workspace{}, err
+		return api.Workspace{}, false, err
 	}
 	slices.SortFunc(rows, func(a, b store.Secret) int { return strings.Compare(a.Name, b.Name) })
 	unlock, err := m.lock(ownerUID, name)
 	if err != nil {
-		return api.Workspace{}, err
+		return api.Workspace{}, false, err
 	}
 	defer unlock()
 	w, err := m.st.Get(ctx, ownerUID, name)
 	if err != nil {
-		return api.Workspace{}, err
+		return api.Workspace{}, false, err
+	}
+	stored, err := m.st.Secrets(ctx, w.ID)
+	if err != nil {
+		return api.Workspace{}, false, fmt.Errorf("secrets: %w", err)
+	}
+	slices.SortFunc(stored, func(a, b store.Secret) int { return strings.Compare(a.Name, b.Name) })
+	if secretsEqual(rows, stored) {
+		return m.toAPI(ctx, w), true, nil
 	}
 	// Detach from the request: once the rows are replaced, a client that
 	// goes away must not cut the delivery short.
 	bg := context.WithoutCancel(ctx)
 	if err := m.st.ReplaceSecrets(bg, w.ID, rows); err != nil {
-		return api.Workspace{}, err
+		return api.Workspace{}, false, err
 	}
 	if w.State == store.StateRunning {
 		if err := m.deliver(bg, w, setupFromRows(w, rows)); err != nil {
@@ -66,7 +79,7 @@ func (m *Manager) SetSecrets(ctx context.Context, ownerUID int, name string, lis
 			if errors.As(err, &se) {
 				msg = se.Message
 			}
-			return api.Workspace{}, &deliveryError{msg: msg, old: errors.Is(err, guest.ErrProtocol)}
+			return api.Workspace{}, false, &deliveryError{msg: msg, old: errors.Is(err, guest.ErrProtocol)}
 		}
 	}
 	var herr error
@@ -75,13 +88,23 @@ func (m *Manager) SetSecrets(ctx context.Context, ownerUID int, name string, lis
 	}
 	w, err = m.st.GetByID(bg, w.ID)
 	if err != nil {
-		return api.Workspace{}, errors.Join(herr, err)
+		return api.Workspace{}, false, errors.Join(herr, err)
 	}
 	var he *HookError
 	if errors.As(herr, &he) {
-		return m.toAPI(bg, w), fmt.Errorf("%w; secrets delivered", herr)
+		return m.toAPI(bg, w), false, fmt.Errorf("%w; secrets delivered", herr)
 	}
-	return m.toAPI(bg, w), herr
+	return m.toAPI(bg, w), false, herr
+}
+
+// secretsEqual reports whether the secret rows a and b, each in name order,
+// are the same set: the same names with the same value bytes, a nil and an
+// empty value alike, export flag, path, owner and mode.
+func secretsEqual(a, b []store.Secret) bool {
+	return slices.EqualFunc(a, b, func(x, y store.Secret) bool {
+		return x.Name == y.Name && bytes.Equal(x.Value, y.Value) && x.Export == y.Export &&
+			x.Path == y.Path && x.Owner == y.Owner && x.Mode == y.Mode
+	})
 }
 
 // deliveryError is SetSecrets' error when the rows were replaced but the

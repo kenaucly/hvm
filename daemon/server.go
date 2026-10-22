@@ -57,7 +57,7 @@ type Manager interface {
 	SSHKey(ctx context.Context, ownerUID int) (api.SSHKey, error)
 	Rebuild(ctx context.Context, ownerUID int, name string, cs api.CreateSpec, context io.Reader, log io.Writer, dropData bool) (api.Workspace, error)
 	Resize(ctx context.Context, ownerUID int, name string, cs api.CreateSpec) (api.Workspace, error)
-	SetSecrets(ctx context.Context, ownerUID int, name string, list []api.Secret, log io.Writer) (api.Workspace, error)
+	SetSecrets(ctx context.Context, ownerUID int, name string, list []api.Secret, log io.Writer) (api.Workspace, bool, error)
 	TakeSnapshot(ctx context.Context, ownerUID int, name, label string) (api.Snapshot, error)
 	ListSnapshots(ctx context.Context, ownerUID int, all bool) ([]api.Snapshot, error)
 	RemoveSnapshot(ctx context.Context, ownerUID int, label string) error
@@ -269,18 +269,19 @@ func (s *Server) build(w http.ResponseWriter, r *http.Request, uid int, call bui
 
 	lw := newLineWriter(w)
 	ws, err := call(r.Context(), owner, cs, contextPart, lw)
-	finishStream(w, r, lw, ws, err)
+	finishStream(w, r, lw, ws, false, err)
 }
 
 // finishStream ends a request whose output went to lw with the outcome of
 // the call: an error before any output as a plain error response, else the
-// workspace or the error as the stream's final event.
-func finishStream(w http.ResponseWriter, r *http.Request, lw *lineWriter, ws api.Workspace, err error) {
+// workspace or the error as the stream's final event, the workspace's marked
+// unchanged when the call changed nothing.
+func finishStream(w http.ResponseWriter, r *http.Request, lw *lineWriter, ws api.Workspace, unchanged bool, err error) {
 	if err != nil && !lw.Started() {
 		writeError(w, r, err)
 		return
 	}
-	ev := api.CreateEvent{Workspace: &ws}
+	ev := api.CreateEvent{Workspace: &ws, Unchanged: unchanged}
 	if err != nil {
 		_, msg := failure(r, err)
 		ev = api.CreateEvent{Error: msg}
@@ -344,7 +345,7 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request, uid int) {
 	}
 	lw := newLineWriter(w)
 	ws, err := s.m.Start(r.Context(), owner, r.PathValue("name"), lw)
-	finishStream(w, r, lw, ws, err)
+	finishStream(w, r, lw, ws, false, err)
 }
 
 func (s *Server) suspend(w http.ResponseWriter, r *http.Request, uid int) {
@@ -408,7 +409,8 @@ func (s *Server) resize(w http.ResponseWriter, r *http.Request, uid int) {
 // setSecrets replaces the secrets of workspace name with the
 // api.SecretsRequest in the JSON body, delivering them when it runs, and
 // streams the on_secrets hook's output and the result, the workspace, whose
-// secrets carry no values, as start does.
+// secrets carry no values, as start does; the final event is marked
+// unchanged when the set equals the stored one and nothing was done.
 func (s *Server) setSecrets(w http.ResponseWriter, r *http.Request, uid int) {
 	owner, _, err := resolveOwner(uid, r.URL.Query())
 	if err != nil {
@@ -421,8 +423,8 @@ func (s *Server) setSecrets(w http.ResponseWriter, r *http.Request, uid int) {
 		return
 	}
 	lw := newLineWriter(w)
-	ws, err := s.m.SetSecrets(r.Context(), owner, r.PathValue("name"), req.Secrets, lw)
-	finishStream(w, r, lw, ws, err)
+	ws, unchanged, err := s.m.SetSecrets(r.Context(), owner, r.PathValue("name"), req.Secrets, lw)
+	finishStream(w, r, lw, ws, unchanged, err)
 }
 
 // remove takes an optional ?force=1 and answers 204 with no body.
