@@ -1,0 +1,176 @@
+package manager_test
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/kenaucly/hvm/api"
+	. "github.com/kenaucly/hvm/manager"
+	"github.com/kenaucly/hvm/store"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestPlan(t *testing.T) {
+	// demoSpec is the spec demo was created with: the defaults and a 10 GiB
+	// data disk at /home.
+	demoSpec := func() api.CreateSpec {
+		return api.CreateSpec{Name: "demo", Data: &api.DataSpec{Mount: "/home", SizeGiB: api.Int(10)}}
+	}
+	two := []api.Secret{{Name: "A"}, {Name: "B", Value: []byte("ignored")}}
+	start := api.PlanStep{Op: "start"}
+	for _, c := range []struct {
+		name string
+		// state and pending are written to demo's row before the plan;
+		// state "" keeps it stopped.
+		state   string
+		pending bool
+		// setup, when set, changes the fixture before the plan.
+		setup func(t *testing.T, f *fixture, row store.Workspace)
+		// target is the workspace planned, demo when empty.
+		target string
+		spec   func() api.CreateSpec
+		// digest is the request's digest; "" means the row's own.
+		digest   string
+		dropData bool
+		noStart  bool
+		want     []api.PlanStep
+		drops    string
+		err      error
+		msg      string
+	}{
+		{name: "unknown name", target: "other", spec: func() api.CreateSpec { return api.CreateSpec{Name: "other"} },
+			want: []api.PlanStep{{Op: "create", Reason: "no such workspace"}, start}},
+		{name: "unknown name no start", target: "other", noStart: true, spec: func() api.CreateSpec { return api.CreateSpec{Name: "other"} },
+			want: []api.PlanStep{{Op: "create", Reason: "no such workspace"}}},
+		{name: "stopped same spec", want: []api.PlanStep{start}},
+		{name: "stopped same spec no start", noStart: true, want: []api.PlanStep{}},
+		{name: "running same spec", state: store.StateRunning, want: []api.PlanStep{}},
+		{name: "running with secrets", state: store.StateRunning,
+			spec: func() api.CreateSpec { cs := demoSpec(); cs.Secrets = two; return cs },
+			want: []api.PlanStep{{Op: "secrets", Reason: "2 declared"}}},
+		{name: "stopped with secrets", spec: func() api.CreateSpec { cs := demoSpec(); cs.Secrets = two; return cs },
+			want: []api.PlanStep{{Op: "secrets", Reason: "2 declared"}, start}},
+		{name: "suspended same spec", state: store.StateSuspended, want: []api.PlanStep{start}},
+		{name: "suspended create pending", state: store.StateSuspended, pending: true, want: []api.PlanStep{start}},
+		{name: "stopped create pending", pending: true, want: []api.PlanStep{start}},
+		{name: "running create pending", state: store.StateRunning, pending: true,
+			want: []api.PlanStep{{Op: "stop", Reason: "on_create pending"}, start}},
+		{name: "running digest changed", state: store.StateRunning, digest: "E",
+			want: []api.PlanStep{{Op: "stop", Reason: "workspace is running"}, {Op: "rebuild", Reason: "build context changed"}, start}},
+		{name: "suspended digest changed", state: store.StateSuspended, digest: "E",
+			want: []api.PlanStep{{Op: "stop", Reason: "workspace is suspended"}, {Op: "rebuild", Reason: "build context changed"}, start}},
+		{name: "rebuild takes the secrets", digest: "E",
+			spec: func() api.CreateSpec { cs := demoSpec(); cs.Secrets = two; return cs },
+			want: []api.PlanStep{{Op: "rebuild", Reason: "build context changed"}, start}},
+		{name: "image unknown",
+			setup: func(t *testing.T, f *fixture, row store.Workspace) {
+				require.NoError(t, f.st.UpdateSpec(ctx, row.ID, store.SpecUpdate{
+					VCPUs: row.VCPUs, MemoryMiB: row.MemoryMiB, DiskGiB: row.DiskGiB, DNS: row.DNS,
+					DataMount: row.DataMount, DataGiB: row.DataGiB, DefaultUser: row.DefaultUser, Hooks: row.Hooks,
+				}))
+			},
+			digest: "E",
+			want:   []api.PlanStep{{Op: "rebuild", Reason: "image unknown"}, start}},
+		{name: "adds a data disk", target: "bare",
+			setup: func(t *testing.T, f *fixture, _ store.Workspace) { f.create(t, 1000, "bare") },
+			spec: func() api.CreateSpec {
+				return api.CreateSpec{Name: "bare", Data: &api.DataSpec{Mount: "/home", SizeGiB: api.Int(10)}}
+			},
+			want: []api.PlanStep{{Op: "rebuild", Reason: "hvm.yaml adds a data disk"}, start}},
+		{name: "drops the data disk", spec: func() api.CreateSpec { return api.CreateSpec{Name: "demo"} },
+			want:  []api.PlanStep{{Op: "rebuild", Reason: "data disk dropped; /home will be lost"}, start},
+			drops: "/home"},
+		{name: "drops the data disk with the flag", dropData: true, spec: func() api.CreateSpec { return api.CreateSpec{Name: "demo"} },
+			want:  []api.PlanStep{{Op: "rebuild", Reason: "data disk dropped; /home will be lost"}, start},
+			drops: "/home"},
+		{name: "resize memory and disk",
+			spec: func() api.CreateSpec {
+				cs := demoSpec()
+				cs.Resources = api.Resources{MemoryMiB: api.Int(4096), DiskGiB: api.Int(20)}
+				return cs
+			},
+			want: []api.PlanStep{{Op: "resize", Reason: "memory_mib 2048 to 4096, disk_gib 10 to 20"}, start}},
+		{name: "resize every field", state: store.StateRunning,
+			spec: func() api.CreateSpec {
+				return api.CreateSpec{Name: "demo", Resources: res(4, 4096, 20),
+					Data:    &api.DataSpec{Mount: "/srv", SizeGiB: api.Int(20)},
+					Network: api.Network{DNS: []string{"9.9.9.9"}},
+					Hooks:   api.Hooks{OnStart: []string{"true"}}}
+			},
+			want: []api.PlanStep{{Op: "stop", Reason: "workspace is running"},
+				{Op: "resize", Reason: "vcpus 2 to 4, memory_mib 2048 to 4096, disk_gib 10 to 20, data.size_gib 10 to 20, data.mount, dns, hooks"}, start}},
+		{name: "resize dns and hooks",
+			spec: func() api.CreateSpec {
+				cs := demoSpec()
+				cs.Network = api.Network{DNS: []string{"9.9.9.9"}}
+				cs.Hooks = api.Hooks{OnCreate: []string{"make"}}
+				return cs
+			},
+			want: []api.PlanStep{{Op: "resize", Reason: "dns, hooks"}, start}},
+		{name: "rebuild replaces a resize", digest: "E",
+			spec: func() api.CreateSpec {
+				cs := demoSpec()
+				cs.Resources = api.Resources{MemoryMiB: api.Int(4096)}
+				return cs
+			},
+			want: []api.PlanStep{{Op: "rebuild", Reason: "build context changed"}, start}},
+		{name: "data shrink",
+			spec: func() api.CreateSpec {
+				return api.CreateSpec{Name: "demo", Data: &api.DataSpec{Mount: "/home", SizeGiB: api.Int(5)}}
+			},
+			err: ErrInvalid, msg: "data disk is 10 GiB; 5 GiB would shrink it"},
+		{name: "root shrink",
+			spec: func() api.CreateSpec { cs := demoSpec(); cs.Resources = api.Resources{DiskGiB: api.Int(8)}; return cs },
+			err:  ErrInvalid, msg: "root disk is 10 GiB; 8 GiB would shrink it"},
+		{name: "name mismatch", spec: func() api.CreateSpec { cs := demoSpec(); cs.Name = "other"; return cs },
+			err: ErrInvalid, msg: "spec name other does not match workspace demo"},
+		{name: "invalid spec", spec: func() api.CreateSpec { cs := demoSpec(); cs.Resources = api.Resources{VCPUs: api.Int(0)}; return cs },
+			err: ErrInvalid},
+		{name: "starting", state: store.StateStarting, err: ErrState, msg: "workspace is starting"},
+		{name: "data disk missing",
+			setup: func(t *testing.T, f *fixture, row store.Workspace) {
+				require.NoError(t, os.Remove(filepath.Join(f.data, "vms", row.ID, "data.ext4")))
+			},
+			want: []api.PlanStep{{Op: "rebuild", Reason: "data disk is missing"}, start}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			w := f.createWithData(t, 1000, "demo", "/home", 10)
+			row := storeRow(t, f, w.ID)
+			require.NotEmpty(t, row.ContextDigest)
+			if c.state != "" {
+				require.NoError(t, f.st.SetState(ctx, w.ID, c.state, ""))
+			}
+			require.NoError(t, f.st.SetCreatePending(ctx, w.ID, c.pending))
+			if c.setup != nil {
+				c.setup(t, f, row)
+			}
+			target, cs, digest := c.target, demoSpec(), c.digest
+			if target == "" {
+				target = "demo"
+			}
+			if c.spec != nil {
+				cs = c.spec()
+			}
+			if digest == "" {
+				digest = row.ContextDigest
+			}
+			before := storeRow(t, f, w.ID)
+			n := len(f.r.calls())
+			got, err := f.m.Plan(ctx, 1000, target, api.PlanRequest{Spec: cs, ContextDigest: digest, DropData: c.dropData, NoStart: c.noStart})
+			assert.Len(t, f.r.calls(), n, "a plan runs nothing")
+			assert.Equal(t, before, storeRow(t, f, w.ID), "a plan writes nothing")
+			if c.err != nil {
+				require.ErrorIs(t, err, c.err)
+				if c.msg != "" {
+					assert.Equal(t, c.err.Error()+": "+c.msg, err.Error())
+				}
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, api.Plan{Steps: c.want, DropsData: c.drops}, got)
+		})
+	}
+}

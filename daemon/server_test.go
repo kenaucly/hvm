@@ -47,6 +47,7 @@ type fakeManager struct {
 	sshKey    func(owner int) (api.SSHKey, error)
 	rebuild   func(owner int, name string, cs api.CreateSpec, ctxTar []byte, log io.Writer, dropData bool) (api.Workspace, error)
 	resize    func(owner int, name string, cs api.CreateSpec) (api.Workspace, error)
+	plan      func(owner int, name string, req api.PlanRequest) (api.Plan, error)
 	secrets   func(owner int, name string, list []api.Secret, log io.Writer) (api.Workspace, bool, error)
 	takeSnap  func(owner int, name, label string) (api.Snapshot, error)
 	listSnaps func(owner int, all bool) ([]api.Snapshot, error)
@@ -159,6 +160,13 @@ func (f *fakeManager) Resize(_ context.Context, owner int, name string, cs api.C
 		f.unexpected("Resize")
 	}
 	return f.resize(owner, name, cs)
+}
+
+func (f *fakeManager) Plan(_ context.Context, owner int, name string, req api.PlanRequest) (api.Plan, error) {
+	if f.plan == nil {
+		f.unexpected("Plan")
+	}
+	return f.plan(owner, name, req)
 }
 
 func (f *fakeManager) SetSecrets(_ context.Context, owner int, name string, list []api.Secret, log io.Writer) (api.Workspace, bool, error) {
@@ -954,6 +962,75 @@ func TestResizeRejectsANonJSONBody(t *testing.T) {
 	resp := postResize(t, c, "not json")
 	assert.Equal(t, 400, resp.StatusCode)
 	assert.True(t, strings.HasPrefix(decodeError(t, resp), "bad request: "))
+}
+
+// postPlan posts body as JSON to the plan route of demo, with query
+// appended to the URL.
+func postPlan(t *testing.T, c *http.Client, query, body string) *http.Response {
+	t.Helper()
+	resp, err := c.Post("http://hvmd/v1/workspaces/demo/plan"+query, "application/json", strings.NewReader(body))
+	require.NoError(t, err)
+	t.Cleanup(func() { resp.Body.Close() })
+	return resp
+}
+
+func TestPlanRoute(t *testing.T) {
+	want := api.Plan{Steps: []api.PlanStep{{Op: "secrets", Reason: "1 declared"}, {Op: "start"}}}
+	var gotOwner int
+	var got []api.PlanRequest
+	c := serve(t, &fakeManager{plan: func(owner int, name string, req api.PlanRequest) (api.Plan, error) {
+		gotOwner = owner
+		assert.Equal(t, "demo", name)
+		got = append(got, req)
+		return want, nil
+	}})
+	js, err := json.Marshal(api.PlanRequest{
+		Spec:          api.CreateSpec{Name: "demo", Secrets: []api.Secret{{Name: "TOKEN", Export: true, Value: []byte("t")}}},
+		ContextDigest: "sha256:abc",
+		NoStart:       true,
+	})
+	require.NoError(t, err)
+	resp := postPlan(t, c, "", string(js))
+	assert.Equal(t, 200, resp.StatusCode)
+	assert.Equal(t, "application/json", resp.Header.Get("Content-Type"))
+	var plan api.Plan
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&plan))
+	assert.Equal(t, want, plan)
+	assert.Equal(t, os.Getuid(), gotOwner)
+	require.Len(t, got, 1)
+	assert.Equal(t, []api.Secret{{Name: "TOKEN", Export: true}}, got[0].Spec.Secrets, "the value never reaches the manager")
+	assert.Equal(t, "sha256:abc", got[0].ContextDigest)
+	assert.True(t, got[0].NoStart)
+
+	resp = postPlan(t, c, "", "not json")
+	assert.Equal(t, 400, resp.StatusCode)
+	assert.True(t, strings.HasPrefix(decodeError(t, resp), "bad request: "))
+	assert.Len(t, got, 1, "a malformed body never reaches the manager")
+
+	resp = postPlan(t, c, "?owner=1000", `{"spec":{"name":"demo"}}`)
+	if os.Getuid() == 0 {
+		assert.Equal(t, 200, resp.StatusCode)
+		assert.Equal(t, 1000, gotOwner)
+	} else {
+		assert.Equal(t, 403, resp.StatusCode)
+	}
+}
+
+func TestPlanErrorMapping(t *testing.T) {
+	for _, tc := range []struct {
+		err    error
+		status int
+	}{
+		{fmt.Errorf("%w: data disk is 20 GiB; 10 GiB would shrink it", manager.ErrInvalid), 400},
+		{fmt.Errorf("%w: workspace is starting", manager.ErrState), 409},
+	} {
+		c := serve(t, &fakeManager{plan: func(int, string, api.PlanRequest) (api.Plan, error) {
+			return api.Plan{}, tc.err
+		}})
+		resp := postPlan(t, c, "", `{"spec":{"name":"demo"}}`)
+		assert.Equal(t, tc.status, resp.StatusCode, tc.err)
+		assert.Equal(t, tc.err.Error(), decodeError(t, resp))
+	}
 }
 
 // putSecrets puts body as JSON to the secrets route of demo, with query

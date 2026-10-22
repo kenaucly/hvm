@@ -57,6 +57,7 @@ type Manager interface {
 	SSHKey(ctx context.Context, ownerUID int) (api.SSHKey, error)
 	Rebuild(ctx context.Context, ownerUID int, name string, cs api.CreateSpec, context io.Reader, log io.Writer, dropData bool) (api.Workspace, error)
 	Resize(ctx context.Context, ownerUID int, name string, cs api.CreateSpec) (api.Workspace, error)
+	Plan(ctx context.Context, ownerUID int, name string, req api.PlanRequest) (api.Plan, error)
 	SetSecrets(ctx context.Context, ownerUID int, name string, list []api.Secret, log io.Writer) (api.Workspace, bool, error)
 	TakeSnapshot(ctx context.Context, ownerUID int, name, label string) (api.Snapshot, error)
 	ListSnapshots(ctx context.Context, ownerUID int, all bool) ([]api.Snapshot, error)
@@ -121,6 +122,7 @@ func New(m Manager, cfg Config) *Server {
 	s.handle("POST "+ws+"/{name}/stop", s.stop)
 	s.handle("POST "+ws+"/{name}/rebuild", s.rebuild)
 	s.handle("POST "+ws+"/{name}/resize", s.resize)
+	s.handle("POST "+ws+"/{name}/plan", s.plan)
 	s.handle("POST "+ws+"/{name}/restore", s.restore)
 	s.handle("PUT "+ws+"/{name}/secrets", s.setSecrets)
 	s.handle("DELETE "+ws+"/{name}", s.remove)
@@ -404,6 +406,31 @@ func (s *Server) resize(w http.ResponseWriter, r *http.Request, uid int) {
 		return
 	}
 	writeJSON(w, http.StatusOK, ws)
+}
+
+// plan answers the steps hvm apply runs to bring workspace name to the
+// api.PlanRequest in the JSON body. Secret values in the request are
+// dropped before the manager sees them.
+func (s *Server) plan(w http.ResponseWriter, r *http.Request, uid int) {
+	owner, _, err := resolveOwner(uid, r.URL.Query())
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	var req api.PlanRequest
+	if err := readRequest(r.Body, "plan request", &req); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	for i := range req.Spec.Secrets {
+		req.Spec.Secrets[i].Value = nil
+	}
+	plan, err := s.m.Plan(r.Context(), owner, r.PathValue("name"), req)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, plan)
 }
 
 // setSecrets replaces the secrets of workspace name with the
