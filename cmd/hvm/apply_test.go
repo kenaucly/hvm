@@ -14,6 +14,7 @@ import (
 
 	"github.com/kenaucly/hvm/api"
 	"github.com/kenaucly/hvm/buildctx"
+	"github.com/kenaucly/hvm/image"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -459,5 +460,86 @@ func TestApplyUsage(t *testing.T) {
 	assert.Equal(t, 2, code)
 	assert.Contains(t, errb, usage)
 	assert.Empty(t, out)
+	assert.Empty(t, s.requests())
+}
+
+// writeBuildSecretsSpec returns writeSecretsSpec's workspace with
+// GITHUB_TOKEN and an optional MISSING declared and dockerfile as its
+// Dockerfile.hvm.
+func writeBuildSecretsSpec(t *testing.T, dockerfile string) string {
+	t.Helper()
+	dir := writeSecretsSpec(t)
+	f, err := os.OpenFile(filepath.Join(dir, "hvm.yaml"), os.O_APPEND|os.O_WRONLY, 0)
+	require.NoError(t, err)
+	_, err = f.WriteString("  - name: GITHUB_TOKEN\n  - name: MISSING\n    optional: true\n")
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "Dockerfile.hvm"), []byte(dockerfile), 0o644))
+	return dir
+}
+
+// buildSecretsDigest runs hvm apply --dry-run on dir with TOKEN=t and
+// GITHUB_TOKEN=x and returns the build-secrets digest the plan request
+// carried.
+func buildSecretsDigest(t *testing.T, dir string) string {
+	t.Helper()
+	s := &applyStub{t: t}
+	env := envWith(stubServer(t, s), map[string]string{"TOKEN": "t", "GITHUB_TOKEN": "x"})
+	code, _, errb := runApply(ctx, env, dir, "--dry-run")
+	require.Equal(t, 0, code, errb)
+	require.Equal(t, []string{planReq}, s.requests())
+	return s.planReq.BuildSecretsDigest
+}
+
+// The plan request carries the digest of the values of the secrets the
+// Dockerfile mounts, and none when it mounts none.
+func TestApplySendsBuildSecretsDigest(t *testing.T) {
+	dir := writeBuildSecretsSpec(t, "FROM ubuntu:24.04\nRUN --mount=type=secret,id=GITHUB_TOKEN true\n")
+	want := image.SecretsDigest([]string{"GITHUB_TOKEN"}, map[string][]byte{"GITHUB_TOKEN": []byte("x")})
+	require.NotEmpty(t, want)
+	assert.Equal(t, want, buildSecretsDigest(t, dir))
+
+	dir = writeSecretsSpec(t)
+	s := &applyStub{}
+	code, _, errb := runApply(ctx, newApplyStub(t, s), dir, "--dry-run")
+	require.Equal(t, 0, code, errb)
+	assert.Equal(t, "", s.planReq.BuildSecretsDigest)
+}
+
+// An optional secret the Dockerfile mounts that does not resolve is left
+// out of the digest, which is then the one without its mount.
+func TestApplySkippedOptionalSecretIsNoChange(t *testing.T) {
+	with := writeBuildSecretsSpec(t, "FROM ubuntu:24.04\n"+
+		"RUN --mount=type=secret,id=GITHUB_TOKEN --mount=type=secret,id=MISSING true\n")
+	without := writeBuildSecretsSpec(t, "FROM ubuntu:24.04\nRUN --mount=type=secret,id=GITHUB_TOKEN true\n")
+	want := image.SecretsDigest([]string{"GITHUB_TOKEN"}, map[string][]byte{"GITHUB_TOKEN": []byte("x")})
+	assert.Equal(t, want, buildSecretsDigest(t, with))
+	assert.Equal(t, want, buildSecretsDigest(t, without))
+}
+
+func TestApplyPrintsBuildSecretReason(t *testing.T) {
+	dir := writeSecretsSpec(t)
+	s := &applyStub{plan: api.Plan{Steps: []api.PlanStep{
+		{Op: "stop", Reason: "workspace is running"},
+		{Op: "rebuild", Reason: "build secret changed"},
+		{Op: "start"},
+	}}}
+	code, out, errb := runApply(ctx, newApplyStub(t, s), dir, "--dry-run")
+	require.Equal(t, 0, code, errb)
+	assert.Equal(t, "plan for demo:\n  stop: workspace is running\n  rebuild: build secret changed\n  start\n", out)
+	assert.Equal(t, []string{planReq}, s.requests())
+}
+
+// A Dockerfile buildSpec resolves but apply cannot read, here a directory,
+// fails before any request.
+func TestApplyUnreadableDockerfile(t *testing.T) {
+	dir := writeSecretsSpec(t)
+	require.NoError(t, os.Remove(filepath.Join(dir, "Dockerfile.hvm")))
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "Dockerfile.hvm"), 0o755))
+	s := &applyStub{plan: api.Plan{Steps: []api.PlanStep{{Op: "start"}}}}
+	code, out, errb := runApply(ctx, newApplyStub(t, s), dir)
+	assert.Equal(t, 1, code)
+	assert.Empty(t, out)
+	assert.Regexp(t, "^hvm: build.dockerfile: ", errb)
 	assert.Empty(t, s.requests())
 }

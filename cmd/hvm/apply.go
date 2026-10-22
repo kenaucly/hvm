@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"slices"
 	"syscall"
@@ -12,6 +13,7 @@ import (
 	"github.com/kenaucly/hvm/api"
 	"github.com/kenaucly/hvm/buildctx"
 	"github.com/kenaucly/hvm/client"
+	"github.com/kenaucly/hvm/image"
 	"github.com/kenaucly/hvm/spec"
 )
 
@@ -20,7 +22,9 @@ import (
 // spec with the secrets' values left out and the build context's digest,
 // prints it and runs its steps in order through the client calls of the
 // commands of the same names, printing "apply: STEP" before each step's own
-// output and "applied NAME" at the end. --dry-run stops after the plan. A
+// output and "applied NAME" at the end. The plan request also carries
+// image.SecretsDigest of the resolved secrets the Dockerfile mounts, an
+// optional one that was skipped left out. --dry-run stops after the plan. A
 // plan that drops the data disk is refused without --drop-data. A failing
 // step prints its error, then the step apply stopped at, and exits 1, or 125
 // when its connection to hvmd was lost; ctx being done exits 130 silently.
@@ -44,11 +48,20 @@ func apply(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.W
 	if cs.Secrets, err = resolveSecrets(ws, filepath.Dir(path), secretsPath, ep.getenv, stderr); err != nil {
 		return err
 	}
+	b, err := os.ReadFile(filepath.Join(ctxDir, cs.Dockerfile))
+	if err != nil {
+		return fmt.Errorf("build.dockerfile: %w", err)
+	}
+	values := make(map[string][]byte, len(cs.Secrets))
+	for _, sec := range cs.Secrets {
+		values[sec.Name] = sec.Value
+	}
 	digest, err := contextDigest(ctxDir, cs.Dockerfile, packExclude(path, secretsPath)...)
 	if err != nil {
 		return err
 	}
 	req := api.PlanRequest{Spec: cs, ContextDigest: digest, DropData: *dropData, NoStart: *noStart}
+	req.BuildSecretsDigest = image.SecretsDigest(image.SecretMounts(b).IDs, values)
 	req.Spec.Secrets = slices.Clone(cs.Secrets)
 	for i := range req.Spec.Secrets {
 		req.Spec.Secrets[i].Value = nil
