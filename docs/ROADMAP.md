@@ -24,7 +24,8 @@ checks it cites by number are in `docs/SMOKE-CHECKS.md`.
 | 6a | Provisioning families: RHEL guests, address from the kernel | Done 2026-10-16 |
 | 6b | Consolidation after 6a: protocol 7, provisioning error, command line, test precision | Done 2026-10-16 |
 | 7a | Hooks and runtime extras: lifecycle hooks, secret copies at a path, optional secrets, `hvm secrets --check`, clock step on resume, protocol 8 | Done 2026-10-22 |
-| 7 | Agent feedback, later: 7b `hvm apply` with a dry run, a build-context digest, `hvm rebuild --drop-data` and a clearer dropped-disk error; 7c build-time secrets through BuildKit `--secret`, no ssh mounts | Not started |
+| 7b | `hvm apply` with a dry run, a build-context digest, `hvm rebuild --drop-data` and a clearer dropped-disk error, unchanged secrets left alone | Done 2026-10-22 |
+| 7c | Agent feedback, later: build-time secrets through BuildKit `--secret`, no ssh mounts | Not started |
 | 5 | Later: egress policies, `devcontainer.json`, prebuilt bases, multi-host | Not started |
 
 Each phase gets its own design spec under `docs/superpowers/specs/` and plan
@@ -411,7 +412,8 @@ the CLI refuses a `path` under `/var/lib/hvm` or holding a newline.
 Deferred to later:
 
 - 7b: `hvm apply` with a dry run, a build-context digest,
-  `hvm rebuild --drop-data` and a clearer dropped-disk error.
+  `hvm rebuild --drop-data` and a clearer dropped-disk error. Done; see
+  7b below.
 - 7c: build-time secrets through BuildKit `--secret`, without ssh mounts.
 - A later phase: persisted paths instead of a whole data mount, and a
   rebuild warning when the image changes files under the mount.
@@ -420,6 +422,73 @@ Deferred to later:
   the root disk; documented as a known limitation.
 - Agent forwarding into `hvm exec` and hooks, a hook timeout, hooks as
   another user or with a pty, `hvm cp`, `hvm init` and presets.
+
+### 7b: hvm apply
+
+Done; spec at `docs/superpowers/specs/2026-10-22-phase7b-apply-design.md`,
+plan at `docs/superpowers/plans/2026-10-22-phase7b-apply.md`. The second
+of the three phases cut from the agents' feedback. `hvm apply` asks hvmd
+over a new route, `POST /v1/workspaces/{name}/plan`, for the steps that
+bring a workspace to its `hvm.yaml`, in the fixed order create, stop,
+rebuild, resize, secrets and start, prints them with a reason each, and
+runs them through the routes the commands of the same names use, printing
+`apply: STEP` before each; `--dry-run` stops after the plan, and the run
+ends with the workspace running unless `--no-start`. A failed step ends it
+with `apply stopped at STEP; run hvm apply again to continue`, and a rerun
+plans again from the live row. hvmd records a digest of the build
+context, over the packed entries' names, modes, link targets, sizes and
+contents but not their times or owners, at create and rebuild, shows it as
+`context_digest` in `hvm inspect` and carries it through snapshots, clones
+and restores, so apply tells a Dockerfile change from a `touch`.
+`hvm rebuild --drop-data` removes the data disk of a workspace whose YAML
+no longer declares `data`, keeping its name, address, host key and
+snapshots; without the flag the rebuild and resize refusal names it and
+`hvm apply --dry-run`, and apply refuses a plan that drops the disk
+unless given the same flag. `hvm secrets` with the values hvmd already
+holds prints `secrets of demo unchanged`, delivers nothing and runs no
+`on_secrets` (smoke checks 60 to 68).
+
+Decided during design:
+
+- The plan is computed by hvmd, where the row is; the steps run through
+  the existing routes, so each step fails and leaves the workspace as its
+  command does, and the lock is released between steps.
+- Apply stops a running or suspended workspace when a rebuild or resize
+  needs it, creates a missing one, and always ends with it running unless
+  `--no-start`.
+- The digest is over the entries of the packed context, not the tar
+  bytes, and hvmd stores its own computation of what it received.
+- Dropping the data disk is a rebuild flag, not a recreate, so the
+  workspace keeps everything but the disk.
+
+Decided during implementation: `image unknown` is the first rebuild
+reason, since an empty recorded digest always differs from the one sent;
+apply refuses without `--drop-data` whenever the plan drops the disk,
+whatever reason its rebuild line gives; a suspended workspace with nothing
+to change plans nothing, or the secrets step alone; a secrets step is
+planned whenever secrets are declared, since the plan never sees values,
+and is a no-op when they are unchanged; apply prints its own
+`stopped NAME` and `started NAME` lines; a connection to hvmd lost under a
+step exits 125.
+
+Deferred to later:
+
+- Apply takes the workspace lock per step, so another command can run
+  between two steps; one route holding the lock across every step was
+  left out.
+- The build context is packed twice for a create or a rebuild, once for
+  the digest and once for the upload.
+- Apply does not notice an hvmd upgrade whose agent needs a rebuild;
+  recording the agent version per row would let it plan one. Such a
+  workspace still takes `hvm rebuild`.
+- A `data.ext4` left behind when its removal after a drop failed, or hvmd
+  died between the row update and the removal, is not removed by a later
+  rebuild without `data`; `hvm rm` removes it with the workspace.
+- After a failed `on_secrets`, `hvm secrets` with the same values does
+  nothing; the hook's command is run with `hvm exec`, or a value changed.
+  A row flag recording a failed delivery would let a retry redeliver.
+- 7c: build-time secrets through BuildKit `--secret`, without ssh mounts.
+- A Dockerfile lint, `hvm validate`, `hvm init` and presets.
 
 ### 5: later
 

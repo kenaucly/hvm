@@ -12,7 +12,10 @@ remedy; `hvm inspect NAME` shows `last_error` for a failed start.
 | `sshd_config lacks Include /etc/ssh/sshd_config.d` | a release 8 RHEL-family image; use 9 or later |
 | `build provisioning layer: default user "1001" does not exist in the image` | `USER` names a uid or name the image lacks; add the `useradd` |
 | `invalid request: data mount /home is not a directory in the image` | the data mount path is a file or symlink in the image |
-| `invalid request: hvm.yaml adds a data disk; run hvm rebuild` | `resize` cannot add `data`; use `rebuild` |
+| `invalid request: hvm.yaml adds a data disk; run hvm rebuild` | `resize` cannot add `data`; use `rebuild`, or `hvm apply`, which plans it |
+| `invalid request: hvm.yaml has no data disk but the workspace has one; run hvm rebuild --drop-data to lose /home, or hvm apply --dry-run to see the plan` | `rebuild` or `resize` from a YAML without `data` for a workspace that has the disk; put `data` back, or `hvm rebuild --drop-data -f hvm.yaml` to remove the disk and everything on it, after `hvm snapshot take` if it matters |
+| `data disk would be dropped; run with --drop-data to lose /home` (apply, exit 1) | printed after the plan; nothing ran; the YAML no longer declares `data`; put it back, or `hvm apply --drop-data -f hvm.yaml` to lose the disk, after `hvm snapshot take` if it matters |
+| `apply stopped at STEP; run hvm apply again to continue` (exit 1, 125 when the connection to hvmd was lost) | the `hvm:` line above it is the failed step's own, as its command prints it; fix that, then `hvm apply` again plans from the workspace's state now and carries on |
 | `secret NAME: variable VAR is not set` | the source did not resolve on this machine; set it or fix `hvm.secrets.yaml` |
 | `hvm.secrets.yaml: secret NAME is not declared in hvm.yaml` | declare it under `secrets` or remove the entry |
 | `secret NAME: not set, skipped` (stderr, no `hvm:`) | an `optional: true` secret did not resolve; the command went on without it |
@@ -22,7 +25,7 @@ remedy; `hvm inspect NAME` shows `last_error` for a failed start.
 | `hvm.yaml: secrets[1].path: duplicate of secrets[0]` | two entries give the same `path` for the same owner; a `~/` path is compared with its `owner`, so `~/k` for two owners, or `~/k` and `/root/k`, do not collide; an absolute path collides whoever owns it |
 | `hvm.yaml: secrets[0].owner: needs path`, `secrets[0].mode: "0200" is not three or four octal digits from 0400 to 0777` | `owner` and `mode` only go with `path`; the mode must leave the owner able to read |
 | `on_create 2/2 failed: exit status 1; workspace is running` (start, exit 1) | a hook command failed; the workspace is `running` with `create_pending` kept; look with `hvm exec`, fix, `hvm stop` and `hvm start` reruns `on_create` |
-| `on_secrets 1/1 failed: exit status 1; secrets delivered` (secrets, exit 1) | the new values are in place; the `on_secrets` command failed |
+| `on_secrets 1/1 failed: exit status 1; secrets delivered` (secrets, exit 1) | the new values are in place; the `on_secrets` command failed; rerunning `hvm secrets` with the same values does nothing, so run the command with `hvm exec`, or change a value |
 | `on_start 1/1: guest unreachable: <message>` | the hook could not reach the agent; the workspace is running, check `hvm logs NAME` |
 | `on_create 2/2 interrupted` (hvmd's log; the client exited 130 on Ctrl-C) | the hook was terminated in the guest; `create_pending` is kept, so the next start reruns it |
 | `agent: setup failed: secret NAME: owner alice: unknown user` | the `owner` of a secret's `path` does not exist in the guest; add the user or fix `owner` |
@@ -44,7 +47,7 @@ remedy; `hvm inspect NAME` shows `last_error` for a failed start.
 | `agent: protocol N not supported; run hvm rebuild` | the workspace was built by an older agent; `hvm stop`, `hvm rebuild -f hvm.yaml`, `hvm start` |
 | `guest unreachable: protocol N not supported; run hvm rebuild` | same, on a workspace that was running during the upgrade |
 | `connection to guest lost` (exit 125) | the workspace stopped, suspended or hvmd restarted during the session; the command in the guest is terminated |
-| `secrets stored; delivery failed: ...; they apply at the next start` | values saved; the running guest did not take them; `hvm stop && hvm start` delivers them |
+| `secrets stored; delivery failed: ...; they apply at the next start` | values saved; the running guest did not take them; `hvm stop && hvm start` delivers them, while `hvm secrets` with the same values only prints `secrets of NAME unchanged` |
 | `snapshot LABEL not found` | no ready snapshot of that label for this user; `hvm snapshot ls` |
 | `snapshot LABEL already exists` | labels are unique per user; pick another or `hvm snapshot rm` |
 | `invalid request: label: must match ^[a-z]([a-z0-9-]{0,29}[a-z0-9])?$` | labels follow workspace name rules |
@@ -92,9 +95,33 @@ remedy; `hvm inspect NAME` shows `last_error` for a failed start.
   create or at the rebuild that adds `data`, and is mounted by the agent
   during the start after the image's units have begun. A user added to the
   Dockerfile later has no home on it; create it in the guest.
+- `hvm apply` plans, then runs, in this order and only as needed:
+  `create: no such workspace`; `stop: workspace is running`,
+  `stop: workspace is suspended` or `stop: on_create pending`; `rebuild`
+  with the first of `image unknown` (built before apply existed),
+  `build context changed`, `hvm.yaml adds a data disk`,
+  `data disk dropped; /home will be lost`, `data disk is missing`;
+  `resize: memory_mib 2048 to 4096, disk_gib 10 to 20` (also `vcpus`,
+  `data.size_gib`, `data.mount /home to /srv`, `dns`, `hooks`);
+  `secrets: N declared` whenever secrets are declared and nothing is
+  created or rebuilt, a no-op when the values are unchanged; `start`
+  unless `--no-start`. Nothing to do but start prints
+  `no changes for NAME`. Each step prints `apply: STEP`, then its output
+  and line: `created`, `stopped`, `rebuilt`, `resized`,
+  `secrets of NAME updated` or `unchanged`, `started`; the run ends with
+  `applied NAME`. A suspended workspace with nothing to change is left
+  suspended. The build context digest, `context_digest` in `hvm inspect`,
+  covers file names, modes, link targets, sizes and contents, not times,
+  so `touch` changes nothing.
 - `hvm rebuild` needs the stopped workspace that `hvm.yaml` names and
   applies every change in the YAML; `hvm resize` applies resources, DNS and
   disk sizes in seconds, disks only grow. Neither starts the workspace.
+  Removing `data` takes `hvm rebuild --drop-data`, which removes the data
+  disk after the new root disk is in place; its contents are gone, and
+  only a `hvm restore` of an earlier snapshot brings them back.
+- `hvm secrets` with the names, values, export flags, paths, owners and
+  modes hvmd already holds prints `secrets of NAME unchanged`: nothing is
+  stored or delivered and `on_secrets` does not run.
 - `hvm snapshot take` on a running workspace pauses it for the copy
   (processes and sessions stall and continue; new sessions refused). It
   holds disks, spec, default user, secrets and host key, no memory. A

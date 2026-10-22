@@ -300,3 +300,78 @@ never changes. The README is the user manual.
     `hvm start demo` prints
     `hvm: agent: protocol 7 not supported; run hvm rebuild` and one
     `GITHUB_TOKEN=x hvm rebuild -f hvm.yaml` makes it start.
+60. From the repository root, `hvm rm --force demo` if it exists, then
+    `rm -rf /tmp/hvm-apply && cp -r examples/ubuntu /tmp/hvm-apply`,
+    `cd /tmp/hvm-apply`, `export GITHUB_TOKEN=x` and
+    `printf 'data: {size_gib: 2}\nhooks: {on_create: [echo created], on_secrets: [echo rotated]}\n' >> hvm.yaml`.
+    `hvm apply -f hvm.yaml` prints `plan for demo:`,
+    `  create: no such workspace` and `  start`, then `apply: create`, the
+    build, `created demo (<id>)`, `apply: start`,
+    `hvm: on_create 1/1: echo created`, `created`, `started demo` and
+    `applied demo`, and exits 0; `hvm ls` shows `demo running` with DISK
+    `10+2 GiB`, and `hvm inspect demo` shows a `context_digest` of
+    `sha256:` and 64 hex digits.
+61. A second `hvm apply --dry-run -f hvm.yaml` prints `plan for demo:` and
+    `  secrets: 1 declared` alone and exits 0: the example declares a
+    secret, and the plan sends it on every apply since it never sees a
+    value. `hvm apply -f hvm.yaml` then prints the same plan,
+    `apply: secrets`, `secrets of demo unchanged` and `applied demo`, with
+    no hook output, and exits 0.
+62. `sed -i 's/memory_mib: 2048/memory_mib: 3072/' hvm.yaml`, then
+    `hvm apply -f hvm.yaml` prints `plan for demo:`,
+    `  stop: workspace is running`, `  resize: memory_mib 2048 to 3072`,
+    `  secrets: 1 declared` and `  start`, then `apply: stop`,
+    `stopped demo`, `apply: resize`, `resized demo (<id>)`,
+    `apply: secrets`, `secrets of demo unchanged`, `apply: start`,
+    `started demo` and `applied demo`, with no build and no hook output,
+    and exits 0; `hvm inspect demo` shows `"memory_mib": 3072` and
+    `hvm ls` shows `demo running`.
+63. `touch Dockerfile.hvm hello.service`, and
+    `hvm apply --dry-run -f hvm.yaml` prints the plan of check 61,
+    `  secrets: 1 declared` alone, with no rebuild line.
+    `echo '# apply' >> Dockerfile.hvm`, and the same command prints
+    `plan for demo:`, `  stop: workspace is running`,
+    `  rebuild: build context changed` and `  start`, and exits 0 with the
+    workspace still `running`.
+64. `hvm apply -f hvm.yaml` runs the plan of check 63: `apply: stop`,
+    `stopped demo`, `apply: rebuild`, the build, `rebuilt demo (<id>)`,
+    `apply: start`, `hvm: on_create 1/1: echo created` and `created` again,
+    since the root disk is new, `started demo` and `applied demo`, exit 0;
+    `hvm inspect demo` shows a `context_digest` other than check 60's, and
+    a second `hvm apply --dry-run -f hvm.yaml` plans `  secrets: 1 declared`
+    alone again.
+65. `hvm exec demo -- touch /home/kept`, then `sed -i '/^data:/d' hvm.yaml`,
+    and `hvm apply -f hvm.yaml` prints `plan for demo:`,
+    `  stop: workspace is running`,
+    `  rebuild: data disk dropped; /home will be lost` and `  start`, then
+    `hvm: data disk would be dropped; run with --drop-data to lose /home`
+    on stderr, and exits 1 with no `apply:` line; `hvm ls` still shows
+    `demo running` with `10+2 GiB`, and `hvm exec demo -- ls /home/kept`
+    still lists the file. `hvm apply --dry-run -f hvm.yaml` prints the same
+    plan and exits 0.
+66. `hvm apply --drop-data -f hvm.yaml` prints the plan of check 65, then
+    `apply: stop`, `stopped demo`, `apply: rebuild`, the build,
+    `rebuilt demo (<id>)`, `apply: start`, the `on_create` lines,
+    `started demo` and `applied demo`, and exits 0; `hvm ls` shows
+    `demo running` with DISK `10 GiB`,
+    `hvm exec demo -- mountpoint /home` prints `/home is not a mountpoint`
+    and exits 32, `hvm exec demo -- ls /home/kept` fails, and
+    `sudo ls /var/lib/hvm/vms/<id>/` with the `id` of `hvm inspect demo`
+    lists no `data.ext4`.
+67. `echo 'data: {size_gib: 2}' >> hvm.yaml`, then
+    `hvm stop demo && hvm rebuild -f hvm.yaml` streams the build and prints
+    `rebuilt demo (<id>)`, and `hvm ls` shows `demo stopped` with
+    `10+2 GiB`: the rebuild seeded a new data disk.
+    `sed -i '/^data:/d' hvm.yaml`, then
+    `hvm stop demo && hvm rebuild -f hvm.yaml` prints
+    `hvm: invalid request: hvm.yaml has no data disk but the workspace has one; run hvm rebuild --drop-data to lose /home, or hvm apply --dry-run to see the plan`
+    and exits 1, `hvm ls` unchanged, and `hvm resize -f hvm.yaml` is
+    refused with the same message. `hvm rebuild --drop-data -f hvm.yaml`
+    streams the build, prints `rebuilt demo (<id>)`, and `hvm ls` shows
+    `demo stopped` with `10 GiB`.
+68. `hvm start demo`, then `GITHUB_TOKEN=y hvm secrets -f hvm.yaml` prints
+    `hvm: on_secrets 1/1: echo rotated` and `rotated`, then
+    `secrets of demo updated` and `delivered`, and exits 0; the same
+    command again prints `secrets of demo unchanged` alone, without
+    `delivered` and without the hook's lines, and exits 0, and
+    `hvm exec demo -- cat /run/hvm/secrets/GITHUB_TOKEN` prints `y`.

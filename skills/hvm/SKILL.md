@@ -10,27 +10,38 @@ description: Use when running code, tests or services inside an HVM workspace, a
 `hvm` builds a `Dockerfile.hvm` into a long-lived, jailed microVM on a Linux
 host and runs commands in it. The CLI talks to the host daemon `hvmd`, locally
 or through a context over ssh; everything below works the same either way.
-Core rule: **describe the workspace in `hvm.yaml`, build once, then iterate
-with `hvm exec`; rebuild only when the Dockerfile changes.**
+Core rule: **describe the workspace in `hvm.yaml`, `hvm apply` it, then
+iterate with `hvm exec`; after editing `hvm.yaml` or the Dockerfile, run
+`hvm apply` again and let its plan pick the rebuild or resize.**
 
 ## Workflow
 
 1. Write `hvm.yaml`, `Dockerfile.hvm` and, for secrets, `hvm.secrets.yaml`
    next to each other (schemas below; `hvm.secrets.yaml` goes in
    `.gitignore`).
-2. `hvm create -f hvm.yaml`: builds and registers a `stopped` workspace. The
-   build log streams; success ends with `created NAME (ID)` and exit 0, a
-   failure with a `hvm:` line on stderr and exit 1. `rebuild` and `resize`
-   end with `rebuilt` and `resized` the same way.
-3. `hvm start NAME`: boots within 30 s until the data disk is mounted,
-   the secrets are written and the guest's sshd answers, then runs the
-   hooks of `hvm.yaml`, their output streaming, and returns after them, so
-   the first `exec` can rely on all of it; a failed boot leaves the reason
-   in `last_error` of `hvm inspect NAME`. A hook command that exits other
-   than 0 prints `hvm: on_create 1/2 failed: exit status 1; workspace is running`
-   and exits 1 with the workspace `running` and `create_pending` kept:
-   look with `hvm exec` or `hvm ssh`, fix, then `hvm stop` and
-   `hvm start` reruns `on_create` from its first command.
+2. `hvm apply -f hvm.yaml`: creates the workspace when it does not exist
+   and starts it, and on a later run applies whatever the files changed.
+   It prints the plan first, `plan for NAME:` then one indented line per
+   step, `  create: no such workspace` and `  start` the first time, then
+   runs it, `apply: STEP` before each step's own output (the build log,
+   `created NAME (ID)`, the hooks), and ends with `applied NAME` and exit 0,
+   the workspace `running`. `hvm apply --dry-run -f hvm.yaml` prints the
+   plan and runs nothing. A failed step prints its `hvm:` line, then
+   `hvm: apply stopped at STEP; run hvm apply again to continue`, exit 1;
+   fix the cause and run `hvm apply` again, which plans from where the
+   workspace is. `hvm create` and `hvm start` do the two halves by hand.
+3. The start, apply's `start` step or `hvm start NAME`, boots within 30 s
+   until the data disk is mounted, the secrets are written and the guest's
+   sshd answers, then runs the hooks of `hvm.yaml`, their output
+   streaming, and returns after them, so the first `exec` can rely on all
+   of it; a failed boot leaves the reason in `last_error` of
+   `hvm inspect NAME`. A hook command that exits other than 0 prints
+   `hvm: on_create 1/2 failed: exit status 1; workspace is running`,
+   followed under apply by `hvm: apply stopped at start; ...`, and exits 1
+   with the workspace `running` and `create_pending` kept: look with
+   `hvm exec` or `hvm ssh`, fix, then `hvm apply`, which plans
+   `stop: on_create pending` and `start`, or `hvm stop` and `hvm start`,
+   reruns `on_create` from its first command.
 4. `hvm exec [--user U] [--workdir D] NAME -- CMD ARGS...`: one command, no
    terminal, stdin forwarded, exit code is the command's. `--` is required.
 5. Before a risky change, `hvm snapshot take NAME LABEL`; to roll back,
@@ -101,7 +112,9 @@ needs either, a clone with a secret key or a dependency install, in an
 
 | Need | Command |
 | --- | --- |
-| State, address, last error | `hvm ls`; `hvm inspect NAME` (JSON: `state`, `last_error`, `address`, `default_user`, `hooks`, `create_pending`) |
+| State, address, last error | `hvm ls`; `hvm inspect NAME` (JSON: `state`, `last_error`, `address`, `default_user`, `hooks`, `create_pending`, `context_digest`) |
+| Changed hvm.yaml, any key | `hvm apply -f hvm.yaml`, or `--dry-run` to see the plan; a dropped `data` needs `--drop-data` |
+| Create or start by hand | `hvm create -f hvm.yaml` builds a `stopped` workspace and prints `created NAME (ID)`; `hvm start NAME` boots it and runs the hooks |
 | Did setup finish | `hvm start NAME` exits 0 only when every hook command exited 0; `create_pending: true` in `hvm inspect` means `on_create` has yet to succeed |
 | Run tests non-interactively | `hvm exec --user dev --workdir /home/dev/app NAME -- pytest -q` |
 | Secrets in a command | `hvm exec` as root or the default user puts exported secrets straight into the command's environment, so `sh -c 'echo $X'` sees them; files at `/run/hvm/secrets/NAME` (0400); a systemd unit, `hvm ssh NAME -- cmd` or another user gets nothing unless it sources `/run/hvm/env` (root and the default user only) |
@@ -109,12 +122,13 @@ needs either, a clone with a secret key or a dependency install, in an
 | Reach a guest port | from the host, `curl http://ADDRESS:PORT/` with ADDRESS from `hvm ls` (owner or root only); from a laptop or for loopback-only servers, `hvm forward NAME LOCAL:REMOTE &` then `127.0.0.1:LOCAL` |
 | Copy files in or out | `hvm ssh-config NAME > NAME.ssh` then `rsync -a -e "ssh -F NAME.ssh" ./src/ NAME.default.hvm:src` (trailing slash: contents into `~/src`; rsync in the guest too) or `scp -F NAME.ssh file NAME.default.hvm:/path`; the alias is `NAME.<context>.hvm`, `default` for the local socket, as `hvm ssh-config` prints it; without rsync, `tar c . \| hvm exec NAME -- tar x -C /dst` or `hvm exec NAME -- cat /path > file` |
 | Check secrets resolve | `hvm secrets --check -f hvm.yaml`: NAME SOURCE STATUS, `ok`, `missing: <reason>` or `optional, missing: <reason>`; no values, nothing sent; exit 1 when a required one is missing |
-| Rotate a secret | `hvm secrets -f hvm.yaml` (running workspaces get it at once and run `on_secrets`; open shells keep old values) |
+| Rotate a secret | `hvm secrets -f hvm.yaml` (running workspaces get it at once and run `on_secrets`; open shells keep old values); the same values print `secrets of NAME unchanged` and deliver and run nothing |
 | Secret a program reads at a fixed path | `path: ~/.ssh/id_ed25519` on the entry, with `owner` and `mode` if needed; the copy rests on disk, unlike `/run/hvm/secrets` |
 | Optional secret | `optional: true` on the entry: an unresolved source prints `secret NAME: not set, skipped` and the secret is left out |
 | Use the laptop's ssh keys in the guest | `hvm ssh NAME -- -A CMD` forwards the agent; hooks and `hvm exec` get none |
-| Dockerfile changed | `hvm stop NAME && hvm rebuild -f hvm.yaml && hvm start NAME` (data disk kept) |
-| More memory or disk | edit `resources` or `data.size_gib`, `hvm stop NAME && hvm resize -f hvm.yaml`, seconds, no build |
+| Dockerfile changed | `hvm apply -f hvm.yaml` plans `rebuild: build context changed` between a stop and a start (data disk kept); by hand `hvm stop NAME && hvm rebuild -f hvm.yaml && hvm start NAME`; a `touch` alone changes nothing |
+| More memory or disk | edit `resources` or `data.size_gib`, `hvm apply -f hvm.yaml`: stop, `resize: memory_mib 2048 to 4096`, start, seconds, no build; by hand `hvm stop NAME && hvm resize -f hvm.yaml` |
+| Remove the data disk | `hvm snapshot take NAME LABEL` first if its contents matter, delete `data` from `hvm.yaml`, `hvm apply --drop-data -f hvm.yaml`; by hand `hvm stop NAME && hvm rebuild --drop-data -f hvm.yaml`; everything under the mount is lost |
 | Fresh copy of a workspace | `hvm snapshot take NAME LABEL && hvm clone LABEL NAME2 && hvm start NAME2` |
 | List snapshots | `hvm snapshot ls`: LABEL SOURCE SIZE CREATED STATE, the caller's own; SOURCE is the workspace it came from |
 | Tell a command failure from an hvm failure | the command's own output and exit code, versus a `hvm:` line on stderr with exit 1 or 125 |
@@ -125,7 +139,8 @@ needs either, a clone with a secret key or a dependency install, in an
 `stopped`, `starting`, `running`, `stopping`, `suspending`, `suspended`,
 `snapshotting`. `exec`, `ssh` and `forward` need `running`; `rebuild`,
 `resize`, `restore` need `stopped`; `snapshot take` takes any of the three
-settled states. Every command returns once its state change is complete:
+settled states; `apply` takes them too and stops the workspace itself when
+its plan needs it. Every command returns once its state change is complete:
 `start` returns `running`, `snapshot take` returns with the workspace back
 in the state it had, so the next command needs no wait. A command on a
 workspace in the wrong state fails fast with
@@ -162,7 +177,15 @@ Error messages and remedies are in [reference.md](reference.md).
   only SPECs and, after `--`, ssh options.
 - Rebuilding to apply a resource change, or resizing to apply a Dockerfile
   change: `resize` is for sizes, DNS and hooks, `rebuild` for the image;
-  only a rebuild makes `on_create` pending again.
+  only a rebuild makes `on_create` pending again. `hvm apply` picks the
+  right one.
+- Running `hvm rm` and `hvm create` to drop `data`: that throws the
+  workspace away, its address and host key with it; use
+  `hvm apply --drop-data` or `hvm rebuild --drop-data`, which keep the
+  workspace and lose the data disk only.
+- Reading `secrets: 1 declared` in every plan as a pending change: apply
+  never sees values, so it always sends the declared secrets, and values
+  hvmd already holds change nothing.
 - Writing a systemd unit with an `until mountpoint` loop or a polling
   script to run setup after the start: use `hooks`, whose failure is
   `hvm start`'s exit status.

@@ -59,13 +59,15 @@ sources. `examples/almalinux` is the same workspace, `alma`, on
 ## Commands
 
 ```sh
+hvm apply -f hvm.yaml                    # plan and run what the YAML needs: create, stop, rebuild, resize, secrets, start; --dry-run prints the plan
 hvm create -f hvm.yaml                   # build the image and register the workspace; the build streams
 hvm rebuild -f hvm.yaml                  # stopped workspace: a fresh build and root disk; the data disk is kept
+hvm rebuild --drop-data -f hvm.yaml      # the same for a YAML that no longer declares data: the data disk is removed
 hvm resize -f hvm.yaml                   # stopped workspace: resources and disk sizes without a build; disks only grow
 hvm secrets -f hvm.yaml                  # resolve the YAML's secrets here and store them; a running workspace gets them at once
 hvm secrets --check -f hvm.yaml          # resolve each secret here and report ok or missing, no values, nothing sent
 hvm ls                                   # NAME STATE ADDRESS VCPUS MEMORY DISK
-hvm inspect demo                         # one workspace as JSON, last_error included
+hvm inspect demo                         # one workspace as JSON, last_error, create_pending and context_digest included
 hvm start demo                           # boot, or resume a suspended workspace, then run its hooks
 hvm stop demo                            # --grace 10s before it is killed; discards a suspended workspace's snapshot
 hvm suspend demo                         # snapshot memory and state to disk and free them; hvm start resumes
@@ -95,17 +97,107 @@ hvm context rm box
 `hvm dial-stdio` and `hvm dial-guest NAME` are the helpers behind contexts
 and `hvm ssh`; they are not meant to be run by hand.
 
-Without `-f`, `create`, `rebuild`, `resize` and `secrets` read `hvm.yaml` in
-the current directory and exit 2 when there is none. `--socket PATH` or
-`$HVM_SOCKET` picks another local daemon socket; `--context NAME` or
-`$HVM_CONTEXT` picks a context over the current one. A flag beats the
-other's variable, and both flags, or both variables without a flag, are a
-usage error. Root may pass `--owner UID` to act on another user's
-workspaces; `hvm ls` as root lists everyone's, with an OWNER column.
+Without `-f`, `apply`, `create`, `rebuild`, `resize` and `secrets` read
+`hvm.yaml` in the current directory and exit 2 when there is none.
+`--socket PATH` or `$HVM_SOCKET` picks another local daemon socket;
+`--context NAME` or `$HVM_CONTEXT` picks a context over the current one. A
+flag beats the other's variable, and both flags, or both variables without
+a flag, are a usage error. Root may pass `--owner UID` to act on another
+user's workspaces; `hvm ls` as root lists everyone's, with an OWNER column.
 
 Errors print as `hvm: <message>` and exit 1, or 2 for a usage error, 125
 when the guest refuses a session or the connection to it is lost, and 130
 silently on interrupt. `hvm exec` exits with the command's own code.
+
+## Apply
+
+`hvm apply -f hvm.yaml` brings the workspace the YAML names in line with
+the YAML and leaves it running, without you working out which of `create`,
+`stop`, `rebuild`, `resize`, `secrets` and `start` the change takes. It
+resolves the secrets as `hvm create` does, from `hvm.secrets.yaml` or
+`--secrets FILE`, packs the build context, asks hvmd for a plan, prints
+it, then runs its steps through the same requests as the commands of the
+same names:
+
+```
+plan for demo:
+  stop: workspace is running
+  rebuild: build context changed
+  start
+```
+
+The steps come in this order, each only when it is needed:
+
+- `create: no such workspace`, then `start` and nothing else, since a
+  create carries the whole YAML.
+- `stop`, with `workspace is running` or `workspace is suspended`, before
+  a rebuild or a resize, or when `on_create` has yet to succeed, so the
+  start after it runs `on_create` again; `on_create pending` is the reason
+  when that is all a running workspace needs. A suspended workspace loses
+  its memory state, as with `hvm stop`.
+- `rebuild`, with the first reason that holds: `image unknown`, for a
+  workspace built before apply existed, which has no recorded digest;
+  `build context changed`; `hvm.yaml adds a data disk`;
+  `data disk dropped; /home will be lost`; `data disk is missing`. A
+  rebuild carries the whole YAML and the secrets, so a plan with one has
+  no resize and no secrets step.
+- `resize`, naming what changed in the order `vcpus`, `memory_mib`,
+  `disk_gib`, `data.size_gib`, `data.mount`, `dns` and `hooks`, the sizes
+  and the mount with both values, as in
+  `resize: memory_mib 2048 to 4096, disk_gib 10 to 20`.
+- `secrets: N declared` whenever the YAML declares secrets and no create
+  or rebuild is planned. The plan never sees a value, so the step always
+  runs; values the workspace already has change nothing and run no hook.
+- `start` when the workspace is stopped or a stop is planned, unless
+  `--no-start` is given.
+
+A plan holding nothing but a start, or nothing at all, prints
+`no changes for demo`, then `  start` when there is one. A suspended
+workspace with nothing to change plans nothing and stays suspended; with
+secrets declared it plans the secrets step alone, which the next start
+delivers. `--dry-run` prints the plan and exits 0, whatever it holds.
+
+Without `--dry-run`, apply prints `apply: STEP` before each step, then the
+step's output as its command prints it, the build log or the hooks, and
+its line: `created demo (<id>)`, `stopped demo`, `rebuilt demo (<id>)`,
+`resized demo (<id>)`, `secrets of demo updated` or
+`secrets of demo unchanged`, `started demo`. It ends with `applied demo`
+and exit 0, the workspace running unless `--no-start` was given.
+
+hvmd records a digest of the build context at every create and rebuild,
+which `hvm inspect` shows as `context_digest`, `sha256:` and 64 hex
+digits, empty for a workspace built before apply existed. It covers the
+Dockerfile's name and every packed file's path, mode, link target, size
+and content, not owners or modification times, so a `touch` changes
+nothing and a comment added to the Dockerfile plans a rebuild. A snapshot
+keeps its source's digest, and a clone or a restore takes the snapshot's.
+
+A plan that would remove the data disk, the YAML no longer declaring
+`data`, is printed and then refused, nothing run:
+
+```
+hvm: data disk would be dropped; run with --drop-data to lose /home
+```
+
+and exit 1. `hvm apply --drop-data` runs it, losing the disk's contents as
+`hvm rebuild --drop-data` does; see "Data disk".
+
+A step that fails prints its own `hvm:` line, as its command would, then
+`hvm: apply stopped at rebuild; run hvm apply again to continue`, with the
+failed step's name, and exits 1, or 125 when the connection to hvmd was
+lost; Ctrl-C exits 130 silently, the step under way handling it as its
+command does. The workspace is left as that command leaves it, and running
+`hvm apply` again plans from where it stands and carries on: after a failed
+`on_create`, the workspace running with `on_create` pending, the next apply
+plans `stop: on_create pending` and a `start` that runs it again.
+
+Apply takes the workspace's lock for one step at a time, as separate
+commands would, so another command can slip in between two steps; the
+next apply plans from whatever it left. It packs the build context for
+the digest on every run, and a second time for the upload when it creates
+or rebuilds. And it does not notice an hvmd upgrade whose agent needs a rebuild: such a
+workspace still takes `hvm rebuild -f hvm.yaml`, as "Known limitations"
+says.
 
 ## Workspace files
 
@@ -160,9 +252,23 @@ it, as with
 YAML names and streams its build; `hvm resize` applies the vCPUs, memory,
 DNS, mount, disk sizes and hooks without a build, in seconds. Only a
 rebuild makes `on_create` pending again, as it gives a fresh root disk.
-Adding `data` to an existing workspace takes a rebuild; removing it, or
-shrinking a disk, is refused. Neither starts the workspace. `hvm ls` shows
-DISK as `10+20 GiB` for a workspace with a data disk.
+Adding `data` to an existing workspace takes a rebuild, and shrinking a
+disk is refused. Neither starts the workspace; `hvm apply` picks the one
+the change needs and starts it. `hvm ls` shows DISK as `10+20 GiB` for a
+workspace with a data disk.
+
+Removing `data` from the YAML of a workspace that has the disk takes
+`hvm rebuild --drop-data -f hvm.yaml`, or `hvm apply --drop-data`: the
+rebuild removes the data disk once the new root disk is in place, and
+everything on it is lost. Without the flag the rebuild, and a resize from
+the same YAML, is refused with
+
+```
+hvm: invalid request: hvm.yaml has no data disk but the workspace has one; run hvm rebuild --drop-data to lose /home, or hvm apply --dry-run to see the plan
+```
+
+A failed build leaves the disk in place. A `hvm snapshot take` before the
+drop is the way back: `hvm restore` of that snapshot brings both disks back.
 
 ## Start, exec and ssh
 
@@ -296,9 +402,11 @@ again only at the next boot.
 delivered, its output streaming before `secrets of demo updated` and
 `delivered`; a failed command prints
 `hvm: on_secrets 1/1 failed: exit status 1; secrets delivered` and exits 1.
-A stopped or suspended workspace stores the set and runs nothing: its next
-start writes the secrets before any hook, so a boot's `on_start` sees them,
-while a resume runs no `on_start` and no `on_secrets`.
+A set with nothing changed is not delivered and runs no `on_secrets`; see
+"Secrets". A stopped or suspended workspace stores the set and runs
+nothing: its next start writes the secrets before any hook, so a boot's
+`on_start` sees them, while a resume runs no `on_start` and no
+`on_secrets`.
 
 ## Secrets
 
@@ -364,6 +472,12 @@ after a host reboot or from another machine needs no laptop.
 `hvm secrets -f hvm.yaml` is how a rotated token reaches a workspace: it
 prints `secrets of demo updated` and, when the workspace is running,
 `delivered`; a stopped or suspended one gets the set at its next start.
+When the names, values, export flags, paths, owners and modes are the
+ones hvmd already holds, it prints `secrets of demo unchanged` instead,
+and stores nothing, delivers nothing and runs no `on_secrets`. A retry
+with the same values is therefore no remedy: after a failed delivery,
+`hvm stop` then `hvm start` delivers the stored set, and after a failed
+`on_secrets` command, run that command with `hvm exec`, or change a value.
 `hvm inspect` lists the names, export flags, paths, owners and modes; no
 command shows a value.
 
@@ -616,6 +730,16 @@ cp -r skills/hvm path/to/project/.claude/skills/hvm   # from a clone, for one pr
   secret copies it wrote, so a copy under the data mount whose secret, or
   `path`, was dropped in the same change as the rebuild stays on the data
   disk until removed by hand.
+- `hvm apply` holds the workspace's lock one step at a time, so another
+  command can run between two steps; it packs the build context twice for
+  a create or a rebuild, once for the digest and once for the upload; and
+  it does not notice an hvmd upgrade whose agent needs a rebuild, which
+  still takes `hvm rebuild`. See "Apply".
+- A `data.ext4` that `hvm rebuild --drop-data` failed to remove, which
+  hvmd logs as `rebuild: remove data disk`, or did not reach because hvmd
+  stopped after recording the drop, stays in the workspace's directory on
+  the host: a later rebuild without `data` leaves it, one that adds `data`
+  again replaces it, and `hvm rm` removes it with the workspace.
 - A suspend whose freeze does not answer within 60 s is abandoned with the
   workspace running; a thaw that does not reach the agent either can leave
   the data mount frozen until `hvm stop` then `hvm start`, or a retried

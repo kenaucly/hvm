@@ -40,8 +40,9 @@ network:
 # absolute, clean path outside the directories the image owns: /etc, /usr,
 # /bin, /sbin, /lib, /lib32, /lib64, /libx32, /boot, /dev, /proc, /sys, /run,
 # /tmp, /var/run and /var/lock. Adding the key to an existing workspace takes
-# hvm rebuild; hvm resize grows size_gib or moves the mount. Once a workspace
-# has the disk, the key stays: removing it, or shrinking size_gib, is refused.
+# hvm rebuild; hvm resize grows size_gib or moves the mount. Shrinking
+# size_gib is refused, and removing the key from a workspace that has the
+# disk takes hvm rebuild --drop-data, which loses what the disk holds.
 # data:
 #   mount: /home    # default /home
 #   size_gib: 10    # 1 to 1024, default 10
