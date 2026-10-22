@@ -592,3 +592,62 @@ func TestCreateStoresContextDigest(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, want, got.ContextDigest, "hvm inspect shows it")
 }
+
+// userBuild returns the first docker buildx build call recorded, the user
+// build, and the second, the provisioning build.
+func userBuild(t *testing.T, f *fixture) (user, provision string) {
+	t.Helper()
+	var builds []string
+	for _, c := range f.r.calls() {
+		if strings.HasPrefix(c, "docker buildx build") {
+			builds = append(builds, c)
+		}
+	}
+	require.Len(t, builds, 2)
+	return builds[0], builds[1]
+}
+
+func TestCreatePassesSecretsToTheUserBuild(t *testing.T) {
+	f := newFixture(t)
+	secrets := []api.Secret{{Name: "GITHUB_TOKEN", Value: []byte("x")}, {Name: "OTHER", Value: []byte("y")}}
+	dockerfile := "FROM ubuntu:24.04\nRUN --mount=type=secret,id=GITHUB_TOKEN true\n"
+	w, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo", Secrets: secrets}, contextTarWithDockerfile(t, "Dockerfile.hvm", dockerfile), io.Discard)
+	require.NoError(t, err)
+	user, provision := userBuild(t, f)
+	ctxDir := filepath.Join(f.data, "vms", w.ID, "build", "context")
+	assert.Contains(t, user, "--secret id=GITHUB_TOKEN,src=")
+	assert.Contains(t, user, "--secret id=OTHER,src=")
+	assert.Less(t, strings.Index(user, "id=GITHUB_TOKEN"), strings.Index(user, "id=OTHER"), "in the order given")
+	assert.True(t, strings.HasSuffix(user, " --no-cache "+ctxDir), user)
+	assert.NotContains(t, provision, "--secret")
+	assert.NotContains(t, provision, "--no-cache")
+	want := image.SecretsDigest([]string{"GITHUB_TOKEN"}, map[string][]byte{"GITHUB_TOKEN": []byte("x")})
+	require.NotEmpty(t, want)
+	assert.Equal(t, want, storeRow(t, f, w.ID).BuildSecretsDigest)
+}
+
+func TestCreateNoCacheFilterForNamedStage(t *testing.T) {
+	f := newFixture(t)
+	secrets := []api.Secret{{Name: "A", Value: []byte("a")}}
+	dockerfile := "FROM ubuntu:24.04 AS priv\nRUN --mount=type=secret,id=A true\nFROM ubuntu:24.04\nCOPY --from=priv /x /x\n"
+	w, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo", Secrets: secrets}, contextTarWithDockerfile(t, "Dockerfile.hvm", dockerfile), io.Discard)
+	require.NoError(t, err)
+	user, _ := userBuild(t, f)
+	ctxDir := filepath.Join(f.data, "vms", w.ID, "build", "context")
+	assert.True(t, strings.HasSuffix(user, " --no-cache-filter=priv "+ctxDir), user)
+	assert.NotContains(t, user, "--no-cache ")
+	assert.Equal(t, image.SecretsDigest([]string{"A"}, map[string][]byte{"A": []byte("a")}), storeRow(t, f, w.ID).BuildSecretsDigest)
+}
+
+func TestCreateWithoutMountPassesSecretsOnly(t *testing.T) {
+	f := newFixture(t)
+	secrets := []api.Secret{{Name: "GITHUB_TOKEN", Value: []byte("x")}}
+	w, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo", Secrets: secrets}, contextTarWithDockerfile(t, "Dockerfile.hvm", "FROM ubuntu:24.04\n"), io.Discard)
+	require.NoError(t, err)
+	user, _ := userBuild(t, f)
+	ctxDir := filepath.Join(f.data, "vms", w.ID, "build", "context")
+	assert.Contains(t, user, "--secret id=GITHUB_TOKEN,src=")
+	assert.NotContains(t, user, "--no-cache")
+	assert.True(t, strings.HasSuffix(user, ",src="+filepath.Join(f.data, "vms", w.ID, "build", "secrets", "GITHUB_TOKEN")+" "+ctxDir), user)
+	assert.Empty(t, storeRow(t, f, w.ID).BuildSecretsDigest)
+}

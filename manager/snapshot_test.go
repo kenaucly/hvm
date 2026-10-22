@@ -498,3 +498,26 @@ func TestSnapshotCloneRestoreCarryContextDigest(t *testing.T) {
 	assert.Equal(t, src.ContextDigest, got.ContextDigest)
 	assert.Equal(t, src.ContextDigest, storeRow(t, f, w.ID).ContextDigest)
 }
+
+func TestSnapshotCloneRestoreCarryBuildSecretsDigest(t *testing.T) {
+	f := newFixture(t)
+	src, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "src", Secrets: []api.Secret{{Name: "TOKEN", Value: []byte("y")}}}, mountingTar(t), io.Discard)
+	require.NoError(t, err)
+	want := storeRow(t, f, src.ID).BuildSecretsDigest
+	require.NotEmpty(t, want)
+	f.snapshotOf(t, src, "base")
+	stored, err := f.st.GetSnapshot(ctx, 1000, "base")
+	require.NoError(t, err)
+	assert.Equal(t, want, stored.BuildSecretsDigest)
+
+	clone, err := f.m.Clone(ctx, 1000, "base", "copy")
+	require.NoError(t, err)
+	assert.Equal(t, want, storeRow(t, f, clone.ID).BuildSecretsDigest)
+
+	w, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo", Secrets: []api.Secret{{Name: "TOKEN", Value: []byte("z")}}}, mountingTar(t), io.Discard)
+	require.NoError(t, err)
+	require.NotEqual(t, want, storeRow(t, f, w.ID).BuildSecretsDigest)
+	_, err = f.m.Restore(ctx, 1000, "demo", "base")
+	require.NoError(t, err)
+	assert.Equal(t, want, storeRow(t, f, w.ID).BuildSecretsDigest)
+}

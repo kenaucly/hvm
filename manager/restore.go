@@ -63,6 +63,7 @@ func (m *Manager) Restore(ctx context.Context, ownerUID int, name, label string)
 		VCPUs: w.VCPUs, MemoryMiB: w.MemoryMiB, DNS: w.DNS,
 		DiskGiB: sn.DiskGiB, DataMount: sn.DataMount, DataGiB: sn.DataGiB,
 		DefaultUser: sn.DefaultUser, Hooks: sn.Hooks, ContextDigest: sn.ContextDigest,
+		BuildSecretsDigest: sn.BuildSecretsDigest,
 	}
 	if err := m.reserve(ctx, bg, w, u); err != nil {
 		return api.Workspace{}, err

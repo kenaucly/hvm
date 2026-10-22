@@ -26,7 +26,8 @@ import (
 // cs.Data, the workspace also gets a data disk seeded from the image's
 // directory at its mount path; cs.Secrets are stored with the record, and
 // cs.Hooks with on_create pending, for the first start to run. The record
-// carries the buildctx.Digest of buildCtx with cs's Dockerfile. An
+// carries the buildctx.Digest of buildCtx with cs's Dockerfile and the
+// image.SecretsDigest of the secrets the Dockerfile mounts. An
 // invalid spec, secret list, build context or Dockerfile,
 // or a data mount path that is not a directory in the image, fails with an
 // error wrapping ErrInvalid; a disk too small for its contents with
@@ -69,14 +70,15 @@ func (m *Manager) Create(ctx context.Context, ownerUID int, cs api.CreateSpec, b
 	if err != nil {
 		return api.Workspace{}, err
 	}
-	res, imaged, err := m.build(ctx, w, sp.Build.Dockerfile, buildCtx, log, hasData(w))
+	res, imaged, err := m.build(ctx, w, sp.Build.Dockerfile, cs.Secrets, buildCtx, log, hasData(w))
 	if err == nil {
 		err = m.commit(m.dir(w.ID), res)
 	}
 	if err == nil {
 		// The row is inserted before the build, which is what reads the
-		// upload, so the default user and the digest are written after it.
+		// upload, so the default user and the digests are written after it.
 		w.DefaultUser, w.ContextDigest = res.DefaultUser, res.ContextDigest
+		w.BuildSecretsDigest = res.BuildSecretsDigest
 		err = m.st.UpdateSpec(ctx, w.ID, specUpdateOf(w))
 	}
 	if err != nil {
@@ -226,6 +228,9 @@ type buildResult struct {
 	Rootfs        string // <dir>/build/rootfs.ext4
 	Data          string // <dir>/build/data.ext4, "" when not seeded
 	ContextDigest string // buildctx.Digest of the upload with the Dockerfile
+	// BuildSecretsDigest is image.SecretsDigest of the secrets the
+	// Dockerfile mounts, "" when it mounts none that has a value.
+	BuildSecretsDigest string
 }
 
 // build builds w's image and root disk into <dir>/build, seeding a data disk
@@ -233,9 +238,13 @@ type buildResult struct {
 // big). It leaves <dir>/build in place for commit or the caller to remove, and
 // makes it afresh, replacing any left by an earlier build. It reads buildCtx
 // once, extracting it and taking its buildctx.Digest with dockerfile as
-// res.ContextDigest. The image carries w's ssh host key, generated at
-// hostKeyPath(dir), and authorizes its owner's key, generated at keyPath on the
-// owner's first create. res.DefaultUser is the image's default user as
+// res.ContextDigest. Every one of secrets is passed to the user build as a
+// BuildKit secret, in order, and the stages that mount one are built
+// without the cache, the whole build when a stage without a name does;
+// res.BuildSecretsDigest is image.SecretsDigest of the mounted ones. The
+// image carries w's ssh host key, generated at hostKeyPath(dir), and
+// authorizes its owner's key, generated at keyPath on the owner's first
+// create. res.DefaultUser is the image's default user as
 // image.DockerBuildx.Build reports it, and the family Build detects from the
 // image's os-release is written to log as "family: <name>"; an image no family
 // supports fails with an error wrapping ErrInvalid and image.ErrUnsupported.
@@ -245,7 +254,7 @@ type buildResult struct {
 // not a directory in the image fails with an error wrapping ErrInvalid and
 // storage.ErrSeed before any disk is made. imaged reports whether the image
 // build was started, after which <ImageTag>:user may exist.
-func (m *Manager) build(ctx context.Context, w store.Workspace, dockerfile string, buildCtx io.Reader, log io.Writer, seedData bool) (res buildResult, imaged bool, err error) {
+func (m *Manager) build(ctx context.Context, w store.Workspace, dockerfile string, secrets []api.Secret, buildCtx io.Reader, log io.Writer, seedData bool) (res buildResult, imaged bool, err error) {
 	dir := m.dir(w.ID)
 	work := filepath.Join(dir, "build")
 	ctxDir := filepath.Join(work, "context")
@@ -259,8 +268,16 @@ func (m *Manager) build(ctx context.Context, w store.Workspace, dockerfile strin
 	if err != nil {
 		return buildResult{}, false, fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
-	if err := checkDockerfile(ctxDir, dockerfile); err != nil {
+	content, err := readDockerfile(ctxDir, dockerfile)
+	if err != nil {
 		return buildResult{}, false, err
+	}
+	mounts := image.SecretMounts(content)
+	values := make(map[string][]byte, len(secrets))
+	buildSecrets := make([]image.BuildSecret, 0, len(secrets))
+	for _, s := range secrets {
+		values[s.Name] = s.Value
+		buildSecrets = append(buildSecrets, image.BuildSecret{Name: s.Name, Value: s.Value})
 	}
 	_, ownerPub, err := sshkey.Ensure(m.keyPath(w.OwnerUID), ownerKeyComment(w.OwnerUID))
 	if err != nil {
@@ -280,6 +297,9 @@ func (m *Manager) build(ctx context.Context, w store.Workspace, dockerfile strin
 		HostKey:       hostKey,
 		HostKeyPub:    hostPub,
 		AuthorizedKey: ownerPub,
+		Secrets:       buildSecrets,
+		NoCacheStages: mounts.Stages,
+		NoCache:       mounts.Unnamed,
 	})
 	if errors.Is(err, image.ErrUnsupported) {
 		return buildResult{}, true, fmt.Errorf("%w: %w", ErrInvalid, err)
@@ -299,7 +319,8 @@ func (m *Manager) build(ctx context.Context, w store.Workspace, dockerfile strin
 	if err := storage.Finalize(root, storage.GuestIdentity{Hostname: w.Name, DNS: w.DNS}); err != nil {
 		return buildResult{}, true, err
 	}
-	res = buildResult{DefaultUser: defaultUser, Rootfs: filepath.Join(work, "rootfs.ext4"), ContextDigest: digest}
+	res = buildResult{DefaultUser: defaultUser, Rootfs: filepath.Join(work, "rootfs.ext4"), ContextDigest: digest,
+		BuildSecretsDigest: image.SecretsDigest(mounts.IDs, values)}
 	if hasData(w) {
 		// The mount path's contents leave root before the root disk is made:
 		// they seed the data disk, or are dropped when the disk is kept.
@@ -373,18 +394,24 @@ func (m *Manager) commit(dir string, res buildResult) error {
 	return os.RemoveAll(work)
 }
 
-// checkDockerfile requires dockerfile to be a regular file inside the
-// extracted context ctxDir. Extract stores symlinks verbatim, so a symlinked
-// Dockerfile could otherwise make docker read a file outside the context.
-func checkDockerfile(ctxDir, dockerfile string) error {
+// readDockerfile returns the contents of dockerfile, which must be a regular
+// file inside the extracted context ctxDir. Extract stores symlinks
+// verbatim, so a symlinked Dockerfile could otherwise make docker read a
+// file outside the context.
+func readDockerfile(ctxDir, dockerfile string) ([]byte, error) {
 	root, err := os.OpenRoot(ctxDir)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer root.Close()
 	info, err := root.Lstat(dockerfile)
 	if err != nil || !info.Mode().IsRegular() {
-		return fmt.Errorf("%w: dockerfile %s: not a regular file in the context", ErrInvalid, dockerfile)
+		return nil, fmt.Errorf("%w: dockerfile %s: not a regular file in the context", ErrInvalid, dockerfile)
 	}
-	return nil
+	f, err := root.Open(dockerfile)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(f)
 }

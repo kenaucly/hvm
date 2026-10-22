@@ -104,7 +104,7 @@ func (m *Manager) Rebuild(ctx context.Context, ownerUID int, name string, cs api
 	// The old image is not dropped on failure: the root disk still in place
 	// was built from it.
 	work := filepath.Join(dir, "build")
-	res, _, err := m.build(ctx, next, sp.Build.Dockerfile, buildCtx, log, seed)
+	res, _, err := m.build(ctx, next, sp.Build.Dockerfile, cs.Secrets, buildCtx, log, seed)
 	if err != nil {
 		return api.Workspace{}, errors.Join(err, os.RemoveAll(work))
 	}
@@ -112,6 +112,7 @@ func (m *Manager) Rebuild(ctx context.Context, ownerUID int, name string, cs api
 	// resize2fs halfway through the data disk.
 	bg := context.WithoutCancel(ctx)
 	u.DefaultUser, u.ContextDigest = res.DefaultUser, res.ContextDigest
+	u.BuildSecretsDigest = res.BuildSecretsDigest
 	err = func() error {
 		m.createMu.Lock()
 		defer m.createMu.Unlock()
@@ -159,12 +160,13 @@ func (m *Manager) Rebuild(ctx context.Context, ownerUID int, name string, cs api
 }
 
 // planUpdate diffs sp against w: the SpecUpdate to write, which keeps w's
-// default user and context digest, whether the data disk must be seeded
-// (sp has one, w has none) and whether it must be dropped (sp has none, w
-// has one and dropData is set, the update then naming no data disk). Whether
-// a disk must grow is the filesystem's to say, not the row's: see
-// storage.NeedsGrow. Errors wrap ErrInvalid with the shrink, dropped-disk and
-// name-mismatch messages of the global constraints.
+// default user, context digest and build-secrets digest, whether the data
+// disk must be seeded (sp has one, w has none) and whether it must be
+// dropped (sp has none, w has one and dropData is set, the update then
+// naming no data disk). Whether a disk must grow is the filesystem's to
+// say, not the row's: see storage.NeedsGrow. Errors wrap ErrInvalid with
+// the shrink, dropped-disk and name-mismatch messages of the global
+// constraints.
 func planUpdate(w store.Workspace, sp spec.Workspace, dropData bool) (u store.SpecUpdate, seed, drop bool, err error) {
 	if sp.Name != w.Name {
 		return store.SpecUpdate{}, false, false, fmt.Errorf("%w: spec name %s does not match workspace %s", ErrInvalid, sp.Name, w.Name)
@@ -173,13 +175,14 @@ func planUpdate(w store.Workspace, sp spec.Workspace, dropData bool) (u store.Sp
 		return store.SpecUpdate{}, false, false, fmt.Errorf("%w: root disk is %d GiB; %d GiB would shrink it", ErrInvalid, w.DiskGiB, sp.Resources.DiskGiB)
 	}
 	u = store.SpecUpdate{
-		VCPUs:         sp.Resources.VCPUs,
-		MemoryMiB:     sp.Resources.MemoryMiB,
-		DiskGiB:       sp.Resources.DiskGiB,
-		DNS:           sp.Network.DNS,
-		DefaultUser:   w.DefaultUser,
-		Hooks:         sp.Hooks,
-		ContextDigest: w.ContextDigest,
+		VCPUs:              sp.Resources.VCPUs,
+		MemoryMiB:          sp.Resources.MemoryMiB,
+		DiskGiB:            sp.Resources.DiskGiB,
+		DNS:                sp.Network.DNS,
+		DefaultUser:        w.DefaultUser,
+		Hooks:              sp.Hooks,
+		ContextDigest:      w.ContextDigest,
+		BuildSecretsDigest: w.BuildSecretsDigest,
 	}
 	switch {
 	case sp.Data == nil && hasData(w) && dropData:
@@ -212,7 +215,7 @@ func needsGrow(path string, gib int, key string) (bool, error) {
 func specUpdateOf(w store.Workspace) store.SpecUpdate {
 	return store.SpecUpdate{VCPUs: w.VCPUs, MemoryMiB: w.MemoryMiB, DiskGiB: w.DiskGiB, DNS: w.DNS,
 		DataMount: w.DataMount, DataGiB: w.DataGiB, DefaultUser: w.DefaultUser, Hooks: w.Hooks,
-		ContextDigest: w.ContextDigest}
+		ContextDigest: w.ContextDigest, BuildSecretsDigest: w.BuildSecretsDigest}
 }
 
 // reserve checks w updated by u against the owner's quota and writes u, both

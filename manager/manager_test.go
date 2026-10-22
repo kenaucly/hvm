@@ -310,6 +310,13 @@ func contextTar(t *testing.T) io.Reader {
 // contextTarWith is contextTar with the Dockerfile at name, parent directories included.
 func contextTarWith(t *testing.T, name string) io.Reader {
 	t.Helper()
+	return contextTarWithDockerfile(t, name, "FROM ubuntu:24.04\n")
+}
+
+// contextTarWithDockerfile is contextTarWith with the Dockerfile holding
+// content.
+func contextTarWithDockerfile(t *testing.T, name, content string) io.Reader {
+	t.Helper()
 	var buf bytes.Buffer
 	tw := tar.NewWriter(&buf)
 	var dirs []string
@@ -319,7 +326,7 @@ func contextTarWith(t *testing.T, name string) io.Reader {
 	for _, d := range dirs {
 		require.NoError(t, tw.WriteHeader(&tar.Header{Typeflag: tar.TypeDir, Name: d + "/", Mode: 0o755}))
 	}
-	writeFile(t, tw, name, "FROM ubuntu:24.04\n")
+	writeFile(t, tw, name, content)
 	require.NoError(t, tw.Close())
 	return &buf
 }

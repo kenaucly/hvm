@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/kenaucly/hvm/api"
+	"github.com/kenaucly/hvm/image"
 	. "github.com/kenaucly/hvm/manager"
 	"github.com/kenaucly/hvm/spec"
 	"github.com/kenaucly/hvm/store"
@@ -646,6 +647,48 @@ func TestRebuildFailedBuildKeepsContextDigest(t *testing.T) {
 	_, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Resources: res(4, 4096, 12), Data: &api.DataSpec{SizeGiB: api.Int(30)}}, contextTarPlus(t, "app.py", "print(1)\n"), io.Discard, false)
 	assert.ErrorContains(t, err, "boom")
 	assert.Equal(t, before, storeRow(t, f, w.ID).ContextDigest)
+}
+
+// mountingTar is a context whose Dockerfile mounts the secret TOKEN.
+func mountingTar(t *testing.T) io.Reader {
+	t.Helper()
+	return contextTarWithDockerfile(t, "Dockerfile.hvm", "FROM ubuntu:24.04\nRUN --mount=type=secret,id=TOKEN true\n")
+}
+
+func TestRebuildReplacesBuildSecretsDigest(t *testing.T) {
+	f := newFixture(t)
+	w, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo", Secrets: []api.Secret{{Name: "TOKEN", Value: []byte("y")}}}, mountingTar(t), io.Discard)
+	require.NoError(t, err)
+	before := storeRow(t, f, w.ID).BuildSecretsDigest
+	require.NotEmpty(t, before)
+	_, err = f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Secrets: []api.Secret{{Name: "TOKEN", Value: []byte("z")}}}, mountingTar(t), io.Discard, false)
+	require.NoError(t, err)
+	after := storeRow(t, f, w.ID).BuildSecretsDigest
+	assert.NotEqual(t, before, after)
+	assert.Equal(t, image.SecretsDigest([]string{"TOKEN"}, map[string][]byte{"TOKEN": []byte("z")}), after)
+}
+
+func TestRebuildFailedBuildKeepsBuildSecretsDigest(t *testing.T) {
+	f := newFixture(t)
+	w, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo", Secrets: []api.Secret{{Name: "TOKEN", Value: []byte("y")}}}, mountingTar(t), io.Discard)
+	require.NoError(t, err)
+	before := storeRow(t, f, w.ID).BuildSecretsDigest
+	require.NotEmpty(t, before)
+	f.r.fail("docker buildx build", errors.New("boom"))
+	_, err = f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Secrets: []api.Secret{{Name: "TOKEN", Value: []byte("z")}}}, mountingTar(t), io.Discard, false)
+	assert.ErrorContains(t, err, "boom")
+	assert.Equal(t, before, storeRow(t, f, w.ID).BuildSecretsDigest)
+}
+
+func TestResizeKeepsBuildSecretsDigest(t *testing.T) {
+	f := newFixture(t)
+	w, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo", Secrets: []api.Secret{{Name: "TOKEN", Value: []byte("y")}}}, mountingTar(t), io.Discard)
+	require.NoError(t, err)
+	before := storeRow(t, f, w.ID).BuildSecretsDigest
+	require.NotEmpty(t, before)
+	_, err = f.m.Resize(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Resources: api.Resources{MemoryMiB: api.Int(4096)}})
+	require.NoError(t, err)
+	assert.Equal(t, before, storeRow(t, f, w.ID).BuildSecretsDigest)
 }
 
 func TestResizeKeepsContextDigest(t *testing.T) {

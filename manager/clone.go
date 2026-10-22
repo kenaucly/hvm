@@ -58,6 +58,7 @@ func (m *Manager) Clone(ctx context.Context, ownerUID int, label, name string) (
 		Hooks:              sn.Hooks,
 		CreatePending:      sn.CreatePending,
 		ContextDigest:      sn.ContextDigest,
+		BuildSecretsDigest: sn.BuildSecretsDigest,
 	}, secrets)
 	if errors.Is(err, store.ErrExists) {
 		return api.Workspace{}, &nameError{name: name, err: err}

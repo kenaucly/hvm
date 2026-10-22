@@ -127,6 +127,7 @@ func (m *Manager) reserveLabel(ctx context.Context, w store.Workspace, label str
 		VCPUs: w.VCPUs, MemoryMiB: w.MemoryMiB, DiskGiB: w.DiskGiB, DNS: w.DNS,
 		DataMount: w.DataMount, DataGiB: w.DataGiB, DefaultUser: w.DefaultUser,
 		Hooks: w.Hooks, CreatePending: w.CreatePending, ContextDigest: w.ContextDigest,
+		BuildSecretsDigest: w.BuildSecretsDigest,
 	}, secrets)
 	if err != nil {
 		return store.Snapshot{}, labelled(label, err)
