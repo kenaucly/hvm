@@ -346,8 +346,9 @@ func TestUsage(t *testing.T) {
 		"  restore NAME LABEL      replace a stopped workspace's disks with a snapshot's\n"+
 		"  stop NAME [--grace 10s] shut a workspace down\n")
 	assert.Contains(t, usage, "\n       hvm --version\n")
-	assert.Contains(t, usage, "\n  create [-f hvm.yaml] [--secrets FILE]  build and register a workspace; secrets come from hvm.secrets.yaml next to it\n"+
-		"  rebuild [-f hvm.yaml] [--secrets FILE]  rebuild a stopped workspace from a fresh build; its data disk is kept\n"+
+	assert.Contains(t, usage, "\n  apply [-f hvm.yaml] [--secrets FILE] [--dry-run] [--drop-data] [--no-start]  plan and apply the YAML: create, stop, rebuild, resize, secrets and start as needed; --dry-run prints the plan only\n"+
+		"  create [-f hvm.yaml] [--secrets FILE]  build and register a workspace; secrets come from hvm.secrets.yaml next to it\n"+
+		"  rebuild [-f hvm.yaml] [--secrets FILE] [--drop-data]  rebuild a stopped workspace from a fresh build; its data disk is kept; --drop-data loses the data disk when the YAML no longer declares it\n"+
 		"  resize [-f hvm.yaml]    apply the YAML's resources and disk sizes to a stopped workspace; disks only grow\n"+
 		"  secrets [-f hvm.yaml] [--secrets FILE] [--check]  resolve the YAML's secrets on this machine and store them; a running workspace gets them at once; --check reports whether each resolves and sends nothing\n")
 }

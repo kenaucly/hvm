@@ -51,37 +51,48 @@ func parseArgs(fs *flag.FlagSet, args []string, want int, stderr io.Writer) ([]s
 // in the current directory, with its secrets resolved on this machine,
 // streaming the build output to stdout.
 func create(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.Writer) error {
-	w, err := buildFromSpec(ctx, ep, "create", args, stdout, stderr, ep.client.Create)
+	w, err := buildFromSpec(ctx, ep, newFlagSet("create", stderr), args, stdout, stderr, ep.client.Create)
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(stdout, "created %s (%s)\n", w.Name, w.ID)
+	printDone(stdout, "created", w)
 	return nil
 }
 
 // rebuild rebuilds the stopped workspace of the hvm.yaml named by -f from a
-// fresh build, keeping its data disk and replacing its secrets with those
-// resolved on this machine, and streams the build output to stdout.
+// fresh build, keeping its data disk unless --drop-data is given and
+// replacing its secrets with those resolved on this machine, and streams the
+// build output to stdout.
 func rebuild(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.Writer) error {
-	w, err := buildFromSpec(ctx, ep, "rebuild", args, stdout, stderr, func(ctx context.Context, cs api.CreateSpec, buildCtx io.Reader, log io.Writer) (api.Workspace, error) {
-		return ep.client.Rebuild(ctx, cs.Name, cs, buildCtx, log, false)
+	fs := newFlagSet("rebuild", stderr)
+	dropData := fs.Bool("drop-data", false, "lose the data disk when the YAML no longer declares it")
+	w, err := buildFromSpec(ctx, ep, fs, args, stdout, stderr, func(ctx context.Context, cs api.CreateSpec, buildCtx io.Reader, log io.Writer) (api.Workspace, error) {
+		return ep.client.Rebuild(ctx, cs.Name, cs, buildCtx, log, *dropData)
 	})
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(stdout, "rebuilt %s (%s)\n", w.Name, w.ID)
+	printDone(stdout, "rebuilt", w)
 	return nil
 }
 
-// buildFromSpec parses the -f and --secrets flags of the command name from
-// args, loads the hvm.yaml -f names, resolves its secrets with ep's
-// environment and passes its spec, secrets included, and its packed build
-// context, never holding the secrets file, to call, with stdout for the
-// build output. A secret that does not resolve fails before anything is sent.
-func buildFromSpec(ctx context.Context, ep *endpoint, name string, args []string, stdout, stderr io.Writer,
-	call func(ctx context.Context, cs api.CreateSpec, buildCtx io.Reader, log io.Writer) (api.Workspace, error),
-) (api.Workspace, error) {
-	path, secretsPath, err := specFlags(name, args, stderr)
+// buildCall is a create or rebuild client call: it sends cs and the packed
+// build context buildCtx, streaming the build output to log.
+type buildCall func(ctx context.Context, cs api.CreateSpec, buildCtx io.Reader, log io.Writer) (api.Workspace, error)
+
+// printDone prints a build or resize command's completion line for w, as
+// "VERB NAME (ID)".
+func printDone(stdout io.Writer, verb string, w api.Workspace) {
+	fmt.Fprintf(stdout, "%s %s (%s)\n", verb, w.Name, w.ID)
+}
+
+// buildFromSpec parses the -f and --secrets flags from args with fs, which
+// may hold flags of its own, loads the hvm.yaml -f names, resolves its
+// secrets with ep's environment and passes its spec, secrets included, and
+// its packed build context to call through packAndCall. A secret that does
+// not resolve fails before anything is sent.
+func buildFromSpec(ctx context.Context, ep *endpoint, fs *flag.FlagSet, args []string, stdout, stderr io.Writer, call buildCall) (api.Workspace, error) {
+	path, secretsPath, err := parseSpecFlags(fs, args, stderr)
 	if err != nil {
 		return api.Workspace{}, err
 	}
@@ -96,15 +107,28 @@ func buildFromSpec(ctx context.Context, ep *endpoint, name string, args []string
 	if cs.Secrets, err = resolveSecrets(ws, filepath.Dir(path), secretsPath, ep.getenv, stderr); err != nil {
 		return api.Workspace{}, err
 	}
+	return packAndCall(ctx, cs, ctxDir, path, secretsPath, stdout, call)
+}
+
+// packAndCall passes cs and the build context ctxDir, packed as it is read
+// and never holding the secrets files packExclude names for the hvm.yaml at
+// path and secretsPath, to call, with stdout for the build output.
+func packAndCall(ctx context.Context, cs api.CreateSpec, ctxDir, path, secretsPath string, stdout io.Writer, call buildCall) (api.Workspace, error) {
 	pr, pw := io.Pipe()
 	// Closing the read side when the call returns ends a Pack still writing.
 	defer pr.Close()
-	// The default secrets file is left out too when another is in use: a
-	// stray one may hold inline values. Pack matches them by file identity,
-	// so any spelling of either path will do.
-	exclude := []string{secretsPath, filepath.Join(filepath.Dir(path), "hvm.secrets.yaml")}
+	exclude := packExclude(path, secretsPath)
 	go func() { pw.CloseWithError(buildctx.Pack(ctxDir, pw, exclude...)) }()
 	return call(ctx, cs, pr, stdout)
+}
+
+// packExclude returns the files a pack of the build context of the hvm.yaml
+// at path leaves out: secretsPath and the default secrets file next to the
+// hvm.yaml, which is left out too when another is in use, since a stray one
+// may hold inline values. Pack matches them by file identity, so any
+// spelling of either path will do.
+func packExclude(path, secretsPath string) []string {
+	return []string{secretsPath, filepath.Join(filepath.Dir(path), "hvm.secrets.yaml")}
 }
 
 // resize applies the resources and disk sizes of the hvm.yaml named by -f to
@@ -129,7 +153,7 @@ func resize(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(stdout, "resized %s (%s)\n", w.Name, w.ID)
+	printDone(stdout, "resized", w)
 	return nil
 }
 
@@ -146,15 +170,9 @@ func specPath(f string) (string, error) {
 	return "hvm.yaml", nil
 }
 
-// specFlags parses -f (default: hvm.yaml in the current directory) and
+// parseSpecFlags adds -f (default: hvm.yaml in the current directory) and
 // --secrets (default: hvm.secrets.yaml next to the hvm.yaml when it exists,
-// else none).
-func specFlags(name string, args []string, stderr io.Writer) (path, secretsPath string, err error) {
-	return parseSpecFlags(newFlagSet(name, stderr), args, stderr)
-}
-
-// parseSpecFlags adds -f and --secrets to fs, parses args with it and
-// returns the two paths as specFlags does.
+// else none) to fs, parses args with it and returns the two paths.
 func parseSpecFlags(fs *flag.FlagSet, args []string, stderr io.Writer) (path, secretsPath string, err error) {
 	f := fs.String("f", "", "path to hvm.yaml (default hvm.yaml in the current directory)")
 	secretsFile := fs.String("secrets", "", "path to the secrets file (default hvm.secrets.yaml next to hvm.yaml, when it exists)")

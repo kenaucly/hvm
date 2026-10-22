@@ -217,31 +217,39 @@ func TestSecretsUsage(t *testing.T) {
 
 // buildReq is what buildStub records of one request.
 type buildReq struct {
-	spec  api.CreateSpec
-	names []string // the build context's tar entries
+	spec     api.CreateSpec
+	names    []string // the build context's tar entries
+	dropData string   // the drop_data query
 }
 
-// buildStub serves pattern, a create or rebuild route, recording the
-// CreateSpec and the build context's entry names of each request in *got.
+// readBuildReq reads the multipart body and the drop_data query of the
+// create or rebuild request r.
+func readBuildReq(t *testing.T, r *http.Request) buildReq {
+	t.Helper()
+	req := buildReq{dropData: r.URL.Query().Get("drop_data")}
+	mr, err := r.MultipartReader()
+	if !assert.NoError(t, err) {
+		return req
+	}
+	p, err := mr.NextPart()
+	if !assert.NoError(t, err) {
+		return req
+	}
+	assert.NoError(t, json.NewDecoder(p).Decode(&req.spec))
+	p, err = mr.NextPart()
+	if assert.NoError(t, err) {
+		req.names = tarNames(t, p)
+	}
+	return req
+}
+
+// buildStub serves pattern, a create or rebuild route, recording what
+// readBuildReq reads of each request in *got.
 func buildStub(t *testing.T, pattern string, got *[]buildReq) string {
 	t.Helper()
 	mux := http.NewServeMux()
 	mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
-		mr, err := r.MultipartReader()
-		if !assert.NoError(t, err) {
-			return
-		}
-		p, err := mr.NextPart()
-		if !assert.NoError(t, err) {
-			return
-		}
-		var req buildReq
-		assert.NoError(t, json.NewDecoder(p).Decode(&req.spec))
-		p, err = mr.NextPart()
-		if assert.NoError(t, err) {
-			req.names = tarNames(t, p)
-		}
-		*got = append(*got, req)
+		*got = append(*got, readBuildReq(t, r))
 		io.WriteString(w, "{\"workspace\":{\"name\":\"demo\",\"id\":\"1a2b3c4d5e6f\"}}\n")
 	})
 	return stubServer(t, mux)
@@ -279,6 +287,24 @@ func TestCreateSendsSecrets(t *testing.T) {
 
 func TestRebuildSendsSecrets(t *testing.T) {
 	testBuildSendsSecrets(t, "rebuild", "POST /v1/workspaces/demo/rebuild", "rebuilt demo (1a2b3c4d5e6f)\n")
+}
+
+// rebuild --drop-data sends drop_data=true; without it no drop_data is sent.
+func TestRebuildDropDataFlag(t *testing.T) {
+	dir := writeSecretsSpec(t)
+	var got []buildReq
+	env := envWith(buildStub(t, "POST /v1/workspaces/demo/rebuild", &got), map[string]string{"TOKEN": "t"})
+	for _, args := range [][]string{
+		{"rebuild", "--drop-data", "-f", filepath.Join(dir, "hvm.yaml")},
+		{"rebuild", "-f", filepath.Join(dir, "hvm.yaml")},
+	} {
+		var out, errb bytes.Buffer
+		require.Equal(t, 0, run(ctx, args, &out, &errb, env), errb.String())
+		assert.Equal(t, "rebuilt demo (1a2b3c4d5e6f)\n", out.String())
+	}
+	require.Len(t, got, 2)
+	assert.Equal(t, "true", got[0].dropData)
+	assert.Empty(t, got[1].dropData)
 }
 
 // resize takes no --secrets: it never resolves secrets.

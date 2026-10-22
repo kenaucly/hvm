@@ -42,18 +42,25 @@ func secretsCmd(ctx context.Context, ep *endpoint, args []string, stdout, stderr
 	if err != nil {
 		return err
 	}
+	printSecretsDone(stdout, w, unchanged)
+	return nil
+}
+
+// printSecretsDone prints a secrets update's completion: "secrets of NAME
+// unchanged" when hvmd found nothing to do, else "secrets of NAME updated"
+// and, when w is running, "delivered".
+func printSecretsDone(stdout io.Writer, w api.Workspace, unchanged bool) {
 	if unchanged {
 		fmt.Fprintf(stdout, "secrets of %s unchanged\n", w.Name)
-		return nil
+		return
 	}
 	fmt.Fprintf(stdout, "secrets of %s updated\n", w.Name)
 	if w.State == "running" {
 		fmt.Fprintln(stdout, "delivered")
 	}
-	return nil
 }
 
-// secretsFlags parses the -f and --secrets flags as specFlags does, and
+// secretsFlags parses the -f and --secrets flags as parseSpecFlags does, and
 // --check.
 func secretsFlags(args []string, stderr io.Writer) (path, secretsPath string, check bool, err error) {
 	fs := newFlagSet("secrets", stderr)
