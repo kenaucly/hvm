@@ -408,6 +408,105 @@ func TestStartPrintsNothing(t *testing.T) {
 	assert.Empty(t, out.String())
 }
 
+func TestStartPrintsHookOutput(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/workspaces/demo/start", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		io.WriteString(w, "{\"log\":\"hvm: on_create 1/1: echo one\"}\n{\"log\":\"one\"}\n{\"workspace\":{\"name\":\"demo\",\"state\":\"running\"}}\n")
+	})
+	var out, errb bytes.Buffer
+	require.Equal(t, 0, run(ctx, []string{"--socket", stubServer(t, mux), "start", "demo"}, &out, &errb, noEnv), errb.String())
+	assert.Equal(t, "hvm: on_create 1/1: echo one\none\n", out.String())
+	assert.Empty(t, errb.String())
+}
+
+func TestStartHookFailureExitsOne(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/workspaces/demo/start", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		io.WriteString(w, "{\"log\":\"hvm: on_create 1/1: false\"}\n{\"error\":\"on_create 1/1 failed: exit status 1; workspace is running\"}\n")
+	})
+	var out, errb bytes.Buffer
+	assert.Equal(t, 1, run(ctx, []string{"--socket", stubServer(t, mux), "start", "demo"}, &out, &errb, noEnv))
+	assert.Equal(t, "hvm: on_create 1/1: false\n", out.String())
+	assert.Equal(t, "hvm: on_create 1/1 failed: exit status 1; workspace is running\n", errb.String())
+}
+
+// cancelWriter writes to w and then calls cancel, standing for an interrupt
+// that arrives once output has been printed.
+type cancelWriter struct {
+	w      io.Writer
+	cancel context.CancelFunc
+}
+
+func (c *cancelWriter) Write(p []byte) (int, error) {
+	n, err := c.w.Write(p)
+	c.cancel()
+	return n, err
+}
+
+// A cancelled start ends the stream and exits 130 without a message, after
+// the output that arrived before it.
+func TestStartInterruptedExits130(t *testing.T) {
+	cctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/workspaces/demo/start", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		io.WriteString(w, "{\"log\":\"hvm: on_create 1/1: sleep 600\"}\n")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	})
+	var out, errb bytes.Buffer
+	stdout := &cancelWriter{w: &out, cancel: cancel}
+	assert.Equal(t, 130, run(cctx, []string{"--socket", stubServer(t, mux), "start", "demo"}, stdout, &errb, noEnv))
+	assert.Equal(t, "hvm: on_create 1/1: sleep 600\n", out.String())
+	assert.Empty(t, errb.String())
+}
+
+// writeHooksSpec writes an hvm.yaml for demo with an on_create hook and its
+// Dockerfile.hvm to a new directory and returns the hvm.yaml's path.
+func writeHooksSpec(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "hvm.yaml"), []byte("name: demo\nhooks:\n  on_create: [\"true\"]\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, "Dockerfile.hvm"), []byte("FROM ubuntu:24.04\n"), 0o644)
+	return filepath.Join(dir, "hvm.yaml")
+}
+
+// The hooks ride in the CreateSpec of create, rebuild and resize.
+func TestCreateSendsHooks(t *testing.T) {
+	const want = `"hooks":{"on_create":["true"]}`
+	path := writeHooksSpec(t)
+	for _, tc := range []struct{ cmd, pattern, reply string }{
+		{"create", "POST /v1/workspaces", "{\"workspace\":{\"name\":\"demo\",\"id\":\"1a2b3c4d5e6f\"}}\n"},
+		{"rebuild", "POST /v1/workspaces/demo/rebuild", "{\"workspace\":{\"name\":\"demo\",\"id\":\"1a2b3c4d5e6f\"}}\n"},
+		{"resize", "POST /v1/workspaces/demo/resize", "{\"name\":\"demo\",\"id\":\"1a2b3c4d5e6f\"}\n"},
+	} {
+		var got []byte
+		mux := http.NewServeMux()
+		mux.HandleFunc(tc.pattern, func(w http.ResponseWriter, r *http.Request) {
+			body := io.Reader(r.Body)
+			if tc.cmd != "resize" { // resize posts the spec alone, as JSON
+				mr, err := r.MultipartReader()
+				if !assert.NoError(t, err, tc.cmd) {
+					return
+				}
+				p, err := mr.NextPart()
+				if !assert.NoError(t, err, tc.cmd) {
+					return
+				}
+				body = p
+			}
+			got, _ = io.ReadAll(body)
+			io.WriteString(w, tc.reply)
+		})
+		var out, errb bytes.Buffer
+		require.Equal(t, 0, run(ctx, []string{"--socket", stubServer(t, mux), tc.cmd, "-f", path}, &out, &errb, noEnv), "%s: %s", tc.cmd, errb.String())
+		assert.Contains(t, string(got), want, tc.cmd)
+	}
+}
+
 func TestSuspendPrintsNothing(t *testing.T) {
 	mux := http.NewServeMux()
 	var suspended string

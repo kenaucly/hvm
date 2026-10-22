@@ -198,8 +198,8 @@ func buildSpec(ws *spec.Workspace) (api.CreateSpec, string, error) {
 	return cs, ctxDir, nil
 }
 
-// createSpec returns ws's resources, network and data disk as a CreateSpec,
-// without build paths or secrets.
+// createSpec returns ws's resources, network, data disk and hooks as a
+// CreateSpec, without build paths or secrets.
 func createSpec(ws *spec.Workspace) api.CreateSpec {
 	cs := api.CreateSpec{
 		Name: ws.Name,
@@ -209,6 +209,7 @@ func createSpec(ws *spec.Workspace) api.CreateSpec {
 			DiskGiB:   api.Int(ws.Resources.DiskGiB),
 		},
 		Network: api.Network{DNS: ws.Network.DNS},
+		Hooks:   ws.Hooks,
 	}
 	if ws.Data != nil {
 		cs.Data = &api.DataSpec{Mount: ws.Data.Mount, SizeGiB: api.Int(ws.Data.SizeGiB)}
@@ -257,13 +258,18 @@ func inspect(ctx context.Context, ep *endpoint, args []string, stdout, stderr io
 	return err
 }
 
-// start boots a workspace.
+// start boots a workspace, printing the stream's log lines, its hooks'
+// output and markers, to stdout as they arrive. A hook's failure is the
+// stream's error, returned unchanged; ctx being done exits 130 silently.
 func start(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.Writer) error {
 	pos, err := parseArgs(newFlagSet("start", stderr), args, 1, stderr)
 	if err != nil {
 		return err
 	}
-	_, err = ep.client.Start(ctx, pos[0], io.Discard)
+	_, err = ep.client.Start(ctx, pos[0], stdout)
+	if err != nil && ctx.Err() != nil {
+		return &exitError{Code: 130} // interrupted
+	}
 	return err
 }
 

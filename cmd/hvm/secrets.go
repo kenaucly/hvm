@@ -14,8 +14,10 @@ import (
 
 // secretsCmd resolves the secrets of the hvm.yaml named by -f on this
 // machine and stores them with hvmd, which delivers them at once to a
-// running workspace. With --check it only reports, through checkSecrets,
-// whether each one resolves, and never contacts hvmd.
+// running workspace, printing the stream's log lines, the on_secrets hook's
+// output, before its own two lines; ctx being done exits 130 silently. With
+// --check it only reports, through checkSecrets, whether each one
+// resolves, and never contacts hvmd.
 func secretsCmd(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.Writer) error {
 	path, secretsPath, check, err := secretsFlags(args, stderr)
 	if err != nil {
@@ -32,7 +34,10 @@ func secretsCmd(ctx context.Context, ep *endpoint, args []string, stdout, stderr
 	if err != nil {
 		return err
 	}
-	w, err := ep.client.SetSecrets(ctx, ws.Name, list, io.Discard)
+	w, err := ep.client.SetSecrets(ctx, ws.Name, list, stdout)
+	if err != nil && ctx.Err() != nil {
+		return &exitError{Code: 130} // interrupted
+	}
 	if err != nil {
 		return err
 	}

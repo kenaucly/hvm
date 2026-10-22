@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -82,6 +83,44 @@ func TestSecretsCommandUpdates(t *testing.T) {
 		assert.Empty(t, errb.String(), tc.state)
 	}
 	assert.Equal(t, [][]api.Secret{resolvedSecrets(), resolvedSecrets()}, got)
+}
+
+// The secrets route's streamed output, the on_secrets hook's, comes before
+// the command's own two lines.
+func TestSecretsPrintsHookOutput(t *testing.T) {
+	dir := writeSecretsSpec(t)
+	mux := http.NewServeMux()
+	mux.HandleFunc("PUT /v1/workspaces/demo/secrets", func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		io.WriteString(w, "{\"log\":\"hvm: on_secrets 1/1: true\"}\n{\"workspace\":{\"name\":\"demo\",\"state\":\"running\"}}\n")
+	})
+	env := envWith(stubServer(t, mux), map[string]string{"TOKEN": "t"})
+	var out, errb bytes.Buffer
+	require.Equal(t, 0, run(ctx, []string{"secrets", "-f", filepath.Join(dir, "hvm.yaml")}, &out, &errb, env), errb.String())
+	assert.Equal(t, "hvm: on_secrets 1/1: true\nsecrets of demo updated\ndelivered\n", out.String())
+	assert.Empty(t, errb.String())
+}
+
+// A cancelled secrets update exits 130 without a message, as start does.
+func TestSecretsInterruptedExits130(t *testing.T) {
+	dir := writeSecretsSpec(t)
+	cctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	mux := http.NewServeMux()
+	mux.HandleFunc("PUT /v1/workspaces/demo/secrets", func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		io.WriteString(w, "{\"log\":\"hvm: on_secrets 1/1: sleep 600\"}\n")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	})
+	env := envWith(stubServer(t, mux), map[string]string{"TOKEN": "t"})
+	var out, errb bytes.Buffer
+	stdout := &cancelWriter{w: &out, cancel: cancel}
+	assert.Equal(t, 130, run(cctx, []string{"secrets", "-f", filepath.Join(dir, "hvm.yaml")}, stdout, &errb, env))
+	assert.Equal(t, "hvm: on_secrets 1/1: sleep 600\n", out.String())
+	assert.Empty(t, errb.String())
 }
 
 func TestSecretsCommandFlag(t *testing.T) {
