@@ -1,6 +1,7 @@
 // Package buildctx moves a Docker build context between the CLI and the
 // daemon as a tar stream: Pack writes it honouring .dockerignore, and Extract
 // unpacks an untrusted stream without ever writing outside its target.
+// Digest names a stream's content, so a changed context can be told apart.
 package buildctx
 
 import (
@@ -30,13 +31,21 @@ var ErrTooLarge = errors.New("build context exceeds size limit")
 // and mtimes are not preserved. When the regular files total more than
 // maxBytes, Extract fails with ErrTooLarge.
 func Extract(r io.Reader, dir string, maxBytes int64) error {
-	root, err := os.OpenRoot(dir)
+	x, err := newExtractor(dir, maxBytes)
 	if err != nil {
-		return fmt.Errorf("buildctx: %w", err)
+		return err
 	}
-	defer root.Close()
+	defer x.root.Close()
+	return walk(r, x.visit)
+}
+
+// walk reads the tar stream r and calls visit for each entry with its header,
+// its cleaned name and its body. It skips global headers and rejects, before
+// visit sees them, an entry naming a path outside the context and any entry
+// that is not a regular file, a directory or a symlink. An error from visit
+// stops the walk and is returned wrapped with the entry's name.
+func walk(r io.Reader, visit func(h *tar.Header, name string, body io.Reader) error) error {
 	tr := tar.NewReader(r)
-	var total int64
 	for {
 		h, err := tr.Next()
 		if errors.Is(err, io.EOF) {
@@ -53,28 +62,52 @@ func Extract(r io.Reader, dir string, maxBytes int64) error {
 		if name == "." || !filepath.IsLocal(name) {
 			return fmt.Errorf("buildctx: entry %q: path escapes the context", h.Name)
 		}
-		mode := fs.FileMode(h.Mode) & 0o777
 		switch h.Typeflag {
-		case tar.TypeDir:
-			err = extractDir(root, name, mode)
-		case tar.TypeReg:
-			if h.Size > maxBytes-total {
-				return fmt.Errorf("buildctx: entry %q: %w", name, ErrTooLarge)
-			}
-			var n int64
-			n, err = extractFile(root, name, mode, io.LimitReader(tr, maxBytes-total+1))
-			total += n
-			if err == nil && total > maxBytes {
-				return fmt.Errorf("buildctx: entry %q: %w", name, ErrTooLarge)
-			}
-		case tar.TypeSymlink:
-			err = extractSymlink(root, name, h.Linkname)
+		case tar.TypeDir, tar.TypeReg, tar.TypeSymlink:
 		default:
 			return fmt.Errorf("buildctx: entry %q: unsupported entry type", name)
 		}
-		if err != nil {
+		if err := visit(h, name, tr); err != nil {
 			return fmt.Errorf("buildctx: entry %q: %w", name, err)
 		}
+	}
+}
+
+// extractor writes the entries walk visits under root, counting the bytes of
+// regular files against max.
+type extractor struct {
+	root       *os.Root
+	max, total int64
+}
+
+// newExtractor opens dir as the root of an extractor; the caller closes it.
+func newExtractor(dir string, maxBytes int64) (*extractor, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, fmt.Errorf("buildctx: %w", err)
+	}
+	return &extractor{root: root, max: maxBytes}, nil
+}
+
+// visit extracts one entry; it fails with ErrTooLarge once the regular files
+// add up to more than the extractor's limit.
+func (x *extractor) visit(h *tar.Header, name string, body io.Reader) error {
+	mode := fs.FileMode(h.Mode) & 0o777
+	switch h.Typeflag {
+	case tar.TypeDir:
+		return extractDir(x.root, name, mode)
+	case tar.TypeReg:
+		if h.Size > x.max-x.total {
+			return ErrTooLarge
+		}
+		n, err := extractFile(x.root, name, mode, io.LimitReader(body, x.max-x.total+1))
+		x.total += n
+		if err == nil && x.total > x.max {
+			return ErrTooLarge
+		}
+		return err
+	default: // tar.TypeSymlink, the only other type walk lets through
+		return extractSymlink(x.root, name, h.Linkname)
 	}
 }
 
