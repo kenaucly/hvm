@@ -91,6 +91,32 @@ type CreateSpec struct {
 	Hooks      Hooks     `json:"hooks,omitzero"` // left out when IsZero
 }
 
+// PlanRequest is the body of a plan request: the spec and build-context
+// digest hvm apply would converge the workspace to, and the flags that
+// allow a rebuild to drop the data disk and keep the workspace stopped.
+type PlanRequest struct {
+	Spec          CreateSpec `json:"spec"`
+	ContextDigest string     `json:"context_digest"`
+	DropData      bool       `json:"drop_data"`
+	NoStart       bool       `json:"no_start"`
+}
+
+// PlanStep is one step of a Plan: its op and, when there is one, why the
+// step is needed.
+type PlanStep struct {
+	Op     string `json:"op"`
+	Reason string `json:"reason,omitempty"`
+}
+
+// Plan is the answer to a plan request: the steps hvm apply runs, each op
+// one of create, stop, rebuild, resize, secrets and start, in that order,
+// which is the order the steps run in. DropsData is the guest mount path
+// of a data disk a planned rebuild drops, empty otherwise.
+type Plan struct {
+	Steps     []PlanStep `json:"steps"`
+	DropsData string     `json:"drops_data,omitempty"`
+}
+
 // Secret is one secret as create, rebuild and the secrets route carry it.
 // Value marshals as base64. Path, when set, is where the guest also gets a
 // copy, owned by Owner, or the default user when Owner is empty, with Mode,
@@ -145,25 +171,27 @@ type Workspace struct {
 	Secrets            []SecretInfo `json:"secrets"`      // the workspace's secrets, without values
 	Hooks              Hooks        `json:"hooks"`
 	CreatePending      bool         `json:"create_pending"` // on_create has yet to finish with every command at 0
+	ContextDigest      string       `json:"context_digest"` // the digest of the build context it was built from, "" when not recorded
 }
 
 // Snapshot is one labelled snapshot as the API reports it: copies of a
 // workspace's disks on the host, with the spec, default user and secrets it
 // had when the snapshot was taken.
 type Snapshot struct {
-	Label       string    `json:"label"`
-	OwnerUID    int       `json:"owner_uid"`
-	Source      string    `json:"source"`   // the workspace's name when it was taken
-	State       string    `json:"state"`    // "creating" or "ready"
-	SizeGiB     int       `json:"size_gib"` // DiskGiB plus DataGiB
-	CreatedAt   time.Time `json:"created_at"`
-	VCPUs       int       `json:"vcpus"`
-	MemoryMiB   int       `json:"memory_mib"`
-	DiskGiB     int       `json:"disk_gib"`
-	DNS         []string  `json:"dns"`
-	DataMount   string    `json:"data_mount,omitempty"`
-	DataGiB     int       `json:"data_gib,omitempty"`
-	DefaultUser string    `json:"default_user,omitempty"`
+	Label         string    `json:"label"`
+	OwnerUID      int       `json:"owner_uid"`
+	Source        string    `json:"source"`   // the workspace's name when it was taken
+	State         string    `json:"state"`    // "creating" or "ready"
+	SizeGiB       int       `json:"size_gib"` // DiskGiB plus DataGiB
+	CreatedAt     time.Time `json:"created_at"`
+	VCPUs         int       `json:"vcpus"`
+	MemoryMiB     int       `json:"memory_mib"`
+	DiskGiB       int       `json:"disk_gib"`
+	DNS           []string  `json:"dns"`
+	DataMount     string    `json:"data_mount,omitempty"`
+	DataGiB       int       `json:"data_gib,omitempty"`
+	DefaultUser   string    `json:"default_user,omitempty"`
+	ContextDigest string    `json:"context_digest,omitempty"` // the workspace's build-context digest when it was taken
 }
 
 // SnapshotRequest is the body of POST /v1/snapshots: the workspace to copy
@@ -210,4 +238,7 @@ type CreateEvent struct {
 	Log       string     `json:"log,omitempty"`
 	Workspace *Workspace `json:"workspace,omitempty"`
 	Error     string     `json:"error,omitempty"`
+	// Unchanged says a secrets delivery found the secrets as stored and
+	// changed nothing.
+	Unchanged bool `json:"unchanged,omitempty"`
 }

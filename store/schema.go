@@ -44,6 +44,8 @@ ALTER TABLE secrets ADD COLUMN mode TEXT NOT NULL DEFAULT '';
 ALTER TABLE snapshot_secrets ADD COLUMN path TEXT NOT NULL DEFAULT '';
 ALTER TABLE snapshot_secrets ADD COLUMN owner TEXT NOT NULL DEFAULT '';
 ALTER TABLE snapshot_secrets ADD COLUMN mode TEXT NOT NULL DEFAULT '';`,
+	`ALTER TABLE workspaces ADD COLUMN context_digest TEXT NOT NULL DEFAULT '';
+ALTER TABLE snapshots ADD COLUMN context_digest TEXT NOT NULL DEFAULT '';`,
 }
 
 // migrate applies every migration newer than the database's schema version,

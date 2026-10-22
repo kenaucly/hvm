@@ -28,17 +28,20 @@ type Snapshot struct {
 	// CreatePending carries the workspace's flag that the on_create hook
 	// still has to run for the root disk.
 	CreatePending bool
+	// ContextDigest carries the workspace's build-context digest, "" when
+	// it had none recorded.
+	ContextDigest string
 }
 
 // snapshotColumns lists the snapshots columns in the order scanSnapshot
 // reads them.
 const snapshotColumns = `id, owner_uid, label, source, state, vcpus, memory_mib, disk_gib,
-	dns, data_mount, data_gib, default_user, created_at, hooks, create_pending`
+	dns, data_mount, data_gib, default_user, created_at, hooks, create_pending, context_digest`
 
 // CreateSnapshot inserts sn in state "creating" with a fresh id and its
-// secrets in one transaction, writing its Hooks and CreatePending as given,
-// or returns ErrSnapshotExists when the owner has the label, and returns the
-// stored record.
+// secrets in one transaction, writing its Hooks, CreatePending and
+// ContextDigest as given, or returns ErrSnapshotExists when the owner has
+// the label, and returns the stored record.
 func (s *Store) CreateSnapshot(ctx context.Context, sn Snapshot, secrets []Secret) (Snapshot, error) {
 	id, err := newID()
 	if err != nil {
@@ -66,9 +69,9 @@ func (s *Store) CreateSnapshot(ctx context.Context, sn Snapshot, secrets []Secre
 		return Snapshot{}, ErrSnapshotExists
 	}
 	sn.ID, sn.State, sn.CreatedAt = id, SnapshotStateCreating, time.Now().UTC().Round(0)
-	if _, err := tx.ExecContext(ctx, "INSERT INTO snapshots ("+snapshotColumns+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+	if _, err := tx.ExecContext(ctx, "INSERT INTO snapshots ("+snapshotColumns+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
 		sn.ID, sn.OwnerUID, sn.Label, sn.Source, sn.State, sn.VCPUs, sn.MemoryMiB, sn.DiskGiB,
-		string(dns), sn.DataMount, sn.DataGiB, sn.DefaultUser, stamp(sn.CreatedAt), hooks, sn.CreatePending); err != nil {
+		string(dns), sn.DataMount, sn.DataGiB, sn.DefaultUser, stamp(sn.CreatedAt), hooks, sn.CreatePending, sn.ContextDigest); err != nil {
 		return Snapshot{}, err
 	}
 	if err := insertSecrets(ctx, tx, "snapshot_secrets", "snapshot_id", sn.ID, secrets); err != nil {
@@ -143,7 +146,7 @@ func scanSnapshot(r scanner) (Snapshot, error) {
 	var sn Snapshot
 	var dns, created, hooks string
 	err := r.Scan(&sn.ID, &sn.OwnerUID, &sn.Label, &sn.Source, &sn.State, &sn.VCPUs, &sn.MemoryMiB, &sn.DiskGiB,
-		&dns, &sn.DataMount, &sn.DataGiB, &sn.DefaultUser, &created, &hooks, &sn.CreatePending)
+		&dns, &sn.DataMount, &sn.DataGiB, &sn.DefaultUser, &created, &hooks, &sn.CreatePending, &sn.ContextDigest)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Snapshot{}, ErrSnapshotNotFound
 	}

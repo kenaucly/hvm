@@ -50,7 +50,7 @@ func TestOpenMigratesAndIsIdempotent(t *testing.T) {
 	require.NoError(t, err)
 	v, err := s.schemaVersion(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, 7, v)
+	assert.Equal(t, 8, v)
 	var mode string
 	require.NoError(t, s.db.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&mode))
 	assert.Equal(t, "wal", mode)
@@ -182,7 +182,7 @@ func TestMigrationAddsDefaultUser(t *testing.T) {
 	defer s.Close()
 	v, err := s.schemaVersion(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, 7, v)
+	assert.Equal(t, 8, v)
 	w, err := s.GetByID(ctx, "abc")
 	require.NoError(t, err)
 	assert.Equal(t, "", w.DefaultUser, "existing rows have no default user")
@@ -224,7 +224,7 @@ func TestMigrationAddsDataDisk(t *testing.T) {
 	defer s.Close()
 	v, err := s.schemaVersion(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, 7, v)
+	assert.Equal(t, 8, v)
 	w, err := s.Get(ctx, 1000, "old")
 	require.NoError(t, err)
 	assert.Equal(t, "", w.DataMount, "existing rows have no data disk")
@@ -281,7 +281,7 @@ func TestMigrationAddsSecrets(t *testing.T) {
 	defer s.Close()
 	v, err := s.schemaVersion(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, 7, v)
+	assert.Equal(t, 8, v)
 	w, err := s.Get(ctx, 1000, "old")
 	require.NoError(t, err)
 	assert.Equal(t, "abc", w.ID)
@@ -390,7 +390,7 @@ func TestMigrationAddsSnapshot(t *testing.T) {
 	defer s.Close()
 	v, err := s.schemaVersion(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, 7, v)
+	assert.Equal(t, 8, v)
 	w, err := s.Get(ctx, 1000, "old")
 	require.NoError(t, err)
 	assert.Equal(t, "abc", w.ID)
@@ -464,7 +464,7 @@ func TestMigrationAddsSnapshots(t *testing.T) {
 	defer s.Close()
 	v, err := s.schemaVersion(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, 7, v)
+	assert.Equal(t, 8, v)
 	w, err := s.Get(ctx, 1000, "old")
 	require.NoError(t, err)
 	assert.Equal(t, "abc", w.ID)
@@ -519,7 +519,7 @@ func TestMigrationAddsHooksAndTargets(t *testing.T) {
 	defer s.Close()
 	v, err := s.schemaVersion(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, 7, v)
+	assert.Equal(t, 8, v)
 	w, err := s.Get(ctx, 1000, "old")
 	require.NoError(t, err)
 	assert.True(t, w.Hooks.IsZero())
@@ -608,4 +608,76 @@ func TestSecretsTargetRoundTrip(t *testing.T) {
 	got, err = s.Secrets(ctx, w.ID)
 	require.NoError(t, err)
 	assert.Equal(t, replaced, got)
+}
+
+func TestMigrationAddsContextDigest(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hvm.db")
+	db, err := sql.Open("sqlite", path)
+	require.NoError(t, err)
+	for _, m := range migrations[:7] {
+		_, err = db.ExecContext(ctx, m)
+		require.NoError(t, err)
+	}
+	for _, stmt := range []string{
+		"INSERT INTO schema_version (version) VALUES (7)",
+		`INSERT INTO workspaces (id, name, owner_uid, idx, state, last_error, vcpus, memory_mib, disk_gib,
+		dns, image_tag, firecracker_version, kernel_path, created_at, updated_at, default_user, data_mount, data_gib,
+		snapshot_firecracker, snapshot_kernel, hooks, create_pending)
+		VALUES ('abc', 'old', 1000, 0, 'stopped', '', 2, 2048, 10, '["1.1.1.1"]', 'hvm/1000/old', 'v', '/k', '2026-10-22T00:00:00Z', '2026-10-22T00:00:00Z', 'dev', '/home', 20, '', '', '{"on_create":["a"]}', 1)`,
+		`INSERT INTO snapshots (id, owner_uid, label, source, state, vcpus, memory_mib, disk_gib,
+		dns, data_mount, data_gib, default_user, created_at, hooks, create_pending)
+		VALUES ('def', 1000, 'clean', 'old', 'ready', 2, 2048, 10, '["1.1.1.1"]', '/home', 20, 'dev', '2026-10-22T00:00:00Z', '', 0)`,
+	} {
+		_, err = db.ExecContext(ctx, stmt)
+		require.NoError(t, err)
+	}
+	require.NoError(t, db.Close())
+
+	s, err := Open(path)
+	require.NoError(t, err)
+	defer s.Close()
+	v, err := s.schemaVersion(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 8, v)
+	w, err := s.Get(ctx, 1000, "old")
+	require.NoError(t, err)
+	assert.Equal(t, "", w.ContextDigest)
+	assert.Equal(t, api.Hooks{OnCreate: []string{"a"}}, w.Hooks)
+	assert.True(t, w.CreatePending)
+	sn, err := s.GetSnapshot(ctx, 1000, "clean")
+	require.NoError(t, err)
+	assert.Equal(t, "", sn.ContextDigest)
+	assert.Equal(t, "old", sn.Source)
+}
+
+func TestContextDigestRoundTrip(t *testing.T) {
+	s := open(t)
+	d := demo("demo", 1000)
+	d.ContextDigest = "sha256:aa"
+	w, err := s.Create(ctx, d, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "sha256:aa", w.ContextDigest)
+	got, err := s.GetByID(ctx, w.ID)
+	require.NoError(t, err)
+	assert.Equal(t, w, got)
+
+	require.NoError(t, s.UpdateSpec(ctx, w.ID, SpecUpdate{VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10, ContextDigest: "sha256:bb"}))
+	got, err = s.GetByID(ctx, w.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "sha256:bb", got.ContextDigest)
+
+	require.NoError(t, s.UpdateSpec(ctx, w.ID, SpecUpdate{VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10}))
+	got, err = s.GetByID(ctx, w.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "", got.ContextDigest, "an empty digest clears the column")
+
+	in := demoSnapshot("clean", 1000)
+	in.ContextDigest = "sha256:cc"
+	sn, err := s.CreateSnapshot(ctx, in, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "sha256:cc", sn.ContextDigest)
+	gotSn, err := s.GetSnapshot(ctx, 1000, "clean")
+	require.NoError(t, err)
+	assert.Equal(t, sn, gotSn)
+	assert.Equal(t, "sha256:cc", gotSn.ContextDigest)
 }
