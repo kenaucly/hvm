@@ -228,24 +228,23 @@ type buildResult struct {
 	ContextDigest string // buildctx.Digest of the upload with the Dockerfile
 }
 
-// build builds w's image and root disk into <dir>/build, seeding a data
-// disk there too when seedData is set (w.DataMount and w.DataGiB say where
-// and how big). It leaves <dir>/build in place for commit or the caller to
-// remove, and makes it afresh, replacing any left by an earlier build. It
-// reads buildCtx once, extracting it and taking its buildctx.Digest with
-// dockerfile as res.ContextDigest. The image carries w's ssh host key,
-// generated at hostKeyPath(dir), and authorizes its owner's key, generated
-// at keyPath on the owner's first create. res.DefaultUser is the image's default user as
-// image.DockerBuildx.Build reports it, and the family Build detects from
-// the image's os-release is written to log as "family: <name>"; an image no
-// family supports fails with an error wrapping ErrInvalid and
-// image.ErrUnsupported. When w has a data disk, seeded or not, the image's
-// directory at w.DataMount is left empty in the root disk as the mount
-// point, its contents seeding the data disk when seedData is set and dropped
-// otherwise; a mount path that is not a directory in the image fails with
-// an error wrapping ErrInvalid and storage.ErrSeed before any disk is made.
-// imaged reports whether the image build was started, after which
-// <ImageTag>:user may exist.
+// build builds w's image and root disk into <dir>/build, seeding a data disk
+// there too when seedData is set (w.DataMount and w.DataGiB say where and how
+// big). It leaves <dir>/build in place for commit or the caller to remove, and
+// makes it afresh, replacing any left by an earlier build. It reads buildCtx
+// once, extracting it and taking its buildctx.Digest with dockerfile as
+// res.ContextDigest. The image carries w's ssh host key, generated at
+// hostKeyPath(dir), and authorizes its owner's key, generated at keyPath on the
+// owner's first create. res.DefaultUser is the image's default user as
+// image.DockerBuildx.Build reports it, and the family Build detects from the
+// image's os-release is written to log as "family: <name>"; an image no family
+// supports fails with an error wrapping ErrInvalid and image.ErrUnsupported.
+// When w has a data disk, seeded or not, the image's directory at w.DataMount
+// is left empty in the root disk as the mount point, its contents seeding the
+// data disk when seedData is set and dropped otherwise; a mount path that is
+// not a directory in the image fails with an error wrapping ErrInvalid and
+// storage.ErrSeed before any disk is made. imaged reports whether the image
+// build was started, after which <ImageTag>:user may exist.
 func (m *Manager) build(ctx context.Context, w store.Workspace, dockerfile string, buildCtx io.Reader, log io.Writer, seedData bool) (res buildResult, imaged bool, err error) {
 	dir := m.dir(w.ID)
 	work := filepath.Join(dir, "build")

@@ -19,19 +19,19 @@ import (
 	"github.com/kenaucly/hvm/vmunit"
 )
 
-// TakeSnapshot copies ownerUID's workspace called name to a snapshot
-// labelled label and returns it ready, which it is once the root disk, the
-// data disk when the workspace has one and the ssh host key pair are copied
-// to <DataDir>/snapshots/<id> and the row, holding the workspace's spec,
-// default user, secrets, hooks, context digest and whether on_create is
-// pending, is recorded ready. The checks run in this order: a label that does not match
+// TakeSnapshot copies ownerUID's workspace called name to a snapshot labelled
+// label and returns it ready, which it is once the root disk, the data disk
+// when the workspace has one and the ssh host key pair are copied to
+// <DataDir>/snapshots/<id> and the row, holding the workspace's spec, default
+// user, secrets, hooks, context digest and whether on_create is pending, is
+// recorded ready. The checks run in this order: a label that does not match
 // spec.NamePattern fails with ErrInvalid; a workspace other than running,
 // stopped or suspended fails with ErrState, and a stopped one whose previous
-// unit outlived its kill and is still active with ErrStuck, one whose unit
-// is gone by now being released first; a snapshot that would take the owner
-// past Quota.SnapshotGiB fails with ErrQuota; a label the owner already has
-// fails as "snapshot <label> already exists". In these cases nothing is
-// touched. The take runs to the end even if ctx is cancelled.
+// unit outlived its kill and is still active with ErrStuck, one whose unit is
+// gone by now being released first; a snapshot that would take the owner past
+// Quota.SnapshotGiB fails with ErrQuota; a label the owner already has fails as
+// "snapshot <label> already exists". In these cases nothing is touched. The
+// take runs to the end even if ctx is cancelled.
 //
 // A stopped or suspended workspace is copied as it is on disk, the memory of
 // a suspended one left out, and its row is not changed. A running one is

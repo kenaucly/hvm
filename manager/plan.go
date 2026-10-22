@@ -20,19 +20,18 @@ import (
 // when needed, in that order. It holds the workspace lock while it reads the
 // row and writes nothing.
 //
-// An unknown name plans create then start, since create carries the whole
-// spec. Otherwise the rebuild reason is the first that holds of an empty
-// recorded digest, a digest other than req's, a data disk the spec adds, a
-// data disk the spec drops and a data.ext4 missing from the workspace's
-// directory. DropsData is the row's mount whenever the spec drops its data
-// disk, whatever the reason and whether or not req.DropData is set, so
-// apply can refuse before it stops anything. Without a rebuild, the fields Resize would change make a
-// resize step. A running or suspended workspace is stopped before either,
-// and one with on_create pending is stopped and started again; a suspended
-// one with nothing to change is left as it is. The secrets step is planned
-// when the spec declares any and no create or rebuild carries them, and
-// start unless req.NoStart when the workspace is stopped now or a stop is
-// planned.
+// An unknown name plans create then start, since create carries the whole spec.
+// Otherwise the rebuild reason is the first that holds of an empty recorded
+// digest, a digest other than req's, a data disk the spec adds, a data disk the
+// spec drops and a data.ext4 missing from the workspace's directory. DropsData
+// is the row's mount whenever the spec drops its data disk, whatever the reason
+// and whether or not req.DropData is set, so apply can refuse before it stops
+// anything. Without a rebuild, the fields Resize would change make a resize
+// step. A running or suspended workspace is stopped before either, and one with
+// on_create pending is stopped and started again; a suspended one with nothing
+// to change is left as it is. The secrets step is planned when the spec
+// declares any and no create or rebuild carries them, and start unless
+// req.NoStart when the workspace is stopped now or a stop is planned.
 //
 // A workspace in a transient state fails with ErrState; an invalid spec, a
 // spec naming another workspace and a shrink of either disk with an error

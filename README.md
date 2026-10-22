@@ -203,6 +203,10 @@ or rebuilds. And it does not notice an hvmd upgrade whose agent needs a
 rebuild: such a workspace still takes `hvm rebuild -f hvm.yaml`, as
 "Known limitations" says.
 
+`hvm apply` and the `unchanged` line of `hvm secrets` need an `hvm` and an
+`hvmd` of the same release: an older `hvm` cannot plan, and an older `hvmd`
+has no plan route.
+
 ## Workspace files
 
 `hvm.yaml` names the workspace and may set `build.context` (default `.`,

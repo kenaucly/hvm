@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -754,4 +755,31 @@ func TestRebuildDropDataIgnoredWhenDeclared(t *testing.T) {
 	assert.Equal(t, [2]any{"/home", 20}, [2]any{got.DataMount, got.DataGiB})
 	row := storeRow(t, f, w.ID)
 	assert.Equal(t, [2]any{"/home", 20}, [2]any{row.DataMount, row.DataGiB})
+}
+
+func TestRebuildDropDataRemovalFailureLogsAndSucceeds(t *testing.T) {
+	f := newFixture(t)
+	w := f.createWithData(t, 1000, "demo", "/home", 20)
+	require.NoError(t, f.st.SetCreatePending(ctx, w.ID, false))
+	data := filepath.Join(f.data, "vms", w.ID, "data.ext4")
+	// A directory holding a file: os.Remove fails on it even as root.
+	require.NoError(t, os.Remove(data))
+	require.NoError(t, os.Mkdir(data, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(data, "x"), []byte("x"), 0o600))
+	var logs bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	got, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo"}, contextTar(t), io.Discard, true)
+	require.NoError(t, err, "a failed removal does not fail the rebuild")
+	assert.Empty(t, got.DataMount)
+	assert.Zero(t, got.DataGiB)
+	assert.True(t, got.CreatePending)
+	row := storeRow(t, f, w.ID)
+	assert.Empty(t, row.DataMount)
+	assert.Zero(t, row.DataGiB)
+	assert.True(t, row.CreatePending)
+	assert.Contains(t, logs.String(), `msg="rebuild: remove data disk"`, logs.String())
+	assert.Contains(t, logs.String(), "workspace="+w.ID, logs.String())
+	assert.DirExists(t, data, "the stray directory is left")
 }
