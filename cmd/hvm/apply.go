@@ -174,12 +174,14 @@ func contextDigest(ctxDir, dockerfile string, exclude ...string) (string, error)
 }
 
 // lostConnection reports whether err is a connection to hvmd broken under
-// a step, a stream or body cut short or a reset socket, rather than an
-// error hvmd answered with.
+// a step, closed before an answer, a stream or body cut short or a reset
+// socket, rather than an error hvmd answered with. A stream that ends
+// cleanly without a result is readEvents' own error, wrapping no EOF.
 func lostConnection(err error) bool {
 	var hvmdErr *client.Error
 	if errors.As(err, &hvmdErr) {
 		return false
 	}
-	return errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE)
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE)
 }

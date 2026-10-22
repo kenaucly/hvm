@@ -344,6 +344,23 @@ func TestApplyStopsAtFailedStep(t *testing.T) {
 		assert.Equal(t, "hvm: start: read stream: unexpected EOF\n"+fmt.Sprintf(stopped, "start"), errb)
 	})
 
+	t.Run("stop connection cut before an answer", func(t *testing.T) {
+		s := &applyStub{
+			plan: api.Plan{Steps: []api.PlanStep{{Op: "stop", Reason: "workspace is running"}, {Op: "start"}}},
+			override: map[string]http.HandlerFunc{stopReq: func(w http.ResponseWriter, r *http.Request) {
+				conn, _, err := w.(http.Hijacker).Hijack()
+				if assert.NoError(t, err) {
+					conn.Close()
+				}
+			}},
+		}
+		code, out, errb := runApply(ctx, newApplyStub(t, s), dir)
+		assert.Equal(t, 125, code)
+		assert.Equal(t, "plan for demo:\n  stop: workspace is running\n  start\napply: stop\n", out)
+		assert.Equal(t, "hvm: Post \"http://hvmd/v1/workspaces/demo/stop\": EOF\n"+fmt.Sprintf(stopped, "stop"), errb)
+		assert.Equal(t, []string{planReq, stopReq}, s.requests())
+	})
+
 	t.Run("interrupted during start", func(t *testing.T) {
 		cctx, cancel := context.WithCancel(ctx)
 		defer cancel()
