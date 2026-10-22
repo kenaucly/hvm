@@ -62,8 +62,8 @@ func Lock(m *Manager, ownerUID int, name string) (unlock func(), err error) {
 }
 
 // PlanUpdate is planUpdate, the diff rebuild and resize share.
-func PlanUpdate(w store.Workspace, sp spec.Workspace) (u store.SpecUpdate, seed bool, err error) {
-	return planUpdate(w, sp)
+func PlanUpdate(w store.Workspace, sp spec.Workspace, dropData bool) (u store.SpecUpdate, seed, drop bool, err error) {
+	return planUpdate(w, sp, dropData)
 }
 
 // ApplyUpdate is applyUpdate.

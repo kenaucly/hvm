@@ -63,7 +63,7 @@ func (m *Manager) Resize(ctx context.Context, ownerUID int, name string, cs api.
 	if err != nil {
 		return api.Workspace{}, err
 	}
-	u, seed, err := planUpdate(w, sp)
+	u, seed, _, err := planUpdate(w, sp, false)
 	if err != nil {
 		return api.Workspace{}, err
 	}

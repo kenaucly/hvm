@@ -45,7 +45,7 @@ type fakeManager struct {
 	exec      func(owner int, name string, req wire.ExecRequest) (io.ReadWriteCloser, error)
 	connect   func(owner int, name string, port int) (io.ReadWriteCloser, error)
 	sshKey    func(owner int) (api.SSHKey, error)
-	rebuild   func(owner int, name string, cs api.CreateSpec, ctxTar []byte, log io.Writer) (api.Workspace, error)
+	rebuild   func(owner int, name string, cs api.CreateSpec, ctxTar []byte, log io.Writer, dropData bool) (api.Workspace, error)
 	resize    func(owner int, name string, cs api.CreateSpec) (api.Workspace, error)
 	secrets   func(owner int, name string, list []api.Secret, log io.Writer) (api.Workspace, error)
 	takeSnap  func(owner int, name, label string) (api.Snapshot, error)
@@ -143,7 +143,7 @@ func (f *fakeManager) SSHKey(_ context.Context, owner int) (api.SSHKey, error) {
 	return f.sshKey(owner)
 }
 
-func (f *fakeManager) Rebuild(_ context.Context, owner int, name string, cs api.CreateSpec, r io.Reader, log io.Writer) (api.Workspace, error) {
+func (f *fakeManager) Rebuild(_ context.Context, owner int, name string, cs api.CreateSpec, r io.Reader, log io.Writer, dropData bool) (api.Workspace, error) {
 	b, err := io.ReadAll(r)
 	if err != nil {
 		return api.Workspace{}, err
@@ -151,7 +151,7 @@ func (f *fakeManager) Rebuild(_ context.Context, owner int, name string, cs api.
 	if f.rebuild == nil {
 		f.unexpected("Rebuild")
 	}
-	return f.rebuild(owner, name, cs, b, log)
+	return f.rebuild(owner, name, cs, b, log, dropData)
 }
 
 func (f *fakeManager) Resize(_ context.Context, owner int, name string, cs api.CreateSpec) (api.Workspace, error) {
@@ -841,8 +841,9 @@ func TestShutdownBeforeLogIsUnavailable(t *testing.T) {
 }
 
 func TestRebuildStreamsNDJSON(t *testing.T) {
-	c := serve(t, &fakeManager{rebuild: func(owner int, name string, cs api.CreateSpec, ctxTar []byte, log io.Writer) (api.Workspace, error) {
+	c := serve(t, &fakeManager{rebuild: func(owner int, name string, cs api.CreateSpec, ctxTar []byte, log io.Writer, dropData bool) (api.Workspace, error) {
 		assert.Equal(t, "demo", name)
+		assert.False(t, dropData)
 		assert.Equal(t, "demo", cs.Name)
 		assert.Equal(t, "TARBYTES", string(ctxTar))
 		io.WriteString(log, "step 1\nstep 2\n")
@@ -865,7 +866,7 @@ func TestRebuildStreamsNDJSON(t *testing.T) {
 }
 
 func TestRebuildErrorBeforeLogIsAStatus(t *testing.T) {
-	c := serve(t, &fakeManager{rebuild: func(int, string, api.CreateSpec, []byte, io.Writer) (api.Workspace, error) {
+	c := serve(t, &fakeManager{rebuild: func(int, string, api.CreateSpec, []byte, io.Writer, bool) (api.Workspace, error) {
 		return api.Workspace{}, fmt.Errorf("%w: workspace is running", manager.ErrState)
 	}})
 	resp := postBuild(t, c, "http://hvmd/v1/workspaces/demo/rebuild", api.CreateSpec{Name: "demo"}, "x")
@@ -880,6 +881,22 @@ func TestRebuildRejectsANonMultipartBody(t *testing.T) {
 	defer resp.Body.Close()
 	assert.Equal(t, 400, resp.StatusCode)
 	assert.Equal(t, "bad request: want a multipart/form-data body: "+http.ErrNotMultipart.Error(), decodeError(t, resp))
+}
+
+func TestRebuildDropDataQuery(t *testing.T) {
+	var got []bool
+	c := serve(t, &fakeManager{rebuild: func(_ int, _ string, _ api.CreateSpec, _ []byte, _ io.Writer, dropData bool) (api.Workspace, error) {
+		got = append(got, dropData)
+		return api.Workspace{Name: "demo"}, nil
+	}})
+	resp := postBuild(t, c, "http://hvmd/v1/workspaces/demo/rebuild?drop_data=true", api.CreateSpec{Name: "demo"}, "x")
+	assert.Equal(t, 200, resp.StatusCode)
+	io.Copy(io.Discard, resp.Body)
+	assert.Equal(t, []bool{true}, got, "the flag reaches the manager")
+	resp = postBuild(t, c, "http://hvmd/v1/workspaces/demo/rebuild?drop_data=x", api.CreateSpec{Name: "demo"}, "x")
+	assert.Equal(t, 400, resp.StatusCode)
+	assert.Equal(t, `bad request: drop_data: want 1 or true, got "x"`, decodeError(t, resp))
+	assert.Equal(t, []bool{true}, got, "a bad value never reaches the manager")
 }
 
 // postResize posts body as JSON to the resize route of demo.

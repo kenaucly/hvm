@@ -24,19 +24,39 @@ import (
 func TestPlanUpdate(t *testing.T) {
 	w := store.Workspace{Name: "demo", VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10, DataMount: "/home", DataGiB: 20, DefaultUser: "dev"}
 	sp := specWith(t, "demo", 4, 4096, 12, "/home", 30)
-	u, seed, err := PlanUpdate(w, sp)
+	u, seed, drop, err := PlanUpdate(w, sp, false)
 	require.NoError(t, err)
 	assert.Equal(t, store.SpecUpdate{VCPUs: 4, MemoryMiB: 4096, DiskGiB: 12, DNS: []string{"1.1.1.1"}, DataMount: "/home", DataGiB: 30, DefaultUser: "dev"}, u)
 	assert.False(t, seed)
+	assert.False(t, drop)
 
-	_, seed, err = PlanUpdate(store.Workspace{Name: "demo", VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10}, sp)
+	_, seed, drop, err = PlanUpdate(store.Workspace{Name: "demo", VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10}, sp, false)
 	require.NoError(t, err)
 	assert.True(t, seed)
+	assert.False(t, drop)
 
-	u, seed, err = PlanUpdate(w, specWith(t, "demo", 2, 2048, 10, "/work", 20))
+	u, seed, drop, err = PlanUpdate(w, specWith(t, "demo", 2, 2048, 10, "/work", 20), false)
 	require.NoError(t, err)
 	assert.Equal(t, "/work", u.DataMount, "a new mount is taken as it is")
 	assert.False(t, seed)
+	assert.False(t, drop)
+
+	u, seed, drop, err = PlanUpdate(w, specWith(t, "demo", 2, 2048, 10, "", 0), true)
+	require.NoError(t, err)
+	assert.Equal(t, store.SpecUpdate{VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10, DNS: []string{"1.1.1.1"}, DefaultUser: "dev"}, u, "no mount and no size")
+	assert.False(t, seed)
+	assert.True(t, drop)
+
+	u, seed, drop, err = PlanUpdate(w, sp, true)
+	require.NoError(t, err)
+	assert.Equal(t, [2]any{"/home", 30}, [2]any{u.DataMount, u.DataGiB}, "a spec that keeps data ignores the flag")
+	assert.False(t, seed)
+	assert.False(t, drop)
+
+	_, seed, drop, err = PlanUpdate(store.Workspace{Name: "demo", VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10}, specWith(t, "demo", 2, 2048, 10, "", 0), true)
+	require.NoError(t, err)
+	assert.False(t, seed)
+	assert.False(t, drop, "nothing to drop")
 
 	for _, c := range []struct {
 		sp  spec.Workspace
@@ -44,10 +64,10 @@ func TestPlanUpdate(t *testing.T) {
 	}{
 		{specWith(t, "demo", 2, 2048, 10, "/home", 10), "data disk is 20 GiB; 10 GiB would shrink it"},
 		{specWith(t, "demo", 2, 2048, 8, "/home", 20), "root disk is 10 GiB; 8 GiB would shrink it"},
-		{specWith(t, "demo", 2, 2048, 10, "", 0), "hvm.yaml has no data disk but the workspace has one; remove the workspace instead"},
+		{specWith(t, "demo", 2, 2048, 10, "", 0), "hvm.yaml has no data disk but the workspace has one; run hvm rebuild --drop-data to lose /home, or hvm apply --dry-run to see the plan"},
 		{specWith(t, "demo2", 2, 2048, 10, "/home", 20), "spec name demo2 does not match workspace demo"},
 	} {
-		_, _, err := PlanUpdate(w, c.sp)
+		_, _, _, err := PlanUpdate(w, c.sp, false)
 		assert.ErrorIs(t, err, ErrInvalid)
 		assert.ErrorContains(t, err, c.msg)
 	}
@@ -64,7 +84,7 @@ func TestRebuildReplacesRootKeepsDataAndGrowsIt(t *testing.T) {
 	hostKey, err := os.ReadFile(filepath.Join(dir, "ssh_host_ed25519_key.pub"))
 	require.NoError(t, err)
 	n := len(f.r.calls())
-	got, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Resources: res(4, 4096, 12), Data: &api.DataSpec{Mount: "/home", SizeGiB: api.Int(30)}}, contextTar(t), io.Discard)
+	got, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Resources: res(4, 4096, 12), Data: &api.DataSpec{Mount: "/home", SizeGiB: api.Int(30)}}, contextTar(t), io.Discard, false)
 	require.NoError(t, err)
 	assert.Equal(t, [4]int{4, 4096, 12, 30}, [4]int{got.VCPUs, got.MemoryMiB, got.DiskGiB, got.DataGiB})
 	assert.Equal(t, "stopped", got.State)
@@ -104,7 +124,7 @@ func TestRebuildCommitOutlivesCancelledRequest(t *testing.T) {
 			ctxErrs[strings.Fields(call)[0]] = c.Err()
 		}
 	}
-	got, err := f.m.Rebuild(reqCtx, 1000, "demo", api.CreateSpec{Name: "demo", Resources: res(4, 4096, 12), Data: &api.DataSpec{SizeGiB: api.Int(30)}}, contextTar(t), io.Discard)
+	got, err := f.m.Rebuild(reqCtx, 1000, "demo", api.CreateSpec{Name: "demo", Resources: res(4, 4096, 12), Data: &api.DataSpec{SizeGiB: api.Int(30)}}, contextTar(t), io.Discard, false)
 	require.NoError(t, err)
 	assert.Equal(t, map[string]error{"truncate": nil, "e2fsck": nil, "resize2fs": nil}, ctxErrs, "the grow runs to the end")
 	assert.Equal(t, [4]int{4, 4096, 12, 30}, [4]int{got.VCPUs, got.MemoryMiB, got.DiskGiB, got.DataGiB})
@@ -116,7 +136,7 @@ func TestRebuildAppliesDNSAndDefaultUser(t *testing.T) {
 	f := newFixture(t)
 	w := f.create(t, 1000, "demo")
 	f.r.output("docker image inspect", "dev\n")
-	got, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Network: api.Network{DNS: []string{"8.8.8.8"}}}, contextTar(t), io.Discard)
+	got, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Network: api.Network{DNS: []string{"8.8.8.8"}}}, contextTar(t), io.Discard, false)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"8.8.8.8"}, got.DNS)
 	assert.Equal(t, "dev", got.DefaultUser)
@@ -130,7 +150,7 @@ func TestRebuildAddsDataDisk(t *testing.T) {
 	w := f.create(t, 1000, "demo")
 	dir := filepath.Join(f.data, "vms", w.ID)
 	n := len(f.r.calls())
-	got, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Data: &api.DataSpec{Mount: "/work", SizeGiB: api.Int(10)}}, contextTar(t), io.Discard)
+	got, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Data: &api.DataSpec{Mount: "/work", SizeGiB: api.Int(10)}}, contextTar(t), io.Discard, false)
 	require.NoError(t, err)
 	assert.Equal(t, [2]any{"/work", 10}, [2]any{got.DataMount, got.DataGiB})
 	info, err := os.Stat(filepath.Join(dir, "data.ext4"))
@@ -153,7 +173,7 @@ func TestRebuildReseedsMissingDataDisk(t *testing.T) {
 	require.NoError(t, os.Remove(filepath.Join(dir, "data.ext4")))
 	before := storeRow(t, f, w.ID)
 	n := len(f.r.calls())
-	_, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Data: &api.DataSpec{Mount: "/home", SizeGiB: api.Int(20)}}, contextTar(t), io.Discard)
+	_, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Data: &api.DataSpec{Mount: "/home", SizeGiB: api.Int(20)}}, contextTar(t), io.Discard, false)
 	require.NoError(t, err)
 	info, err := os.Stat(filepath.Join(dir, "data.ext4"))
 	require.NoError(t, err)
@@ -172,7 +192,7 @@ func TestRebuildReseedsMissingDataDiskAtNewSize(t *testing.T) {
 	dir := filepath.Join(f.data, "vms", w.ID)
 	require.NoError(t, os.Remove(filepath.Join(dir, "data.ext4")))
 	n := len(f.r.calls())
-	got, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Data: &api.DataSpec{Mount: "/home", SizeGiB: api.Int(30)}}, contextTar(t), io.Discard)
+	got, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Data: &api.DataSpec{Mount: "/home", SizeGiB: api.Int(30)}}, contextTar(t), io.Discard, false)
 	require.NoError(t, err)
 	assert.Equal(t, 30, got.DataGiB)
 	info, err := os.Stat(filepath.Join(dir, "data.ext4"))
@@ -187,7 +207,7 @@ func TestRebuildRefusesRunningAndBusy(t *testing.T) {
 	f.r.show = []string{showActive}
 	_, err := f.m.Start(ctx, 1000, "demo", io.Discard)
 	require.NoError(t, err)
-	_, err = f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo"}, contextTar(t), io.Discard)
+	_, err = f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo"}, contextTar(t), io.Discard, false)
 	assert.ErrorIs(t, err, ErrState)
 	assert.EqualError(t, err, "wrong workspace state: workspace is running")
 
@@ -196,7 +216,7 @@ func TestRebuildRefusesRunningAndBusy(t *testing.T) {
 	require.NoError(t, err)
 	defer unlock()
 	n := len(f.r.calls())
-	_, err = f.m.Rebuild(ctx, 1000, "other", api.CreateSpec{Name: "other"}, contextTar(t), io.Discard)
+	_, err = f.m.Rebuild(ctx, 1000, "other", api.CreateSpec{Name: "other"}, contextTar(t), io.Discard, false)
 	assert.ErrorIs(t, err, ErrBusy)
 	assert.Len(t, f.r.calls(), n, "nothing ran")
 }
@@ -205,13 +225,13 @@ func TestRebuildRefusesInvalidAndUnknown(t *testing.T) {
 	f := newFixture(t)
 	f.createWithData(t, 1000, "demo", "/home", 20)
 	n := len(f.r.calls())
-	_, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Data: &api.DataSpec{SizeGiB: api.Int(10)}}, contextTar(t), io.Discard)
+	_, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Data: &api.DataSpec{SizeGiB: api.Int(10)}}, contextTar(t), io.Discard, false)
 	assert.ErrorIs(t, err, ErrInvalid)
 	assert.ErrorContains(t, err, "data disk is 20 GiB; 10 GiB would shrink it")
-	_, err = f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Resources: api.Resources{VCPUs: api.Int(0)}, Data: &api.DataSpec{}}, contextTar(t), io.Discard)
+	_, err = f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Resources: api.Resources{VCPUs: api.Int(0)}, Data: &api.DataSpec{}}, contextTar(t), io.Discard, false)
 	assert.ErrorIs(t, err, ErrInvalid, "the spec is validated as create does")
 	assert.Len(t, f.r.calls(), n, "nothing ran")
-	_, err = f.m.Rebuild(ctx, 1000, "demo2", api.CreateSpec{Name: "demo2"}, contextTar(t), io.Discard)
+	_, err = f.m.Rebuild(ctx, 1000, "demo2", api.CreateSpec{Name: "demo2"}, contextTar(t), io.Discard, false)
 	assert.ErrorIs(t, err, store.ErrNotFound)
 }
 
@@ -225,7 +245,7 @@ func TestRebuildFailedBuildLeavesEverything(t *testing.T) {
 	require.NoError(t, err)
 	rowBefore := storeRow(t, f, w.ID)
 	f.r.fail("docker buildx build", errors.New("boom"))
-	_, err = f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Resources: res(4, 4096, 12), Data: &api.DataSpec{SizeGiB: api.Int(30)}}, contextTar(t), io.Discard)
+	_, err = f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Resources: res(4, 4096, 12), Data: &api.DataSpec{SizeGiB: api.Int(30)}}, contextTar(t), io.Discard, false)
 	assert.ErrorContains(t, err, "boom")
 	row := storeRow(t, f, w.ID)
 	assert.Equal(t, rowBefore, row, "the row is unchanged")
@@ -245,10 +265,10 @@ func TestRebuildQuotaExcludesOwnSizes(t *testing.T) {
 	f := newFixture(t)
 	f.m = New(f.cfgWith(func(c *Config) { c.Quota = Quota{DiskGiB: 30} }), f.st)
 	f.createWithData(t, 1000, "demo", "/home", 20)
-	_, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Data: &api.DataSpec{SizeGiB: api.Int(20)}}, contextTar(t), io.Discard)
+	_, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Data: &api.DataSpec{SizeGiB: api.Int(20)}}, contextTar(t), io.Discard, false)
 	require.NoError(t, err)
 	n := len(f.r.calls())
-	_, err = f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Data: &api.DataSpec{SizeGiB: api.Int(25)}}, contextTar(t), io.Discard)
+	_, err = f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Data: &api.DataSpec{SizeGiB: api.Int(25)}}, contextTar(t), io.Discard, false)
 	require.ErrorIs(t, err, ErrQuota)
 	assert.EqualError(t, err, "quota exceeded: disk_gib: 0 in use, 35 requested, limit 30")
 	assert.Len(t, f.r.calls(), n, "no build was attempted")
@@ -262,7 +282,7 @@ func TestRebuildGeneratesMissingHostKey(t *testing.T) {
 	require.NoError(t, os.Remove(key+".pub"))
 	_, err := f.m.Start(ctx, 1000, "demo", io.Discard)
 	require.ErrorContains(t, err, "workspace has no host key")
-	got, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo"}, contextTar(t), io.Discard)
+	got, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo"}, contextTar(t), io.Discard, false)
 	require.NoError(t, err)
 	assert.FileExists(t, key)
 	assert.FileExists(t, key+".pub")
@@ -300,14 +320,14 @@ func indexOf(calls []string, prefix string) int {
 func TestRebuildReplacesSecrets(t *testing.T) {
 	f := newFixture(t)
 	w := f.createWithSecrets(t, 1000, "demo", []api.Secret{{Name: "OLD", Value: []byte("o")}, {Name: "TOKEN", Value: []byte("t")}})
-	_, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Secrets: []api.Secret{{Name: "TOKEN", Export: true, Value: []byte("new")}}}, contextTar(t), io.Discard)
+	_, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Secrets: []api.Secret{{Name: "TOKEN", Export: true, Value: []byte("new")}}}, contextTar(t), io.Discard, false)
 	require.NoError(t, err)
 	rows, err := f.st.Secrets(ctx, w.ID)
 	require.NoError(t, err)
 	assert.Equal(t, []store.Secret{{Name: "TOKEN", Export: true, Value: []byte("new")}}, rows)
 
 	n := len(f.r.calls())
-	_, err = f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Secrets: []api.Secret{{Name: "HOME", Value: []byte("x")}}}, contextTar(t), io.Discard)
+	_, err = f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Secrets: []api.Secret{{Name: "HOME", Value: []byte("x")}}}, contextTar(t), io.Discard, false)
 	assert.ErrorIs(t, err, ErrInvalid)
 	assert.ErrorContains(t, err, "secrets[0].name: HOME is reserved")
 	assert.Len(t, f.r.calls(), n, "nothing ran")
@@ -315,7 +335,7 @@ func TestRebuildReplacesSecrets(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []store.Secret{{Name: "TOKEN", Export: true, Value: []byte("new")}}, rows)
 
-	_, err = f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo"}, contextTar(t), io.Discard)
+	_, err = f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo"}, contextTar(t), io.Discard, false)
 	require.NoError(t, err)
 	rows, err = f.st.Secrets(ctx, w.ID)
 	require.NoError(t, err)
@@ -327,7 +347,7 @@ func TestRebuildRefusesStuckUnit(t *testing.T) {
 	w := f.stuck(t, 1000, "demo")
 	f.r.show = []string{showActive}
 	n := len(f.r.calls())
-	_, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo"}, contextTar(t), io.Discard)
+	_, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo"}, contextTar(t), io.Discard, false)
 	require.ErrorIs(t, err, ErrStuck)
 	assert.True(t, strings.HasPrefix(err.Error(), "rebuild: "), err)
 	assert.NotContains(t, strings.Join(f.r.calls()[n:], "\n"), "docker buildx")
@@ -339,7 +359,7 @@ func TestRebuildReleasesStuckUnitOnceGone(t *testing.T) {
 	w := f.stuck(t, 1000, "demo")
 	f.r.show = []string{showKilled}
 	n := len(f.r.calls())
-	got, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo"}, contextTar(t), io.Discard)
+	got, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo"}, contextTar(t), io.Discard, false)
 	require.NoError(t, err)
 	assert.Empty(t, got.LastError)
 	assert.Empty(t, storeRow(t, f, w.ID).LastError)
@@ -355,7 +375,7 @@ func TestRebuildAfterReleaseKeepsClearedStateOnBuildFailure(t *testing.T) {
 	w := f.stuck(t, 1000, "demo")
 	f.r.show = []string{showKilled}
 	f.r.fail("docker buildx build", errors.New("boom"))
-	_, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo"}, contextTar(t), io.Discard)
+	_, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo"}, contextTar(t), io.Discard, false)
 	require.ErrorContains(t, err, "boom")
 	row := storeRow(t, f, w.ID)
 	assert.Equal(t, "stopped", row.State)
@@ -392,7 +412,7 @@ func TestRebuildEmptiesMountInRootDisk(t *testing.T) {
 		entries, readErr = os.ReadDir(filepath.Join(root, "home"))
 	})
 	n := len(f.r.calls())
-	_, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Data: &api.DataSpec{Mount: "/home", SizeGiB: api.Int(10)}}, contextTar(t), io.Discard)
+	_, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Data: &api.DataSpec{Mount: "/home", SizeGiB: api.Int(10)}}, contextTar(t), io.Discard, false)
 	require.NoError(t, err)
 	require.True(t, called, "the root disk was made")
 	require.NoError(t, readErr, "the mount point is in the root disk")
@@ -412,7 +432,7 @@ func TestRebuildRefusesSymlinkedMountBeforeMkfs(t *testing.T) {
 	require.NoError(t, os.Symlink("srv", filepath.Join(tree, "home")))
 	f.r.tree = tree
 	n := len(f.r.calls())
-	_, err = f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Data: &api.DataSpec{Mount: "/home", SizeGiB: api.Int(10)}}, contextTar(t), io.Discard)
+	_, err = f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Data: &api.DataSpec{Mount: "/home", SizeGiB: api.Int(10)}}, contextTar(t), io.Discard, false)
 	require.ErrorIs(t, err, ErrInvalid)
 	assert.ErrorContains(t, err, "data mount /home is not a directory in the image")
 	assert.Equal(t, -1, indexOf(f.r.calls()[n:], "mkfs.ext4"), "no disk was made")
@@ -428,7 +448,7 @@ func TestRebuildKeepingDataNeedsNoUser(t *testing.T) {
 	f.r.tree = passwdWithoutDev(t)
 	f.r.output("docker image inspect", "dev\n")
 	n := len(f.r.calls())
-	got, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Data: &api.DataSpec{Mount: "/srv/data", SizeGiB: api.Int(10)}}, contextTar(t), io.Discard)
+	got, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Data: &api.DataSpec{Mount: "/srv/data", SizeGiB: api.Int(10)}}, contextTar(t), io.Discard, false)
 	require.NoError(t, err, "the data disk is kept, so the absent mount path's owner is never looked up")
 	assert.Equal(t, "dev", got.DefaultUser)
 	assert.NotContains(t, strings.Join(f.r.calls()[n:], "\n"), "-L hvm-data", "no reseed")
@@ -449,7 +469,7 @@ func TestRebuildWithoutDataDiskRunsNoSeed(t *testing.T) {
 		_, homeErr = os.Stat(filepath.Join(root, "home", "x"))
 		_, seedErr = os.Stat(filepath.Join(filepath.Dir(root), "seed"))
 	})
-	_, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo"}, contextTar(t), io.Discard)
+	_, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo"}, contextTar(t), io.Discard, false)
 	require.NoError(t, err)
 	require.True(t, called, "the root disk was made")
 	assert.NoError(t, homeErr, "the image's /home is left in the root disk")
@@ -462,7 +482,7 @@ func TestRebuildPreflightsDataFileSize(t *testing.T) {
 	w := f.createWithData(t, 1000, "demo", "/home", 20)
 	require.NoError(t, os.Truncate(filepath.Join(f.data, "vms", w.ID, "data.ext4"), 25<<30))
 	n := len(f.r.calls())
-	_, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Data: &api.DataSpec{Mount: "/home", SizeGiB: api.Int(22)}}, contextTar(t), io.Discard)
+	_, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Data: &api.DataSpec{Mount: "/home", SizeGiB: api.Int(22)}}, contextTar(t), io.Discard, false)
 	require.ErrorIs(t, err, ErrInvalid)
 	assert.EqualError(t, err, "invalid request: data.ext4 is 25 GiB on disk; refusing to shrink it to 22 GiB; set size_gib to at least 25")
 	assert.Equal(t, -1, indexOf(f.r.calls()[n:], "docker buildx"), "no build was attempted")
@@ -485,7 +505,7 @@ func TestRebuildQuotaRecheckedAfterBuild(t *testing.T) {
 			require.NoError(t, f.st.UpdateSpec(ctx, o.ID, store.SpecUpdate{VCPUs: o.VCPUs, MemoryMiB: o.MemoryMiB, DiskGiB: 20, DNS: o.DNS, DefaultUser: o.DefaultUser}))
 		}
 	}
-	_, err = f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Resources: api.Resources{DiskGiB: api.Int(12)}}, contextTar(t), io.Discard)
+	_, err = f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Resources: api.Resources{DiskGiB: api.Int(12)}}, contextTar(t), io.Discard, false)
 	require.ErrorIs(t, err, ErrQuota)
 	assert.EqualError(t, err, "quota exceeded: disk_gib: 20 in use, 12 requested, limit 30")
 	assert.Equal(t, rowBefore, storeRow(t, f, w.ID), "the row is unchanged")
@@ -501,7 +521,7 @@ func TestRebuildCommitFailureRemovesBuild(t *testing.T) {
 	dir := filepath.Join(f.data, "vms", w.ID)
 	require.NoError(t, os.Mkdir(filepath.Join(dir, "data.ext4"), 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "data.ext4", "x"), []byte("x"), 0o600))
-	_, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Data: &api.DataSpec{Mount: "/work", SizeGiB: api.Int(10)}}, contextTar(t), io.Discard)
+	_, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Data: &api.DataSpec{Mount: "/work", SizeGiB: api.Int(10)}}, contextTar(t), io.Discard, false)
 	require.Error(t, err)
 	assert.NoDirExists(t, filepath.Join(dir, "build"))
 }
@@ -511,7 +531,7 @@ func TestRebuildGrowFailureAfterCommit(t *testing.T) {
 	w := f.createWithData(t, 1000, "demo", "/home", 20)
 	data := filepath.Join(f.data, "vms", w.ID, "data.ext4")
 	f.r.fail("e2fsck -f -p "+data, errors.New("fsck boom"))
-	_, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Resources: res(4, 4096, 12), Data: &api.DataSpec{Mount: "/home", SizeGiB: api.Int(30)}, Secrets: []api.Secret{{Name: "TOKEN", Value: []byte("t")}}}, contextTar(t), io.Discard)
+	_, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Resources: res(4, 4096, 12), Data: &api.DataSpec{Mount: "/home", SizeGiB: api.Int(30)}, Secrets: []api.Secret{{Name: "TOKEN", Value: []byte("t")}}}, contextTar(t), io.Discard, false)
 	require.ErrorContains(t, err, "fsck boom")
 	row := storeRow(t, f, w.ID)
 	assert.Equal(t, [4]int{4, 4096, 12, 20}, [4]int{row.VCPUs, row.MemoryMiB, row.DiskGiB, row.DataGiB},
@@ -534,7 +554,7 @@ func TestRebuildGrowsDataOutsideCreateMu(t *testing.T) {
 			reserved = append(reserved, storeRow(t, f, w.ID).DataGiB)
 		}
 	}
-	_, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Data: &api.DataSpec{Mount: "/home", SizeGiB: api.Int(30)}}, contextTar(t), io.Discard)
+	_, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Data: &api.DataSpec{Mount: "/home", SizeGiB: api.Int(30)}}, contextTar(t), io.Discard, false)
 	require.NoError(t, err)
 	assert.Equal(t, []bool{true}, free, "a create need not wait for the grow")
 	assert.Equal(t, []int{30}, reserved, "the row reserves the new size before the grow")
@@ -546,7 +566,7 @@ func TestRebuildLateBuildFailureKeepsOldImage(t *testing.T) {
 	rowBefore := storeRow(t, f, w.ID)
 	f.r.fail("mkfs.ext4", errors.New("mkfs boom"))
 	n := len(f.r.calls())
-	_, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Resources: res(4, 4096, 12)}, contextTar(t), io.Discard)
+	_, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Resources: res(4, 4096, 12)}, contextTar(t), io.Discard, false)
 	require.ErrorContains(t, err, "mkfs boom")
 	calls := f.r.calls()[n:]
 	require.GreaterOrEqual(t, indexOf(calls, "docker buildx build"), 0, "the image was built")
@@ -570,7 +590,7 @@ func TestRebuildRefusesSuspended(t *testing.T) {
 	f := newFixture(t)
 	w := f.suspended(t, 1000, "demo")
 	n := len(f.r.calls())
-	_, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo"}, contextTar(t), io.Discard)
+	_, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo"}, contextTar(t), io.Discard, false)
 	assert.ErrorIs(t, err, ErrState)
 	assert.EqualError(t, err, "wrong workspace state: workspace is suspended; run hvm stop first")
 	assert.Empty(t, f.r.calls()[n:], "no docker buildx")
@@ -582,7 +602,7 @@ func TestRebuildStoresHooksAndSetsCreatePending(t *testing.T) {
 	w := f.create(t, 1000, "demo")
 	require.NoError(t, f.st.SetCreatePending(ctx, w.ID, false))
 	hooks := api.Hooks{OnCreate: []string{"make setup"}, OnStart: []string{"make serve"}}
-	got, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Hooks: hooks}, contextTar(t), io.Discard)
+	got, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Hooks: hooks}, contextTar(t), io.Discard, false)
 	require.NoError(t, err)
 	assert.Equal(t, hooks, got.Hooks)
 	assert.True(t, got.CreatePending, "a new root disk runs on_create again")
@@ -608,7 +628,7 @@ func TestRebuildReplacesContextDigest(t *testing.T) {
 	w := f.create(t, 1000, "demo")
 	before := storeRow(t, f, w.ID).ContextDigest
 	require.NotEmpty(t, before)
-	got, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo"}, contextTarPlus(t, "app.py", "print(1)\n"), io.Discard)
+	got, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo"}, contextTarPlus(t, "app.py", "print(1)\n"), io.Discard, false)
 	require.NoError(t, err)
 	after := storeRow(t, f, w.ID).ContextDigest
 	assert.NotEmpty(t, after)
@@ -622,7 +642,7 @@ func TestRebuildFailedBuildKeepsContextDigest(t *testing.T) {
 	before := storeRow(t, f, w.ID).ContextDigest
 	require.NotEmpty(t, before)
 	f.r.fail("docker buildx build", errors.New("boom"))
-	_, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Resources: res(4, 4096, 12), Data: &api.DataSpec{SizeGiB: api.Int(30)}}, contextTarPlus(t, "app.py", "print(1)\n"), io.Discard)
+	_, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Resources: res(4, 4096, 12), Data: &api.DataSpec{SizeGiB: api.Int(30)}}, contextTarPlus(t, "app.py", "print(1)\n"), io.Discard, false)
 	assert.ErrorContains(t, err, "boom")
 	assert.Equal(t, before, storeRow(t, f, w.ID).ContextDigest)
 }
@@ -638,4 +658,100 @@ func TestResizeKeepsContextDigest(t *testing.T) {
 	assert.Equal(t, 4096, row.MemoryMiB)
 	assert.Equal(t, before, row.ContextDigest)
 	assert.Equal(t, before, got.ContextDigest)
+}
+
+func TestRebuildRefusesDroppedDataWithoutFlag(t *testing.T) {
+	f := newFixture(t)
+	w := f.createWithData(t, 1000, "demo", "/home", 20)
+	dir := filepath.Join(f.data, "vms", w.ID)
+	dataBefore, err := os.Stat(filepath.Join(dir, "data.ext4"))
+	require.NoError(t, err)
+	rootBefore, err := os.Stat(filepath.Join(dir, "rootfs.ext4"))
+	require.NoError(t, err)
+	rowBefore := storeRow(t, f, w.ID)
+	n := len(f.r.calls())
+	_, err = f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo"}, contextTar(t), io.Discard, false)
+	require.ErrorIs(t, err, ErrInvalid)
+	assert.EqualError(t, err, "invalid request: hvm.yaml has no data disk but the workspace has one; run hvm rebuild --drop-data to lose /home, or hvm apply --dry-run to see the plan")
+	assert.Empty(t, f.r.calls()[n:], "no build was attempted")
+	assert.Equal(t, rowBefore, storeRow(t, f, w.ID), "the row is unchanged")
+	dataAfter, err := os.Stat(filepath.Join(dir, "data.ext4"))
+	require.NoError(t, err)
+	assert.True(t, os.SameFile(dataBefore, dataAfter), "the data disk is kept")
+	rootAfter, err := os.Stat(filepath.Join(dir, "rootfs.ext4"))
+	require.NoError(t, err)
+	assert.True(t, os.SameFile(rootBefore, rootAfter), "the root disk is kept")
+}
+
+func TestRebuildDropDataRemovesDiskAfterSwap(t *testing.T) {
+	f := newFixture(t)
+	w := f.createWithData(t, 1000, "demo", "/home", 20)
+	require.NoError(t, f.st.SetCreatePending(ctx, w.ID, false))
+	dir := filepath.Join(f.data, "vms", w.ID)
+	data := filepath.Join(dir, "data.ext4")
+	rootBefore, err := os.Stat(filepath.Join(dir, "rootfs.ext4"))
+	require.NoError(t, err)
+	present := map[string]bool{}
+	onRootMkfs(f, func(string) {
+		_, err := os.Stat(data)
+		present["mkfs"] = err == nil
+	})
+	n := len(f.r.calls())
+	got, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo"}, contextTar(t), io.Discard, true)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]bool{"mkfs": true}, present, "the disk is there while the new root disk is made")
+	assert.NoFileExists(t, data)
+	rootAfter, err := os.Stat(filepath.Join(dir, "rootfs.ext4"))
+	require.NoError(t, err)
+	assert.False(t, os.SameFile(rootBefore, rootAfter), "the root disk is a new file")
+	calls := strings.Join(f.r.calls()[n:], "\n")
+	assert.NotContains(t, calls, "-L hvm-data", "no seed")
+	assert.NotContains(t, calls, "truncate", "no grow")
+	row := storeRow(t, f, w.ID)
+	assert.Empty(t, row.DataMount)
+	assert.Zero(t, row.DataGiB)
+	assert.True(t, row.CreatePending)
+	assert.Empty(t, got.DataMount, "hvm ls shows the root size alone")
+	assert.Zero(t, got.DataGiB)
+	assert.Equal(t, 10, got.DiskGiB)
+	assert.True(t, got.CreatePending)
+	assert.NoDirExists(t, filepath.Join(dir, "build"))
+}
+
+func TestRebuildDropDataFailedBuildKeepsDisk(t *testing.T) {
+	f := newFixture(t)
+	w := f.createWithData(t, 1000, "demo", "/home", 20)
+	dir := filepath.Join(f.data, "vms", w.ID)
+	dataBefore, err := os.Stat(filepath.Join(dir, "data.ext4"))
+	require.NoError(t, err)
+	rowBefore := storeRow(t, f, w.ID)
+	f.r.fail("docker buildx build", errors.New("boom"))
+	_, err = f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo"}, contextTar(t), io.Discard, true)
+	require.ErrorContains(t, err, "boom")
+	dataAfter, err := os.Stat(filepath.Join(dir, "data.ext4"))
+	require.NoError(t, err)
+	assert.True(t, os.SameFile(dataBefore, dataAfter), "the data disk is kept")
+	assert.Equal(t, int64(20)<<30, dataAfter.Size())
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, rowBefore, row, "the row is unchanged")
+	assert.Equal(t, [2]any{"/home", 20}, [2]any{row.DataMount, row.DataGiB})
+	assert.NoDirExists(t, filepath.Join(dir, "build"))
+}
+
+func TestRebuildDropDataIgnoredWhenDeclared(t *testing.T) {
+	f := newFixture(t)
+	w := f.createWithData(t, 1000, "demo", "/home", 20)
+	dir := filepath.Join(f.data, "vms", w.ID)
+	dataBefore, err := os.Stat(filepath.Join(dir, "data.ext4"))
+	require.NoError(t, err)
+	n := len(f.r.calls())
+	got, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Data: &api.DataSpec{Mount: "/home", SizeGiB: api.Int(20)}}, contextTar(t), io.Discard, true)
+	require.NoError(t, err)
+	dataAfter, err := os.Stat(filepath.Join(dir, "data.ext4"))
+	require.NoError(t, err)
+	assert.True(t, os.SameFile(dataBefore, dataAfter), "the data disk is kept")
+	assert.NotContains(t, strings.Join(f.r.calls()[n:], "\n"), "-L hvm-data", "no reseed")
+	assert.Equal(t, [2]any{"/home", 20}, [2]any{got.DataMount, got.DataGiB})
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, [2]any{"/home", 20}, [2]any{row.DataMount, row.DataGiB})
 }

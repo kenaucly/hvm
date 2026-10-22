@@ -55,7 +55,7 @@ type Manager interface {
 	Exec(ctx context.Context, ownerUID int, name string, req wire.ExecRequest) (io.ReadWriteCloser, error)
 	Connect(ctx context.Context, ownerUID int, name string, port int) (io.ReadWriteCloser, error)
 	SSHKey(ctx context.Context, ownerUID int) (api.SSHKey, error)
-	Rebuild(ctx context.Context, ownerUID int, name string, cs api.CreateSpec, context io.Reader, log io.Writer) (api.Workspace, error)
+	Rebuild(ctx context.Context, ownerUID int, name string, cs api.CreateSpec, context io.Reader, log io.Writer, dropData bool) (api.Workspace, error)
 	Resize(ctx context.Context, ownerUID int, name string, cs api.CreateSpec) (api.Workspace, error)
 	SetSecrets(ctx context.Context, ownerUID int, name string, list []api.Secret, log io.Writer) (api.Workspace, error)
 	TakeSnapshot(ctx context.Context, ownerUID int, name, label string) (api.Snapshot, error)
@@ -218,11 +218,17 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, uid int) {
 }
 
 // rebuild rebuilds the stopped workspace name from a multipart/form-data
-// body, as build reads it.
+// body, as build reads it; drop_data=true lets a spec without a data disk
+// drop the workspace's.
 func (s *Server) rebuild(w http.ResponseWriter, r *http.Request, uid int) {
 	name := r.PathValue("name")
+	dropData, err := boolQuery(r.URL.Query(), "drop_data")
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
 	s.build(w, r, uid, func(ctx context.Context, owner int, cs api.CreateSpec, buildCtx io.Reader, log io.Writer) (api.Workspace, error) {
-		return s.m.Rebuild(ctx, owner, name, cs, buildCtx, log)
+		return s.m.Rebuild(ctx, owner, name, cs, buildCtx, log, dropData)
 	})
 }
 

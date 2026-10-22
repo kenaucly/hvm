@@ -80,7 +80,7 @@ func TestResizeRefusesShrinkRunningAndDroppedDisk(t *testing.T) {
 	}{
 		{api.CreateSpec{Name: "demo", Resources: res(2, 2048, 8), Data: &api.DataSpec{SizeGiB: api.Int(20)}}, "root disk is 10 GiB; 8 GiB would shrink it"},
 		{api.CreateSpec{Name: "demo", Data: &api.DataSpec{SizeGiB: api.Int(10)}}, "data disk is 20 GiB; 10 GiB would shrink it"},
-		{api.CreateSpec{Name: "demo"}, "hvm.yaml has no data disk but the workspace has one; remove the workspace instead"},
+		{api.CreateSpec{Name: "demo"}, "hvm.yaml has no data disk but the workspace has one; run hvm rebuild --drop-data to lose /home, or hvm apply --dry-run to see the plan"},
 	} {
 		_, err := f.m.Resize(ctx, 1000, "demo", c.cs)
 		assert.ErrorIs(t, err, ErrInvalid)

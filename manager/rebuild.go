@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 
@@ -18,33 +19,36 @@ import (
 // Rebuild replaces ownerUID's stopped workspace name's root disk from a
 // fresh build of cs and applies every change in cs, its secrets replacing
 // the workspace's; the data disk is kept, grown when cs asks, created and
-// seeded when the workspace gains one. The data disk's mount path is left
-// empty in the new root disk. A workspace whose row has a data disk but
-// whose data.ext4 is missing, as a create interrupted after its row was
-// written leaves it, has the disk created and seeded too. The host key is
-// kept, or generated when the workspace has none. The hooks are cs's, and
-// on_create is pending again for the new root disk. The row records the
-// digest of buildCtx with cs's Dockerfile; a failed build keeps the old one.
+// seeded when the workspace gains one, removed when cs has none and dropData
+// is set. The data disk's mount path is left empty in the new root disk. A
+// workspace whose row has a data disk but whose data.ext4 is missing, as a
+// create interrupted after its row was written leaves it, has the disk
+// created and seeded too. The host key is kept, or generated when the
+// workspace has none. The hooks are cs's, and on_create is pending again for
+// the new root disk. The row records the digest of buildCtx with cs's
+// Dockerfile; a failed build keeps the old one.
 //
 // A suspended workspace fails with ErrState as "workspace is suspended; run
 // hvm stop first", a workspace in any other state with ErrState; one whose
 // previous unit outlived its kill and is still active with ErrStuck, and one
 // whose unit is gone by now is released first. An invalid spec, a spec
 // naming another workspace, a shrink of either disk, a data size below
-// data.ext4's size on disk, a spec without the workspace's data disk, a
-// secret list secrets.Check refuses or a mount path that is not a directory
-// in the new image fails with an error wrapping ErrInvalid; a spec past the
-// owner's quota, the workspace's own current sizes left out, with ErrQuota. The
-// quota is checked before the build and again after it, under createMu held
-// through UpdateSpec, so a reservation made during the build is counted. The
-// data disk grows after that, outside createMu, when its filesystem is
-// smaller than the request; a failed grow writes the old size back.
+// data.ext4's size on disk, a spec without the workspace's data disk unless
+// dropData is set, a secret list secrets.Check refuses or a mount path that
+// is not a directory in the new image fails with an error wrapping
+// ErrInvalid; a spec past the owner's quota, the workspace's own current
+// sizes left out, with ErrQuota. The quota is checked before the build and
+// again after it, under createMu held through UpdateSpec, so a reservation
+// made during the build is counted. The data disk grows after that, outside
+// createMu, when its filesystem is smaller than the request; a failed grow
+// writes the old size back.
 //
 // A failed build removes <dir>/build and leaves the record, both disks and
-// the image the workspace runs from as they were. UpdateSpec and
-// ReplaceSecrets are two writes, not one transaction; a rerun repairs a
-// failure between them.
-func (m *Manager) Rebuild(ctx context.Context, ownerUID int, name string, cs api.CreateSpec, buildCtx io.Reader, log io.Writer) (api.Workspace, error) {
+// the image the workspace runs from as they were. A dropped data disk is
+// removed only once the row no longer names it; a failed removal is logged
+// and the rebuild goes on. UpdateSpec and ReplaceSecrets are two writes, not
+// one transaction; a rerun repairs a failure between them.
+func (m *Manager) Rebuild(ctx context.Context, ownerUID int, name string, cs api.CreateSpec, buildCtx io.Reader, log io.Writer, dropData bool) (api.Workspace, error) {
 	unlock, err := m.lock(ownerUID, name)
 	if err != nil {
 		return api.Workspace{}, err
@@ -71,14 +75,14 @@ func (m *Manager) Rebuild(ctx context.Context, ownerUID int, name string, cs api
 	if err != nil {
 		return api.Workspace{}, err
 	}
-	u, seed, err := planUpdate(w, sp)
+	u, seed, drop, err := planUpdate(w, sp, dropData)
 	if err != nil {
 		return api.Workspace{}, err
 	}
 	dir := m.dir(w.ID)
 	data := filepath.Join(dir, "data.ext4")
 	growData := false
-	if hasData(w) && !seed {
+	if hasData(w) && !seed && !drop {
 		_, err := os.Stat(data)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
@@ -126,6 +130,13 @@ func (m *Manager) Rebuild(ctx context.Context, ownerUID int, name string, cs api
 	if err != nil {
 		return api.Workspace{}, err
 	}
+	if drop {
+		// The row no longer names the disk, so a failure leaves only a stray
+		// file behind.
+		if err := os.Remove(data); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			slog.Warn("rebuild: remove data disk", "workspace", w.ID, "err", err)
+		}
+	}
 	// A store failure here leaves the new data size reserved and the disk
 	// at its old size, as a crash does; a rerun completes the grow.
 	if err := m.st.ReplaceSecrets(bg, w.ID, secretList); err != nil {
@@ -148,16 +159,18 @@ func (m *Manager) Rebuild(ctx context.Context, ownerUID int, name string, cs api
 }
 
 // planUpdate diffs sp against w: the SpecUpdate to write, which keeps w's
-// default user and context digest, and whether the data disk must be seeded
-// (sp has one, w has none). Whether a disk must grow is the filesystem's to
-// say, not the row's: see storage.NeedsGrow. Errors wrap ErrInvalid with the
-// shrink, dropped-disk and name-mismatch messages of the global constraints.
-func planUpdate(w store.Workspace, sp spec.Workspace) (u store.SpecUpdate, seed bool, err error) {
+// default user and context digest, whether the data disk must be seeded
+// (sp has one, w has none) and whether it must be dropped (sp has none, w
+// has one and dropData is set, the update then naming no data disk). Whether
+// a disk must grow is the filesystem's to say, not the row's: see
+// storage.NeedsGrow. Errors wrap ErrInvalid with the shrink, dropped-disk and
+// name-mismatch messages of the global constraints.
+func planUpdate(w store.Workspace, sp spec.Workspace, dropData bool) (u store.SpecUpdate, seed, drop bool, err error) {
 	if sp.Name != w.Name {
-		return store.SpecUpdate{}, false, fmt.Errorf("%w: spec name %s does not match workspace %s", ErrInvalid, sp.Name, w.Name)
+		return store.SpecUpdate{}, false, false, fmt.Errorf("%w: spec name %s does not match workspace %s", ErrInvalid, sp.Name, w.Name)
 	}
 	if sp.Resources.DiskGiB < w.DiskGiB {
-		return store.SpecUpdate{}, false, fmt.Errorf("%w: root disk is %d GiB; %d GiB would shrink it", ErrInvalid, w.DiskGiB, sp.Resources.DiskGiB)
+		return store.SpecUpdate{}, false, false, fmt.Errorf("%w: root disk is %d GiB; %d GiB would shrink it", ErrInvalid, w.DiskGiB, sp.Resources.DiskGiB)
 	}
 	u = store.SpecUpdate{
 		VCPUs:         sp.Resources.VCPUs,
@@ -169,15 +182,17 @@ func planUpdate(w store.Workspace, sp spec.Workspace) (u store.SpecUpdate, seed 
 		ContextDigest: w.ContextDigest,
 	}
 	switch {
+	case sp.Data == nil && hasData(w) && dropData:
+		return u, false, true, nil
 	case sp.Data == nil && hasData(w):
-		return store.SpecUpdate{}, false, fmt.Errorf("%w: hvm.yaml has no data disk but the workspace has one; remove the workspace instead", ErrInvalid)
+		return store.SpecUpdate{}, false, false, fmt.Errorf("%w: hvm.yaml has no data disk but the workspace has one; run hvm rebuild --drop-data to lose %s, or hvm apply --dry-run to see the plan", ErrInvalid, w.DataMount)
 	case sp.Data == nil:
-		return u, false, nil
+		return u, false, false, nil
 	case hasData(w) && sp.Data.SizeGiB < w.DataGiB:
-		return store.SpecUpdate{}, false, fmt.Errorf("%w: data disk is %d GiB; %d GiB would shrink it", ErrInvalid, w.DataGiB, sp.Data.SizeGiB)
+		return store.SpecUpdate{}, false, false, fmt.Errorf("%w: data disk is %d GiB; %d GiB would shrink it", ErrInvalid, w.DataGiB, sp.Data.SizeGiB)
 	}
 	u.DataMount, u.DataGiB = sp.Data.Mount, sp.Data.SizeGiB
-	return u, !hasData(w), nil
+	return u, !hasData(w), false, nil
 }
 
 // needsGrow is storage.NeedsGrow for the disk at path asked to be gib GiB by
