@@ -88,7 +88,7 @@ type CreateSpec struct {
 	Network    Network   `json:"network"`
 	Data       *DataSpec `json:"data,omitempty"` // nil for no data disk
 	Secrets    []Secret  `json:"secrets,omitempty"`
-	Hooks      Hooks     `json:"hooks,omitempty"`
+	Hooks      Hooks     `json:"hooks,omitzero"` // left out when IsZero
 }
 
 // Secret is one secret as create, rebuild and the secrets route carry it.

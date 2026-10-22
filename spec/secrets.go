@@ -46,13 +46,15 @@ const DefaultSecretMode = "0600"
 var secretModePattern = regexp.MustCompile(`^0?[4-7][0-7]{2}$`)
 
 // guestReserved are the guest directories a secret's path must not lie in.
-var guestReserved = []string{"/run/hvm", "/proc", "/sys", "/dev"}
+// /var/lib/hvm holds the agent's record of the copies it wrote.
+var guestReserved = []string{"/run/hvm", "/var/lib/hvm", "/proc", "/sys", "/dev"}
 
 // CheckSecretTarget returns the first violation of the path, owner and mode
-// of the secret at index i, or nil. Path is absolute or starts with ~/, and
-// is clean: the part after ~ for the latter. An absolute path must not be /
-// and must not lie in a guestReserved directory. Owner and mode need path;
-// the owner itself is checked in the guest.
+// of the secret at index i, or nil. Path holds no newline, as the agent
+// records the copies it wrote one path per line; it is absolute or starts
+// with ~/, and is clean: the part after ~ for the latter. An absolute path
+// must not be / and must not lie in a guestReserved directory. Owner and
+// mode need path; the owner itself is checked in the guest.
 func CheckSecretTarget(i int, path, owner, mode string) error {
 	if path == "" {
 		switch {
@@ -62,6 +64,9 @@ func CheckSecretTarget(i int, path, owner, mode string) error {
 			return fmt.Errorf("secrets[%d].mode: needs path", i)
 		}
 		return nil
+	}
+	if strings.Contains(path, "\n") {
+		return fmt.Errorf("secrets[%d].path: must not contain a newline", i)
 	}
 	p := path
 	if strings.HasPrefix(path, "~/") {

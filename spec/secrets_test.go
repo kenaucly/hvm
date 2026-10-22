@@ -219,6 +219,10 @@ var targetCases = map[string]struct{ path, owner, mode, msg string }{
 	"proc":           {"/proc/x", "", "", "path: /proc/x is inside /proc"},
 	"sys":            {"/sys/x", "", "", "path: /sys/x is inside /sys"},
 	"dev":            {"/dev/x", "", "", "path: /dev/x is inside /dev"},
+	"var lib hvm":    {"/var/lib/hvm/paths", "", "", "path: /var/lib/hvm/paths is inside /var/lib/hvm"},
+	"newline":        {"/etc/a\nb", "", "", "path: must not contain a newline"},
+	"newline first":  {"a\nb", "", "", "path: must not contain a newline"},
+	"tilde newline":  {"~/a\nb", "", "", "path: must not contain a newline"},
 	"unclean":        {"/a/../b", "", "", `path: must be a clean path, got "/a/../b"`},
 	"trailing slash": {"/etc/k/", "", "", `path: must be a clean path, got "/etc/k/"`},
 	"tilde dotdot":   {"~/..", "", "", `path: must be a clean path, got "~/.."`},
@@ -245,6 +249,8 @@ var targetAccepted = [][3]string{
 	{"~/.ssh/id_ed25519", "", ""},
 	{"/run/hvmx", "", ""},
 	{"/devices/k", "", ""},
+	{"/var/lib/hvmx", "", ""},
+	{"/var/lib/k", "", ""},
 	{"/run/k", "", ""},
 }
 
