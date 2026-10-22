@@ -65,7 +65,7 @@ network:
 
 # The secrets the workspace needs, by name. A name is letters, digits and _,
 # not starting with a digit, at most 64 bytes, and not PATH, HOME, USER, LANG,
-# TERM or HVM_WORKSPACE. In the guest each one is the file
+# TERM, HVM_WORKSPACE or HVM_HOOK. In the guest each one is the file
 # /run/hvm/secrets/NAME, mode 0400, owned by the image's USER; export: true
 # also puts it in login shells and hvm exec as a variable. A value is at most
 # 64 KiB and all of them 1 MiB.
@@ -84,7 +84,7 @@ network:
 # /var/lib/hvm, /proc, /sys or /dev. A copy outside /run rests on a disk, not
 # on the tmpfs, until the secret or its path leaves this file. The owner,
 # default the image's USER, and the mode, default 0600, from 0400 to 0777,
-# need a path.
+# need a path, and no two secrets may give the same path.
 secrets:
   - name: GITHUB_TOKEN    # no source: hvm.secrets.yaml, else $GITHUB_TOKEN
     export: true

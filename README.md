@@ -259,10 +259,9 @@ each `hvm rebuild` since the root disk is fresh, until a start has run all
 of its commands with exit status 0; a clone or a restore takes the
 snapshot's `hooks` and whether `on_create` was pending. A resume runs a
 pending `on_create` only, never `on_start`, since what it started is still
-running. Before each
-command `hvm start` prints a marker line, and the command's output follows
-as it arrives; output that does not end in a newline gets one, so each
-marker starts a line of its own:
+running. Before each command `hvm start` prints a marker line, and the
+command's output follows as it arrives; output that does not end in a
+newline gets one, so each marker starts a line of its own:
 
 ```
 hvm: on_create 1/2: GIT_SSH_COMMAND='ssh -o StrictHostKeyChecking=accept-new' git clone git@github.com:acme/app ~/app
@@ -323,16 +322,16 @@ secrets:
 ```
 
 A name is letters, digits and `_`, not starting with a digit, at most 64
-bytes; `PATH`, `HOME`, `USER`, `LANG`, `TERM` and `HVM_WORKSPACE` are
-reserved. `export: true` makes the secret a variable in the guest as well
-as a file. An entry may carry one source, `env`, `file` or `command`, as
-the default for everyone who uses the YAML. Where each value comes from on
-your machine goes in `hvm.secrets.yaml` next to `hvm.yaml`, or in the file
-`--secrets FILE` names: a mapping from name to exactly one source. `env`
-reads a variable; `file` takes a file's bytes, `~` expanded and a relative
-path resolved against the YAML's directory; `command` runs `sh -c` in
-`hvm.yaml`'s directory and takes its output minus one trailing newline;
-`value` is the value itself, allowed in this file only.
+bytes; `PATH`, `HOME`, `USER`, `LANG`, `TERM`, `HVM_WORKSPACE` and
+`HVM_HOOK` are reserved. `export: true` makes the secret a variable in the
+guest as well as a file. An entry may carry one source, `env`, `file` or
+`command`, as the default for everyone who uses the YAML. Where each value
+comes from on your machine goes in `hvm.secrets.yaml` next to `hvm.yaml`,
+or in the file `--secrets FILE` names: a mapping from name to exactly one
+source. `env` reads a variable; `file` takes a file's bytes, `~` expanded
+and a relative path resolved against the YAML's directory; `command` runs
+`sh -c` in `hvm.yaml`'s directory and takes its output minus one trailing
+newline; `value` is the value itself, allowed in this file only.
 
 ```yaml
 # hvm.secrets.yaml
@@ -406,22 +405,25 @@ must not lie under `/run/hvm`, `/var/lib/hvm`, `/proc`, `/sys` or `/dev`.
 `owner` names the guest user that owns the copy, the default user unless
 given, and `mode` its permissions, `0600` unless given, from `0400` to
 `0777`; both need `path`. Missing parent directories are made with mode
-0700 for the owner. An owner the guest does not have fails the start with
+0700 for the owner. Two entries may not give the same path, refused as
+`secrets[1].path: duplicate of secrets[0]`; paths are compared as written,
+so `~/a` and `/root/a` do not collide, as the CLI does not know the guest's
+homes. An owner the guest does not have fails the start with
 `agent: setup failed: secret git_ssh_key: owner alice: unknown user`, and a
 delivery by `hvm secrets` with
 `secrets stored; delivery failed: secret git_ssh_key: owner alice: unknown user; they apply at the next start`.
-When
-a secret leaves the set or its path changes, the next start or delivery
-removes the old copy if it is still a regular file; the agent keeps its
+When a secret leaves the set or its path changes, the next start or
+delivery removes the old copy if it is still a regular file, and one that
+could not be removed is tried again at the one after; the agent keeps its
 list of the copies it wrote in `/var/lib/hvm/paths`. The trade-off is the
-tmpfs: a copy outside `/run` rests in plaintext on the root disk, or on
-the data disk under its mount, and so in any snapshot taken meanwhile,
-until it is removed; a path under `/run` keeps it in memory. The agent
-writes the copy as root through a fresh file renamed into place, so a
-symlink at the path itself is replaced, never followed, while a symlinked
-parent directory is followed, so a copy given to another user lands where
-that user's links point. `optional`, `path`, `owner` and `mode` belong in
-`hvm.yaml` only; `hvm.secrets.yaml` gives sources and nothing else.
+tmpfs: a copy outside `/run` rests in plaintext on the root disk, or on the
+data disk under its mount, and so in any snapshot taken meanwhile, until it
+is removed; a path under `/run` keeps it in memory. The agent writes the
+copy as root through a fresh file renamed into place, so a symlink at the
+path itself is replaced, never followed, while a symlinked parent directory
+is followed, so a copy given to another user lands where that user's links
+point. `optional`, `path`, `owner` and `mode` belong in `hvm.yaml` only;
+`hvm.secrets.yaml` gives sources and nothing else.
 
 ## Suspend and resume
 
@@ -509,8 +511,8 @@ hvm context add box ssh://me@box      # --user NAME makes every hvm ssh through 
 hvm context use box
 ```
 
-That is the whole setup: every `hvm` command then runs against `box`'s
-hvmd through the system `ssh`, with your `~/.ssh/config`, keys, agent and
+That is the whole setup: every `hvm` command then runs against `box`'s hvmd
+through the system `ssh`, with your `~/.ssh/config`, keys, agent and
 `known_hosts`; `hvm exec -t`, `hvm ssh`, `hvm forward` and `hvm ssh-config`
 included. You see and manage the workspaces of the account the URL logs in
 as. The `curl` to a guest address works on the host only. Contexts live in
@@ -518,10 +520,11 @@ as. The `curl` to a guest address works on the host only. Contexts live in
 jump hosts and anything else belong in `~/.ssh/config` under a host alias.
 Download or rebuild the laptop's `hvm` whenever the host is upgraded: the
 CLI and hvmd must come from the same release. Nothing checks the versions,
-so a mismatch fails in ways that do not name it; an `hvm` newer than hvmd,
-for one, fails even a successful `hvm start` or `hvm secrets` with
-`hvm: start: stream ended without a result`, or `secrets:` in place of
-`start:`.
+so a mismatch fails in ways that do not name it, or does not fail at all;
+an `hvm` newer than hvmd, for one, fails even a successful `hvm start` or
+`hvm secrets` with `hvm: start: stream ended without a result`, or
+`secrets:` in place of `start:`, while one older than hvmd exits 0 from
+`hvm start` without reporting the hooks, even one that failed.
 
 Each command opens one ssh session, which runs `hvm dial-stdio` on the
 host. To pay the handshake once, let later commands reuse the first
