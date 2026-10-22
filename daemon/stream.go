@@ -13,11 +13,12 @@ import (
 // has arrived without a newline it is sent as a line of its own.
 const maxLogLine = 64 << 10
 
-// lineWriter streams a create request's build output as NDJSON: one
-// api.CreateEvent with Log set per line, then a final event from finish. The
-// response header (status 200, application/x-ndjson) is written on the first
-// byte of output, so a request that fails before any output can still be
-// answered with an error status. It is safe for concurrent use.
+// lineWriter streams the output of a build, a start or a secrets request,
+// the build commands' or the hooks', as NDJSON: one api.CreateEvent with Log
+// set per line, then a final event from finish. The response header (status
+// 200, application/x-ndjson) is written on the first byte of output, so a
+// request that fails before any output can still be answered with an error
+// status. It is safe for concurrent use.
 type lineWriter struct {
 	mu      sync.Mutex
 	w       http.ResponseWriter
@@ -36,7 +37,7 @@ func newLineWriter(w http.ResponseWriter) *lineWriter {
 
 // Write sends each complete line of output as a log event and keeps the rest
 // for the next Write. It never fails: a client that went away cancels the
-// request's context, which is what ends the build.
+// request's context, which is what ends the build or the hook.
 func (l *lineWriter) Write(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil

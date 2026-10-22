@@ -30,7 +30,7 @@ func vmDirs(t *testing.T, f *fixture) []string {
 func (f *fixture) startStopped(t *testing.T, owner int, name string) api.Workspace {
 	t.Helper()
 	f.r.show = []string{showActive}
-	w, err := f.m.Start(ctx, owner, name)
+	w, err := f.m.Start(ctx, owner, name, io.Discard)
 	require.NoError(t, err)
 	require.Equal(t, store.StateRunning, w.State)
 	return w
@@ -205,4 +205,26 @@ func TestCloneOutlivesSource(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, store.StateStopped, got.State)
 	assertSameDisk(t, f.snapshotPath(t, 1000, "clean", "rootfs.ext4"), filepath.Join(f.data, "vms", got.ID, "rootfs.ext4"))
+}
+
+func TestCloneTakesHooksAndCreatePending(t *testing.T) {
+	f := newFixture(t)
+	hooks := api.Hooks{OnCreate: []string{"make setup"}, OnStart: []string{"make serve"}}
+	src, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo", Hooks: hooks}, contextTar(t), io.Discard)
+	require.NoError(t, err)
+	f.snapshotOf(t, src, "pending")
+	require.NoError(t, f.st.SetCreatePending(ctx, src.ID, false))
+	f.snapshotOf(t, src, "done")
+
+	got, err := f.m.Clone(ctx, 1000, "pending", "demo2")
+	require.NoError(t, err)
+	assert.Equal(t, hooks, got.Hooks)
+	assert.True(t, got.CreatePending)
+	assert.True(t, storeRow(t, f, got.ID).CreatePending)
+
+	got, err = f.m.Clone(ctx, 1000, "done", "demo3")
+	require.NoError(t, err)
+	assert.Equal(t, hooks, storeRow(t, f, got.ID).Hooks)
+	assert.False(t, got.CreatePending, "the clone's root disk already ran on_create")
+	assert.False(t, storeRow(t, f, got.ID).CreatePending)
 }

@@ -189,7 +189,7 @@ func TestTakeSnapshotWithDataDisk(t *testing.T) {
 	f := newFixtureWithRecorder(t, fcapitest.NewMachine(t))
 	f.createWithData(t, 1000, "demo", "/home", 3)
 	f.r.show = []string{showActive}
-	w, err := f.m.Start(ctx, 1000, "demo")
+	w, err := f.m.Start(ctx, 1000, "demo", io.Discard)
 	require.NoError(t, err)
 
 	got := f.snapshotOf(t, w, "clean")
@@ -453,4 +453,23 @@ func TestRemoveWorkspaceKeepsSnapshots(t *testing.T) {
 	assert.Equal(t, "demo", rows[0].Source)
 	assert.FileExists(t, root)
 	assert.FileExists(t, f.snapshotPath(t, 1000, "clean", "ssh_host_ed25519_key.pub"))
+}
+
+func TestTakeSnapshotRecordsHooksAndCreatePending(t *testing.T) {
+	f := newFixture(t)
+	hooks := api.Hooks{OnCreate: []string{"make setup"}, OnSecrets: []string{"reload"}}
+	w, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo", Hooks: hooks}, contextTar(t), io.Discard)
+	require.NoError(t, err)
+	f.snapshotOf(t, w, "pending")
+	sn, err := f.st.GetSnapshot(ctx, 1000, "pending")
+	require.NoError(t, err)
+	assert.Equal(t, hooks, sn.Hooks)
+	assert.True(t, sn.CreatePending)
+
+	require.NoError(t, f.st.SetCreatePending(ctx, w.ID, false))
+	f.snapshotOf(t, w, "done")
+	sn, err = f.st.GetSnapshot(ctx, 1000, "done")
+	require.NoError(t, err)
+	assert.Equal(t, hooks, sn.Hooks)
+	assert.False(t, sn.CreatePending)
 }

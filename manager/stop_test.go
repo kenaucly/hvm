@@ -2,6 +2,7 @@ package manager_test
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -24,7 +25,7 @@ func (f *fixture) running(t *testing.T, owner int, name string) api.Workspace {
 	t.Helper()
 	f.create(t, owner, name)
 	f.r.show = []string{showActive}
-	w, err := f.m.Start(ctx, owner, name)
+	w, err := f.m.Start(ctx, owner, name, io.Discard)
 	require.NoError(t, err)
 	require.Equal(t, "running", w.State)
 	return w

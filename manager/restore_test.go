@@ -1,6 +1,7 @@
 package manager_test
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -82,7 +83,7 @@ func TestRestoreReplacesDisksAndSpec(t *testing.T) {
 		VCPUs: 4, MemoryMiB: 4096, DiskGiB: 12, DNS: []string{"9.9.9.9"},
 		DataMount: "/home", DataGiB: 4, DefaultUser: "other",
 	}))
-	_, err := f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "LATER", Value: []byte("v")}})
+	_, err := f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "LATER", Value: []byte("v")}}, io.Discard)
 	require.NoError(t, err)
 
 	got, err := f.m.Restore(ctx, 1000, "demo", "clean")
@@ -277,4 +278,31 @@ func TestRestoreRemovesStaleTemporaries(t *testing.T) {
 	assertSameDisk(t, f.snapshotPath(t, 1000, "clean", "rootfs.ext4"), filepath.Join(dir, "rootfs.ext4"))
 	assertSameDisk(t, f.snapshotPath(t, 1000, "clean", "data.ext4"), filepath.Join(dir, "data.ext4"))
 	assertSameKeys(t, f, 1000, "clean", dir)
+}
+
+func TestRestoreTakesHooksAndCreatePending(t *testing.T) {
+	f := newFixture(t)
+	hooks := api.Hooks{OnCreate: []string{"make setup"}, OnStart: []string{"make serve"}}
+	src, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "src", Hooks: hooks}, contextTar(t), io.Discard)
+	require.NoError(t, err)
+	require.NoError(t, f.st.SetCreatePending(ctx, src.ID, false))
+	f.snapshotOf(t, src, "done")
+	require.NoError(t, f.st.SetCreatePending(ctx, src.ID, true))
+	f.snapshotOf(t, src, "pending")
+
+	w, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo", Hooks: api.Hooks{OnSecrets: []string{"other"}}}, contextTar(t), io.Discard)
+	require.NoError(t, err)
+	require.True(t, w.CreatePending)
+	got, err := f.m.Restore(ctx, 1000, "demo", "done")
+	require.NoError(t, err)
+	assert.Equal(t, hooks, got.Hooks)
+	assert.False(t, got.CreatePending)
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, hooks, row.Hooks)
+	assert.False(t, row.CreatePending)
+
+	got, err = f.m.Restore(ctx, 1000, "demo", "pending")
+	require.NoError(t, err)
+	assert.True(t, got.CreatePending)
+	assert.True(t, storeRow(t, f, w.ID).CreatePending)
 }

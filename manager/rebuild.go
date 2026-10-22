@@ -22,7 +22,8 @@ import (
 // empty in the new root disk. A workspace whose row has a data disk but
 // whose data.ext4 is missing, as a create interrupted after its row was
 // written leaves it, has the disk created and seeded too. The host key is
-// kept, or generated when the workspace has none.
+// kept, or generated when the workspace has none. The hooks are cs's, and
+// on_create is pending again for the new root disk.
 //
 // A suspended workspace fails with ErrState as "workspace is suspended; run
 // hvm stop first", a workspace in any other state with ErrState; one whose
@@ -115,7 +116,11 @@ func (m *Manager) Rebuild(ctx context.Context, ownerUID int, name string, cs api
 		if err := m.commit(dir, res); err != nil {
 			return err
 		}
-		return m.st.UpdateSpec(bg, w.ID, u)
+		if err := m.st.UpdateSpec(bg, w.ID, u); err != nil {
+			return err
+		}
+		// The new root disk has yet to run on_create.
+		return m.st.SetCreatePending(bg, w.ID, true)
 	}()
 	if err != nil {
 		return api.Workspace{}, err
@@ -159,6 +164,7 @@ func planUpdate(w store.Workspace, sp spec.Workspace) (u store.SpecUpdate, seed 
 		DiskGiB:     sp.Resources.DiskGiB,
 		DNS:         sp.Network.DNS,
 		DefaultUser: w.DefaultUser,
+		Hooks:       sp.Hooks,
 	}
 	switch {
 	case sp.Data == nil && hasData(w):
@@ -188,7 +194,7 @@ func needsGrow(path string, gib int, key string) (bool, error) {
 // specUpdateOf is the SpecUpdate that writes w's own spec back.
 func specUpdateOf(w store.Workspace) store.SpecUpdate {
 	return store.SpecUpdate{VCPUs: w.VCPUs, MemoryMiB: w.MemoryMiB, DiskGiB: w.DiskGiB, DNS: w.DNS,
-		DataMount: w.DataMount, DataGiB: w.DataGiB, DefaultUser: w.DefaultUser}
+		DataMount: w.DataMount, DataGiB: w.DataGiB, DefaultUser: w.DefaultUser, Hooks: w.Hooks}
 }
 
 // reserve checks w updated by u against the owner's quota and writes u, both

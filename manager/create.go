@@ -24,7 +24,8 @@ import (
 // buildCtx and registers it stopped, recording the image's default user. The
 // output of the build commands goes to log, and nothing else does. With
 // cs.Data, the workspace also gets a data disk seeded from the image's
-// directory at its mount path; cs.Secrets are stored with the record. An
+// directory at its mount path; cs.Secrets are stored with the record, and
+// cs.Hooks with on_create pending, for the first start to run. An
 // invalid spec, secret list, build context or Dockerfile,
 // or a data mount path that is not a directory in the image, fails with an
 // error wrapping ErrInvalid; a disk too small for its contents with
@@ -56,6 +57,9 @@ func (m *Manager) Create(ctx context.Context, ownerUID int, cs api.CreateSpec, b
 		ImageTag:           "hvm/" + strconv.Itoa(ownerUID) + "/" + sp.Name,
 		FirecrackerVersion: m.cfg.FirecrackerVersion,
 		KernelPath:         m.cfg.Kernel,
+		Hooks:              sp.Hooks,
+		// The new root disk has yet to run on_create.
+		CreatePending: true,
 	}
 	if sp.Data != nil {
 		row.DataMount, row.DataGiB = sp.Data.Mount, sp.Data.SizeGiB
@@ -95,6 +99,7 @@ func specFromCreate(cs api.CreateSpec) (spec.Workspace, error) {
 		Name:    cs.Name,
 		Build:   spec.Build{Dockerfile: cs.Dockerfile},
 		Network: spec.Network{DNS: cs.Network.DNS},
+		Hooks:   cs.Hooks,
 	}
 	if cs.Data != nil {
 		sp.Data = &spec.Data{Mount: cs.Data.Mount}

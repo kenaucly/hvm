@@ -148,7 +148,7 @@ func TestSuspendRefusesQuotaBeforeTouching(t *testing.T) {
 	_, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo", Resources: api.Resources{MemoryMiB: api.Int(2048)}}, contextTar(t), io.Discard)
 	require.NoError(t, err)
 	f.r.show = []string{showActive}
-	w, err := f.m.Start(ctx, 1000, "demo")
+	w, err := f.m.Start(ctx, 1000, "demo", io.Discard)
 	require.NoError(t, err)
 	requests := len(f.agent.Requests())
 
@@ -339,7 +339,7 @@ func TestSuspendDataDiskPath(t *testing.T) {
 	f := newFixture(t)
 	f.createWithData(t, 1000, "demo", "/home", 20)
 	f.r.show = []string{showActive}
-	w, err := f.m.Start(ctx, 1000, "demo")
+	w, err := f.m.Start(ctx, 1000, "demo", io.Discard)
 	require.NoError(t, err)
 	f.suspend(t, w)
 	freezes := f.agent.Freezes()

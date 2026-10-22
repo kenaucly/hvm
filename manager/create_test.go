@@ -563,3 +563,17 @@ func TestCreateProvisioningFailureNamesHVMLine(t *testing.T) {
 	assert.ErrorIs(t, err, store.ErrNotFound)
 	assert.Contains(t, f.r.calls(), "docker rmi hvm/1000/demo:user")
 }
+
+func TestCreateRefusesHooksOverLimit(t *testing.T) {
+	f := newFixture(t)
+	cmds := make([]string, 65)
+	for i := range cmds {
+		cmds[i] = "true"
+	}
+	_, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo", Hooks: api.Hooks{OnStart: cmds}}, contextTar(t), io.Discard)
+	require.ErrorIs(t, err, ErrInvalid)
+	assert.EqualError(t, err, "invalid request: hooks.on_start: 65 commands is over the limit of 64")
+	assert.Empty(t, f.r.calls(), "nothing is built")
+	rows, _ := f.st.List(ctx, 0, true)
+	assert.Empty(t, rows)
+}

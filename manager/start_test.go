@@ -34,7 +34,7 @@ func TestStartHappyPath(t *testing.T) {
 	f := newFixture(t)
 	w := f.create(t, 1000, "demo")
 	f.r.show = []string{showActive}
-	got, err := f.m.Start(ctx, 1000, "demo")
+	got, err := f.m.Start(ctx, 1000, "demo", io.Discard)
 	require.NoError(t, err)
 	assert.Equal(t, "running", got.State)
 	assert.Empty(t, got.LastError)
@@ -82,7 +82,7 @@ func TestStartWaitsForLateAgent(t *testing.T) {
 	f.withAgent(t, late)
 	f.create(t, 1000, "demo")
 	f.r.show = []string{showActive}
-	got, err := f.m.Start(ctx, 1000, "demo")
+	got, err := f.m.Start(ctx, 1000, "demo", io.Discard)
 	require.NoError(t, err)
 	assert.Equal(t, "running", got.State)
 	assert.GreaterOrEqual(t, late.Connections(), 3)
@@ -95,7 +95,7 @@ func TestStartFailsWhenAgentNeverAnswers(t *testing.T) {
 	w := f.create(t, 1000, "demo")
 	f.r.show = []string{showActive}
 	f.r.afterKill = showKilled
-	_, err := f.m.Start(ctx, 1000, "demo")
+	_, err := f.m.Start(ctx, 1000, "demo", io.Discard)
 	require.EqualError(t, err, "agent: guest agent did not answer within 500ms")
 	row, _ := f.st.GetByID(ctx, w.ID)
 	assert.Equal(t, "stopped", row.State)
@@ -112,7 +112,7 @@ func TestStartLogsLastProbeErrorWhenAgentNeverAnswers(t *testing.T) {
 	f.r.show = []string{showActive}
 	f.r.afterKill = showKilled
 	logs := captureLog(t)
-	_, err := f.m.Start(ctx, 1000, "demo")
+	_, err := f.m.Start(ctx, 1000, "demo", io.Discard)
 	require.EqualError(t, err, "agent: guest agent did not answer within 500ms")
 	out := logs.String()
 	assert.Contains(t, out, `level=WARN msg="agent: readiness probe failed" workspace=`+w.ID+` err=`)
@@ -133,7 +133,7 @@ func TestStartFailsWhenSSHDNeverAnswers(t *testing.T) {
 	f.r.show = []string{showActive}
 	f.r.afterKill = showKilled
 	logs := captureLog(t)
-	_, err := f.m.Start(ctx, 1000, "demo")
+	_, err := f.m.Start(ctx, 1000, "demo", io.Discard)
 	require.EqualError(t, err, "agent: sshd did not answer within 500ms")
 	row, _ := f.st.GetByID(ctx, w.ID)
 	assert.Equal(t, "stopped", row.State)
@@ -163,7 +163,7 @@ func TestStartWaitsForLateSSHD(t *testing.T) {
 	})))
 	f.create(t, 1000, "demo")
 	f.r.show = []string{showActive}
-	got, err := f.m.Start(ctx, 1000, "demo")
+	got, err := f.m.Start(ctx, 1000, "demo", io.Discard)
 	require.NoError(t, err)
 	assert.Equal(t, "running", got.State)
 	assert.GreaterOrEqual(t, connects.Load(), int32(3))
@@ -177,7 +177,7 @@ func TestStartFailsAtOnceOnProtocolMismatch(t *testing.T) {
 	f.r.show = []string{showActive}
 	f.r.afterKill = showKilled
 	start := time.Now()
-	_, err := f.m.Start(ctx, 1000, "demo")
+	_, err := f.m.Start(ctx, 1000, "demo", io.Discard)
 	require.EqualError(t, err, "agent: protocol 7 not supported; run hvm rebuild")
 	assert.Less(t, time.Since(start), 2*time.Second)
 	row, _ := f.st.GetByID(ctx, w.ID)
@@ -189,7 +189,7 @@ func TestStartAttachesAndMountsDataDisk(t *testing.T) {
 	f.withAgent(t, guesttest.Mounting(t, wire.Hello{Protocol: wire.Protocol}))
 	w := f.createWithData(t, 1000, "demo", "/home", 20)
 	f.r.show = []string{showActive}
-	_, err := f.m.Start(ctx, 1000, "demo")
+	_, err := f.m.Start(ctx, 1000, "demo", io.Discard)
 	require.NoError(t, err)
 	lines := f.rec.Lines()
 	assert.Contains(t, lines, "PUT /drives/data")
@@ -205,7 +205,7 @@ func TestStartWithoutDataDiskSendsEmptySetup(t *testing.T) {
 	f.withAgent(t, guesttest.Mounting(t, wire.Hello{Protocol: wire.Protocol}))
 	w := f.create(t, 1000, "demo")
 	f.r.show = []string{showActive}
-	_, err := f.m.Start(ctx, 1000, "demo")
+	_, err := f.m.Start(ctx, 1000, "demo", io.Discard)
 	require.NoError(t, err)
 	setups := f.agent.Setups()
 	require.Len(t, setups, 1, "a setup is sent at every start, mounts or not")
@@ -223,7 +223,7 @@ func TestStartFailsWhenSetupFails(t *testing.T) {
 	f.r.show = []string{showActive}
 	f.r.afterKill = showKilled
 	start := time.Now()
-	_, err := f.m.Start(ctx, 1000, "demo")
+	_, err := f.m.Start(ctx, 1000, "demo", io.Discard)
 	assert.EqualError(t, err, "agent: setup failed: mount /home: no such device")
 	assert.Less(t, time.Since(start), 2*time.Second, "a refused setup is not retried")
 	row := storeRow(t, f, w.ID)
@@ -239,7 +239,7 @@ func TestStartSetupHangIsNamed(t *testing.T) {
 	f.r.show = []string{showActive}
 	f.r.afterKill = showKilled
 	logs := captureLog(t)
-	_, err := f.m.Start(ctx, 1000, "demo")
+	_, err := f.m.Start(ctx, 1000, "demo", io.Discard)
 	assert.EqualError(t, err, "agent: setup did not answer within 300ms")
 	assert.Equal(t, store.StateStopped, storeRow(t, f, w.ID).State)
 	assert.Contains(t, logs.String(), `level=WARN msg="agent: setup request failed" workspace=`+w.ID)
@@ -251,7 +251,7 @@ func TestStartDeliversSecrets(t *testing.T) {
 	f.r.output("docker image inspect", "dev\n")
 	f.createWithSecrets(t, 1000, "demo", []api.Secret{{Name: "TOKEN", Export: true, Value: []byte("t")}})
 	f.r.show = []string{showActive}
-	got, err := f.m.Start(ctx, 1000, "demo")
+	got, err := f.m.Start(ctx, 1000, "demo", io.Discard)
 	require.NoError(t, err)
 	assert.Equal(t, []wire.Setup{{
 		Secrets:  []wire.Secret{{Name: "TOKEN", Export: true, Value: []byte("t")}},
@@ -292,7 +292,7 @@ func TestStartRetriesSetupUntilDone(t *testing.T) {
 	})))
 	f.createWithData(t, 1000, "demo", "/home", 20)
 	f.r.show = []string{showActive}
-	_, err := f.m.Start(ctx, 1000, "demo")
+	_, err := f.m.Start(ctx, 1000, "demo", io.Discard)
 	require.NoError(t, err)
 	assert.Equal(t, int32(3), setups.Load())
 }
@@ -304,7 +304,7 @@ func TestStartFailsWhenVMDiesWaitingForAgent(t *testing.T) {
 	w := f.create(t, 1000, "demo")
 	f.r.show = []string{showActive, showActive, showActive, showFailed1} // active through launch and the API wait, then dead
 	start := time.Now()
-	_, err := f.m.Start(ctx, 1000, "demo")
+	_, err := f.m.Start(ctx, 1000, "demo", io.Discard)
 	require.ErrorContains(t, err, "agent: unit exited: exit-code, exit status 1")
 	assert.Less(t, time.Since(start), 3*time.Second)
 	row, _ := f.st.GetByID(ctx, w.ID)
@@ -321,7 +321,7 @@ func TestStartSilentAgentAfterConnectIsBounded(t *testing.T) {
 	f.r.show = []string{showActive}
 	f.r.afterKill = showKilled
 	start := time.Now()
-	_, err := f.m.Start(ctx, 1000, "demo")
+	_, err := f.m.Start(ctx, 1000, "demo", io.Discard)
 	require.EqualError(t, err, "agent: guest agent did not answer within 500ms")
 	assert.Less(t, time.Since(start), 2*time.Second)
 	row, _ := f.st.GetByID(ctx, w.ID)
@@ -332,7 +332,7 @@ func TestStartRefusesNonStopped(t *testing.T) {
 	f := newFixture(t)
 	w := f.create(t, 1000, "demo")
 	require.NoError(t, f.st.SetState(ctx, w.ID, store.StateRunning, ""))
-	_, err := f.m.Start(ctx, 1000, "demo")
+	_, err := f.m.Start(ctx, 1000, "demo", io.Discard)
 	assert.ErrorIs(t, err, ErrState)
 	assert.ErrorContains(t, err, "running")
 }
@@ -342,7 +342,7 @@ func TestStartRefusesWorkspaceWithoutHostKey(t *testing.T) {
 	w := f.create(t, 1000, "demo")
 	require.NoError(t, os.Remove(filepath.Join(f.data, "vms", w.ID, "ssh_host_ed25519_key.pub")))
 	before := len(f.r.calls())
-	_, err := f.m.Start(ctx, 1000, "demo")
+	_, err := f.m.Start(ctx, 1000, "demo", io.Discard)
 	require.ErrorIs(t, err, ErrState)
 	assert.EqualError(t, err, "wrong workspace state: workspace has no host key; run hvm rebuild")
 	row, _ := f.st.GetByID(ctx, w.ID)
@@ -356,7 +356,7 @@ func TestStartFailsAtNetwork(t *testing.T) {
 	f := newFixture(t)
 	w := f.create(t, 1000, "demo")
 	f.r.fail("ip tuntap add", errors.New("RTNETLINK answers: Operation not permitted"))
-	_, err := f.m.Start(ctx, 1000, "demo")
+	_, err := f.m.Start(ctx, 1000, "demo", io.Discard)
 	require.ErrorContains(t, err, "network: ")
 	row, _ := f.st.GetByID(ctx, w.ID)
 	assert.Equal(t, "stopped", row.State)
@@ -396,7 +396,7 @@ func TestStartRefusesJailOnAnotherFilesystem(t *testing.T) {
 	f.chroot = base
 	f.m = New(f.cfgWith(func(c *Config) { c.ChrootBase = base }), f.st)
 	w := f.create(t, 1000, "demo")
-	_, err := f.m.Start(ctx, 1000, "demo")
+	_, err := f.m.Start(ctx, 1000, "demo", io.Discard)
 	require.ErrorIs(t, err, vmm.ErrJailFilesystem)
 	assert.EqualError(t, err, jailFilesystemError)
 	row := storeRow(t, f, w.ID)
@@ -413,7 +413,7 @@ func TestStartResumeRefusesJailOnAnotherFilesystem(t *testing.T) {
 	n := len(f.r.calls())
 	f.chroot = base
 	f.m = New(f.cfgWith(func(c *Config) { c.ChrootBase = base }), f.st)
-	_, err := f.m.Start(ctx, 1000, "demo")
+	_, err := f.m.Start(ctx, 1000, "demo", io.Discard)
 	require.ErrorIs(t, err, vmm.ErrJailFilesystem)
 	assert.EqualError(t, err, jailFilesystemError)
 	row := storeRow(t, f, w.ID)
@@ -436,7 +436,7 @@ func TestStartFailsWhenUnitDiesBeforeReady(t *testing.T) {
 	w := f.create(t, 1000, "demo")
 	f.r.show = []string{showFailed1}
 	start := time.Now()
-	_, err := f.m.Start(ctx, 1000, "demo")
+	_, err := f.m.Start(ctx, 1000, "demo", io.Discard)
 	require.ErrorContains(t, err, "wait for api: unit exited: exit-code, exit status 1")
 	assert.Less(t, time.Since(start), 3*time.Second, "fails fast, not at the 5 s timeout")
 	row, _ := f.st.GetByID(ctx, w.ID)
@@ -457,7 +457,7 @@ func TestStartFailsWhenConfigureRejected(t *testing.T) {
 	w := f.create(t, 1000, "demo")
 	f.r.show = []string{showActive}
 	f.r.afterKill = showKilled
-	_, err := f.m.Start(ctx, 1000, "demo")
+	_, err := f.m.Start(ctx, 1000, "demo", io.Discard)
 	require.ErrorContains(t, err, "configure: ")
 	require.ErrorContains(t, err, "bad vcpu")
 	row, _ := f.st.GetByID(ctx, w.ID)
@@ -493,9 +493,9 @@ func TestStartWhileStartingIsBusy(t *testing.T) {
 	})
 	f.m = New(f.cfgWith(func(c *Config) { c.APISocket = func(*vmm.Jail) string { return f.rec.Socket } }), f.st)
 	done := make(chan error, 1)
-	go func() { _, err := f.m.Start(ctx, 1000, "demo"); done <- err }()
+	go func() { _, err := f.m.Start(ctx, 1000, "demo", io.Discard); done <- err }()
 	time.Sleep(100 * time.Millisecond)
-	_, err := f.m.Start(ctx, 1000, "demo")
+	_, err := f.m.Start(ctx, 1000, "demo", io.Discard)
 	assert.ErrorIs(t, err, ErrBusy)
 	_, err = f.m.Stop(ctx, 1000, "demo", time.Second)
 	assert.ErrorIs(t, err, ErrBusy)
@@ -515,7 +515,7 @@ func TestStartCompletesAfterClientCancel(t *testing.T) {
 	f := newFixtureWithRecorder(t, rec)
 	w := f.create(t, 1000, "demo")
 	f.r.show = []string{showActive}
-	got, err := f.m.Start(cctx, 1000, "demo")
+	got, err := f.m.Start(cctx, 1000, "demo", io.Discard)
 	require.NoError(t, err)
 	assert.Equal(t, "running", got.State)
 	assert.Empty(t, got.LastError)
@@ -532,7 +532,7 @@ func TestStartRotatesConsoleLog(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "console.log"), []byte("boot one\n"), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "console.log.1"), []byte("boot zero\n"), 0o600))
 	f.r.show = []string{showActive}
-	_, err := f.m.Start(ctx, 1000, "demo")
+	_, err := f.m.Start(ctx, 1000, "demo", io.Discard)
 	require.NoError(t, err)
 	prev, err := os.ReadFile(filepath.Join(dir, "console.log.1"))
 	require.NoError(t, err)
@@ -557,7 +557,7 @@ func TestStartFailsWhenConfigureHangs(t *testing.T) {
 	f.r.show = []string{showActive}
 	f.r.afterKill = showKilled
 	done := make(chan error, 1)
-	go func() { _, err := f.m.Start(ctx, 1000, "demo"); done <- err }()
+	go func() { _, err := f.m.Start(ctx, 1000, "demo", io.Discard); done <- err }()
 	var err error
 	select {
 	case err = <-done:
@@ -595,7 +595,7 @@ func TestStartRefusesStuckUnit(t *testing.T) {
 	w := f.stuck(t, 1000, "demo")
 	f.r.show = []string{showActive} // the old VM is still alive
 	before := len(f.r.calls())
-	_, err := f.m.Start(ctx, 1000, "demo")
+	_, err := f.m.Start(ctx, 1000, "demo", io.Discard)
 	require.ErrorIs(t, err, ErrStuck)
 	row, _ := f.st.GetByID(ctx, w.ID)
 	assert.Equal(t, "stopped", row.State)
@@ -610,7 +610,7 @@ func TestStartRefusesStuckUnitWithUnreadableStatus(t *testing.T) {
 	f := newFixture(t)
 	f.stuck(t, 1000, "demo")
 	f.r.fail("systemctl show", errors.New("Failed to connect to bus"))
-	_, err := f.m.Start(ctx, 1000, "demo")
+	_, err := f.m.Start(ctx, 1000, "demo", io.Discard)
 	require.ErrorIs(t, err, ErrStuck)
 	assert.ErrorContains(t, err, "Failed to connect to bus")
 	assert.NotContains(t, strings.Join(f.r.calls(), "\n"), "systemd-run hvm")
@@ -621,7 +621,7 @@ func TestStartReleasesStuckUnitOnceGone(t *testing.T) {
 	f.stuck(t, 1000, "demo")
 	f.r.show = []string{showKilled, showActive} // the old VM has died; the new one is active
 	before := len(f.r.calls())
-	got, err := f.m.Start(ctx, 1000, "demo")
+	got, err := f.m.Start(ctx, 1000, "demo", io.Discard)
 	require.NoError(t, err)
 	assert.Equal(t, "running", got.State)
 	assert.Empty(t, got.LastError)
@@ -638,7 +638,7 @@ func TestStartStuckBeforeHostKey(t *testing.T) {
 	w := f.stuck(t, 1000, "demo")
 	require.NoError(t, os.Remove(filepath.Join(f.data, "vms", w.ID, "ssh_host_ed25519_key.pub")))
 	f.r.show = []string{showActive}
-	_, err := f.m.Start(ctx, 1000, "demo")
+	_, err := f.m.Start(ctx, 1000, "demo", io.Discard)
 	require.ErrorIs(t, err, ErrStuck)
 	assert.NotErrorIs(t, err, ErrState)
 	assert.True(t, strings.HasPrefix(err.Error(), "start: "), err)
@@ -649,7 +649,7 @@ func TestStartMissingDataDisk(t *testing.T) {
 	w := f.createWithData(t, 1000, "demo", "/home", 10)
 	require.NoError(t, os.Remove(filepath.Join(f.data, "vms", w.ID, "data.ext4")))
 	n := len(f.r.calls())
-	_, err := f.m.Start(ctx, 1000, "demo")
+	_, err := f.m.Start(ctx, 1000, "demo", io.Discard)
 	require.ErrorIs(t, err, ErrState)
 	assert.Equal(t, "wrong workspace state: data disk is missing; run hvm rebuild", err.Error())
 	assert.NotContains(t, strings.Join(f.r.calls()[n:], "\n"), "systemd-run")
@@ -708,7 +708,7 @@ func TestStartResumesSuspended(t *testing.T) {
 	setups := len(f.agent.Setups())
 	f.r.show = []string{showActive}
 
-	got, err := f.m.Start(ctx, 1000, "demo")
+	got, err := f.m.Start(ctx, 1000, "demo", io.Discard)
 	require.NoError(t, err)
 	assert.Equal(t, "running", got.State)
 	assert.Empty(t, got.LastError)
@@ -754,7 +754,7 @@ func TestStartResumeOmitsClockRealtimeWithoutTSC(t *testing.T) {
 			n := len(f.rec.Lines())
 			f.r.show = []string{showActive}
 
-			_, err := f.m.Start(ctx, 1000, "demo")
+			_, err := f.m.Start(ctx, 1000, "demo", io.Discard)
 			require.NoError(t, err)
 			load := slices.Index(f.rec.Lines()[n:], "PUT /snapshot/load")
 			require.GreaterOrEqual(t, load, 0)
@@ -767,11 +767,11 @@ func TestStartResumeOmitsClockRealtimeWithoutTSC(t *testing.T) {
 func TestStartResumeDeliversSecretsStoredWhileSuspended(t *testing.T) {
 	f := newFixture(t)
 	f.suspended(t, 1000, "demo")
-	_, err := f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "TOKEN", Export: true, Value: []byte("t")}})
+	_, err := f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "TOKEN", Export: true, Value: []byte("t")}}, io.Discard)
 	require.NoError(t, err)
 	f.r.show = []string{showActive}
 
-	_, err = f.m.Start(ctx, 1000, "demo")
+	_, err = f.m.Start(ctx, 1000, "demo", io.Discard)
 	require.NoError(t, err)
 	setups := f.agent.Setups()
 	require.NotEmpty(t, setups)
@@ -784,7 +784,7 @@ func refusedResume(t *testing.T, f *fixture, w api.Workspace, msg string) {
 	t.Helper()
 	n := len(f.r.calls())
 	lines := len(f.rec.Lines())
-	_, err := f.m.Start(ctx, 1000, "demo")
+	_, err := f.m.Start(ctx, 1000, "demo", io.Discard)
 	require.ErrorIs(t, err, ErrState)
 	assert.EqualError(t, err, msg)
 	assert.Empty(t, f.r.calls()[n:], "nothing is touched")
@@ -827,7 +827,7 @@ func TestStartResumeLoadErrorStaysSuspended(t *testing.T) {
 	f.rec.Refuse("PUT /snapshot/load", 400, `{"fault_message":"bad snapshot"}`)
 	f.r.show = []string{showActive}
 
-	_, err := f.m.Start(ctx, 1000, "demo")
+	_, err := f.m.Start(ctx, 1000, "demo", io.Discard)
 	require.Error(t, err)
 	assert.True(t, strings.HasPrefix(err.Error(), "restore: "), err.Error())
 	assert.Contains(t, err.Error(), "bad snapshot")
@@ -852,7 +852,7 @@ func TestStartResumeThawErrorStops(t *testing.T) {
 	f.r.show = []string{showActive}
 
 	start := time.Now()
-	_, err := f.m.Start(ctx, 1000, "demo")
+	_, err := f.m.Start(ctx, 1000, "demo", io.Discard)
 	assert.EqualError(t, err, "agent: thaw failed: thaw /home: invalid argument")
 	assert.Less(t, time.Since(start), 2*time.Second, "a refused thaw is not retried")
 	row := storeRow(t, f, w.ID)
@@ -886,7 +886,7 @@ func TestStartResumeSSHDTimeoutStops(t *testing.T) {
 	})))
 	f.r.show = []string{showActive}
 
-	_, err := f.m.Start(ctx, 1000, "demo")
+	_, err := f.m.Start(ctx, 1000, "demo", io.Discard)
 	require.EqualError(t, err, "agent: sshd did not answer within 500ms")
 	row := storeRow(t, f, w.ID)
 	assert.Equal(t, store.StateStopped, row.State)
@@ -910,7 +910,7 @@ func TestStartResumeThawTimeoutNamesStage(t *testing.T) {
 	f.r.show = []string{showActive}
 	logs := captureLog(t)
 
-	_, err := f.m.Start(ctx, 1000, "demo")
+	_, err := f.m.Start(ctx, 1000, "demo", io.Discard)
 	require.EqualError(t, err, "agent: thaw did not answer within 500ms")
 	assert.Contains(t, logs.String(), `level=WARN msg="agent: thaw request failed" workspace=`+w.ID)
 	assert.Equal(t, store.StateStopped, storeRow(t, f, w.ID).State)
@@ -943,7 +943,7 @@ func TestStartResumeLoadTimeoutSpendsSnapshot(t *testing.T) {
 	f.r.show = []string{showActive}
 	logs := captureLog(t)
 
-	_, err := f.m.Start(ctx, 1000, "demo")
+	_, err := f.m.Start(ctx, 1000, "demo", io.Discard)
 	require.Error(t, err)
 	assert.True(t, strings.HasPrefix(err.Error(), "restore: "), err.Error())
 	assert.Contains(t, logs.String(), "spending the snapshot")
@@ -978,7 +978,7 @@ func TestStartResumeFailedSpendStoresOneLine(t *testing.T) {
 	})
 	f.r.show = []string{showActive}
 
-	_, err := f.m.Start(ctx, 1000, "demo")
+	_, err := f.m.Start(ctx, 1000, "demo", io.Discard)
 	require.Error(t, err)
 	assert.True(t, strings.HasPrefix(err.Error(), "restore: "), err.Error())
 	assert.Contains(t, err.Error(), "\nspend snapshot: ", "the returned error keeps both pieces")
@@ -1000,7 +1000,7 @@ func TestStartResumeLoadTimeoutNotStartedStaysSuspended(t *testing.T) {
 	f.r.show = []string{showActive}
 	logs := captureLog(t)
 
-	_, err := f.m.Start(ctx, 1000, "demo")
+	_, err := f.m.Start(ctx, 1000, "demo", io.Discard)
 	require.Error(t, err)
 	assert.True(t, strings.HasPrefix(err.Error(), "restore: "), err.Error())
 	assert.NotContains(t, err.Error(), "late", "the answer never arrived")
@@ -1023,7 +1023,7 @@ func TestStartBootClearsStaleSnapshotColumns(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(stray, "memory"), []byte("x"), 0o600))
 	f.r.show = []string{showActive}
 
-	got, err := f.m.Start(ctx, 1000, "demo")
+	got, err := f.m.Start(ctx, 1000, "demo", io.Discard)
 	require.NoError(t, err)
 	assert.Equal(t, "running", got.State)
 	row := storeRow(t, f, w.ID)
@@ -1043,7 +1043,7 @@ func TestStartResumeNetworkFailureStaysSuspended(t *testing.T) {
 	f.r.fail("ip tuntap add", errors.New("RTNETLINK answers: Operation not permitted"))
 	f.r.show = []string{showActive}
 
-	_, err := f.m.Start(ctx, 1000, "demo")
+	_, err := f.m.Start(ctx, 1000, "demo", io.Discard)
 	require.Error(t, err)
 	assert.True(t, strings.HasPrefix(err.Error(), "network: "), err.Error())
 	row := storeRow(t, f, w.ID)
@@ -1074,7 +1074,7 @@ func TestStartRefusesSuspendedWithoutDataDisk(t *testing.T) {
 	f := newFixture(t)
 	f.createWithData(t, 1000, "demo", "/home", 10)
 	f.r.show = []string{showActive}
-	w, err := f.m.Start(ctx, 1000, "demo")
+	w, err := f.m.Start(ctx, 1000, "demo", io.Discard)
 	require.NoError(t, err)
 	w = f.suspend(t, w)
 	require.NoError(t, os.Remove(filepath.Join(f.data, "vms", w.ID, "data.ext4")))

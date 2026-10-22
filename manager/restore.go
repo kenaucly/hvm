@@ -16,10 +16,11 @@ import (
 // Restore replaces ownerUID's stopped workspace name's disks with copies of
 // the owner's snapshot labelled label: the root disk, the data disk when the
 // snapshot has one, a data disk the snapshot lacks being removed. The row
-// takes the snapshot's disk sizes, data mount and default user and keeps its
-// own vCPUs, memory, DNS and secrets. The ssh host key pair is replaced with
-// the snapshot's like the disks, so the key hvm ssh expects is the one the
-// restored root disk carries.
+// takes the snapshot's disk sizes, data mount, default user, hooks and
+// whether on_create is pending, and keeps its own vCPUs, memory, DNS and
+// secrets. The ssh host key pair is replaced with the snapshot's like the
+// disks, so the key hvm ssh expects is the one the restored root disk
+// carries.
 //
 // A workspace in any state but stopped fails with ErrState as "workspace is
 // <state>; run hvm stop first"; one whose previous unit outlived its kill
@@ -62,7 +63,7 @@ func (m *Manager) Restore(ctx context.Context, ownerUID int, name, label string)
 	u := store.SpecUpdate{
 		VCPUs: w.VCPUs, MemoryMiB: w.MemoryMiB, DNS: w.DNS,
 		DiskGiB: sn.DiskGiB, DataMount: sn.DataMount, DataGiB: sn.DataGiB,
-		DefaultUser: sn.DefaultUser,
+		DefaultUser: sn.DefaultUser, Hooks: sn.Hooks,
 	}
 	if err := m.reserve(ctx, bg, w, u); err != nil {
 		return api.Workspace{}, err
@@ -70,6 +71,10 @@ func (m *Manager) Restore(ctx context.Context, ownerUID int, name, label string)
 	dir := m.dir(w.ID)
 	if err := replaceDisks(m.snapshotDir(sn.ID), dir, sn.DataMount != ""); err != nil {
 		return api.Workspace{}, m.writeBack(bg, w.ID, specUpdateOf(w), err)
+	}
+	// Whether on_create is pending goes with the root disk.
+	if err := m.st.SetCreatePending(bg, w.ID, sn.CreatePending); err != nil {
+		return api.Workspace{}, err
 	}
 	if sn.DataMount == "" {
 		if err := os.Remove(filepath.Join(dir, "data.ext4")); err != nil && !errors.Is(err, fs.ErrNotExist) {

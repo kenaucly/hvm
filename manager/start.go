@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -68,7 +69,15 @@ var agentReadyTimeout = 30 * time.Second
 // snapshot untouched; once the load succeeded, or failed in a way that may
 // have let the guest run, the snapshot is spent, and a failure ends as a
 // failed boot does.
-func (m *Manager) Start(ctx context.Context, ownerUID int, name string) (api.Workspace, error) {
+//
+// Once the workspace is running, still under its lock, the hooks run as
+// runHooks runs them, their marker lines and output going to log: a pending
+// on_create, then on_start unless the start resumed. The hooks take ctx: a
+// client that goes away terminates the command that runs. Start returns the
+// workspace as it is after the hooks. A hook error leaves it running with no
+// last error: a *HookError is returned as "<error>; workspace is running",
+// an interrupted or unreachable hook's error as runHook words it.
+func (m *Manager) Start(ctx context.Context, ownerUID int, name string, log io.Writer) (api.Workspace, error) {
 	unlock, err := m.lock(ownerUID, name)
 	if err != nil {
 		return api.Workspace{}, err
@@ -136,6 +145,20 @@ func (m *Manager) Start(ctx context.Context, ownerUID int, name string) (api.Wor
 	w, err = m.st.GetByID(bg, w.ID)
 	if err != nil {
 		return api.Workspace{}, err
+	}
+	herr := m.runHooks(ctx, w, log, resuming)
+	if w, err = m.st.GetByID(bg, w.ID); err != nil {
+		return api.Workspace{}, errors.Join(herr, err)
+	}
+	var he *HookError
+	switch {
+	case errors.As(herr, &he):
+		return m.toAPI(bg, w), fmt.Errorf("%w; workspace is running", herr)
+	case herr != nil:
+		if ctx.Err() != nil {
+			slog.Info("start: hook interrupted", "workspace", w.ID, "err", herr)
+		}
+		return m.toAPI(bg, w), herr
 	}
 	return m.toAPI(bg, w), nil
 }

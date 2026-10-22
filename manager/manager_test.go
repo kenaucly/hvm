@@ -368,3 +368,21 @@ func TestGetWithoutSecretsMarshalsEmptyList(t *testing.T) {
 	require.Len(t, list, 1)
 	assert.NotNil(t, list[0].Secrets)
 }
+
+func TestGetShowsHooksAndCreatePending(t *testing.T) {
+	f := newFixture(t)
+	hooks := api.Hooks{OnCreate: []string{"make setup"}, OnStart: []string{"make serve"}, OnSecrets: []string{"reload"}}
+	w, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo", Hooks: hooks}, contextTar(t), io.Discard)
+	require.NoError(t, err)
+	assert.Equal(t, hooks, w.Hooks)
+	assert.True(t, w.CreatePending)
+	require.NoError(t, f.st.SetCreatePending(ctx, w.ID, false))
+	got, err := f.m.Get(ctx, 1000, "demo")
+	require.NoError(t, err)
+	assert.Equal(t, hooks, got.Hooks)
+	assert.False(t, got.CreatePending)
+	js, err := json.Marshal(got)
+	require.NoError(t, err)
+	assert.Contains(t, string(js), `"hooks":{"on_create":["make setup"],"on_start":["make serve"],"on_secrets":["reload"]}`)
+	assert.Contains(t, string(js), `"create_pending":false`)
+}

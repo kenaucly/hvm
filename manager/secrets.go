@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"slices"
 	"strconv"
@@ -30,7 +31,14 @@ import (
 // delivery failed: <message>; they apply at the next start", or, for an
 // agent of another protocol, as "secrets stored; the guest agent is too old
 // to take them; stop the workspace and run hvm rebuild".
-func (m *Manager) SetSecrets(ctx context.Context, ownerUID int, name string, list []api.Secret) (api.Workspace, error) {
+//
+// After a delivery to a running workspace, still under its lock, the
+// workspace's on_secrets hook runs as runHook runs it, taking ctx, its marker
+// lines and output going to log; a stopped or suspended workspace stores and
+// runs nothing. A *HookError is returned as "<error>; secrets delivered", an
+// interrupted or unreachable hook's error as runHook words it, each with the
+// workspace.
+func (m *Manager) SetSecrets(ctx context.Context, ownerUID int, name string, list []api.Secret, log io.Writer) (api.Workspace, error) {
 	rows, err := secretRows(list)
 	if err != nil {
 		return api.Workspace{}, err
@@ -61,11 +69,19 @@ func (m *Manager) SetSecrets(ctx context.Context, ownerUID int, name string, lis
 			return api.Workspace{}, &deliveryError{msg: msg, old: errors.Is(err, guest.ErrProtocol)}
 		}
 	}
+	var herr error
+	if w.State == store.StateRunning {
+		herr = m.runHook(ctx, w, hookOnSecrets, w.Hooks.OnSecrets, log)
+	}
 	w, err = m.st.GetByID(bg, w.ID)
 	if err != nil {
-		return api.Workspace{}, err
+		return api.Workspace{}, errors.Join(herr, err)
 	}
-	return m.toAPI(bg, w), nil
+	var he *HookError
+	if errors.As(herr, &he) {
+		return m.toAPI(bg, w), fmt.Errorf("%w; secrets delivered", herr)
+	}
+	return m.toAPI(bg, w), herr
 }
 
 // deliveryError is SetSecrets' error when the rows were replaced but the

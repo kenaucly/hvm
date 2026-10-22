@@ -288,7 +288,7 @@ func TestExecDuringStartIsStarting(t *testing.T) {
 	f.create(t, 1000, "demo")
 	f.r.show = []string{showActive}
 	done := make(chan error, 1)
-	go func() { _, err := f.m.Start(ctx, 1000, "demo"); done <- err }()
+	go func() { _, err := f.m.Start(ctx, 1000, "demo", io.Discard); done <- err }()
 	require.Eventually(t, func() bool {
 		w, err := f.m.Get(ctx, 1000, "demo")
 		return err == nil && w.State == "starting"

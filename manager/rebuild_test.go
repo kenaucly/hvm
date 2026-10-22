@@ -183,7 +183,7 @@ func TestRebuildRefusesRunningAndBusy(t *testing.T) {
 	f := newFixture(t)
 	f.create(t, 1000, "demo")
 	f.r.show = []string{showActive}
-	_, err := f.m.Start(ctx, 1000, "demo")
+	_, err := f.m.Start(ctx, 1000, "demo", io.Discard)
 	require.NoError(t, err)
 	_, err = f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo"}, contextTar(t), io.Discard)
 	assert.ErrorIs(t, err, ErrState)
@@ -258,7 +258,7 @@ func TestRebuildGeneratesMissingHostKey(t *testing.T) {
 	key := filepath.Join(f.data, "vms", w.ID, "ssh_host_ed25519_key")
 	require.NoError(t, os.Remove(key))
 	require.NoError(t, os.Remove(key+".pub"))
-	_, err := f.m.Start(ctx, 1000, "demo")
+	_, err := f.m.Start(ctx, 1000, "demo", io.Discard)
 	require.ErrorContains(t, err, "workspace has no host key")
 	got, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo"}, contextTar(t), io.Discard)
 	require.NoError(t, err)
@@ -266,7 +266,7 @@ func TestRebuildGeneratesMissingHostKey(t *testing.T) {
 	assert.FileExists(t, key+".pub")
 	assert.NotEmpty(t, got.HostKey)
 	f.r.show = []string{showActive}
-	started, err := f.m.Start(ctx, 1000, "demo")
+	started, err := f.m.Start(ctx, 1000, "demo", io.Discard)
 	require.NoError(t, err)
 	assert.Equal(t, "running", started.State)
 }
@@ -573,4 +573,18 @@ func TestRebuildRefusesSuspended(t *testing.T) {
 	assert.EqualError(t, err, "wrong workspace state: workspace is suspended; run hvm stop first")
 	assert.Empty(t, f.r.calls()[n:], "no docker buildx")
 	assert.Equal(t, store.StateSuspended, storeRow(t, f, w.ID).State)
+}
+
+func TestRebuildStoresHooksAndSetsCreatePending(t *testing.T) {
+	f := newFixture(t)
+	w := f.create(t, 1000, "demo")
+	require.NoError(t, f.st.SetCreatePending(ctx, w.ID, false))
+	hooks := api.Hooks{OnCreate: []string{"make setup"}, OnStart: []string{"make serve"}}
+	got, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Hooks: hooks}, contextTar(t), io.Discard)
+	require.NoError(t, err)
+	assert.Equal(t, hooks, got.Hooks)
+	assert.True(t, got.CreatePending, "a new root disk runs on_create again")
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, hooks, row.Hooks)
+	assert.True(t, row.CreatePending)
 }

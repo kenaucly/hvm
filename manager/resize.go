@@ -14,9 +14,9 @@ import (
 	"github.com/kenaucly/hvm/store"
 )
 
-// Resize applies cs's resources, dns and disk sizes to ownerUID's stopped
-// workspace name without a build, growing each disk whose filesystem is
-// smaller than the request, so a resize cut off halfway completes when run
+// Resize applies cs's resources, dns, disk sizes and hooks to ownerUID's
+// stopped workspace name without a build, growing each disk whose filesystem
+// is smaller than the request, so a resize cut off halfway completes when run
 // again. A suspended workspace fails with ErrState as "workspace is
 // suspended; run hvm stop first", a workspace in any other state with
 // ErrState; one whose previous unit outlived its kill and is still active
@@ -29,7 +29,8 @@ import (
 // spec matching the workspace, its filesystems at size, changes nothing. A
 // failed grow writes back what is on disk: a root disk grown before it keeps
 // its new size, the rest of the record is as it was. cs.Secrets is ignored:
-// secrets change through SetSecrets and Rebuild.
+// secrets change through SetSecrets and Rebuild. The root disk is kept, and
+// with it whether on_create is pending.
 func (m *Manager) Resize(ctx context.Context, ownerUID int, name string, cs api.CreateSpec) (api.Workspace, error) {
 	unlock, err := m.lock(ownerUID, name)
 	if err != nil {
@@ -83,7 +84,8 @@ func (m *Manager) Resize(ctx context.Context, ownerUID int, name string, cs api.
 		}
 	}
 	if !growRoot && !growData && u.VCPUs == w.VCPUs && u.MemoryMiB == w.MemoryMiB && u.DiskGiB == w.DiskGiB &&
-		slices.Equal(u.DNS, w.DNS) && u.DataMount == w.DataMount && u.DataGiB == w.DataGiB {
+		slices.Equal(u.DNS, w.DNS) && u.DataMount == w.DataMount && u.DataGiB == w.DataGiB &&
+		hooksEqual(u.Hooks, w.Hooks) {
 		return m.toAPI(ctx, w), nil
 	}
 	// Detach from the request: a client that goes away must not kill e2fsck

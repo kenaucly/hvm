@@ -3,6 +3,7 @@ package manager_test
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -88,7 +89,7 @@ func TestResizeRefusesShrinkRunningAndDroppedDisk(t *testing.T) {
 	assert.Len(t, f.r.calls(), n, "nothing ran")
 
 	f.r.show = []string{showActive}
-	_, err := f.m.Start(ctx, 1000, "demo")
+	_, err := f.m.Start(ctx, 1000, "demo", io.Discard)
 	require.NoError(t, err)
 	n = len(f.r.calls())
 	_, err = f.m.Resize(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Resources: res(4, 4096, 12), Data: &api.DataSpec{SizeGiB: api.Int(30)}})
@@ -325,4 +326,24 @@ func TestResizeRefusesSuspended(t *testing.T) {
 	row := storeRow(t, f, w.ID)
 	assert.Equal(t, store.StateSuspended, row.State)
 	assert.Equal(t, [3]int{w.VCPUs, w.MemoryMiB, w.DiskGiB}, [3]int{row.VCPUs, row.MemoryMiB, row.DiskGiB})
+}
+
+func TestResizeStoresHooks(t *testing.T) {
+	f := newFixture(t)
+	w, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo", Hooks: api.Hooks{OnStart: []string{"old"}}}, contextTar(t), io.Discard)
+	require.NoError(t, err)
+	require.NoError(t, f.st.SetCreatePending(ctx, w.ID, false))
+	hooks := api.Hooks{OnStart: []string{"new"}, OnSecrets: []string{"reload"}}
+	got, err := f.m.Resize(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Hooks: hooks})
+	require.NoError(t, err)
+	assert.Equal(t, hooks, got.Hooks, "new hooks alone are a change")
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, hooks, row.Hooks)
+	assert.False(t, row.CreatePending, "a resize keeps the root disk and its pending state")
+
+	// The same hooks, empty lists for absent ones, change nothing.
+	before := storeRow(t, f, w.ID)
+	_, err = f.m.Resize(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Hooks: api.Hooks{OnCreate: []string{}, OnStart: []string{"new"}, OnSecrets: []string{"reload"}}})
+	require.NoError(t, err)
+	assert.Equal(t, before, storeRow(t, f, w.ID), "the row was not written")
 }

@@ -1,0 +1,435 @@
+package manager_test
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"net"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/kenaucly/hvm/agent/wire"
+	"github.com/kenaucly/hvm/api"
+	"github.com/kenaucly/hvm/guest/guesttest"
+	. "github.com/kenaucly/hvm/manager"
+	"github.com/kenaucly/hvm/store"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// hookScript is how a hookAgent answers the Exec of one command: a Stdout
+// frame with out when it is not empty, then Exit with code, or, with hang,
+// nothing more until hvmd closes the connection.
+type hookScript struct {
+	out  string
+	code int
+	hang bool
+}
+
+// hookAgent is a fake agent for hook tests: it answers a Setup, a Freeze or
+// a Thaw with Done and a Connect with Connected, as guesttest.HoldOpen does,
+// so a start's probes succeed, and an Exec by the script of its command, the
+// last argument of its argv, recording the request.
+type hookAgent struct {
+	*guesttest.Server
+	scripts map[string]hookScript
+	// hung receives the command of a hanging Exec once hvmd closed its
+	// connection.
+	hung chan string
+
+	mu     sync.Mutex
+	execs  []wire.ExecRequest
+	refuse bool // close every connection after a Connect was answered
+	probed bool
+}
+
+// newHookAgent returns a hookAgent answering with scripts.
+func newHookAgent(t *testing.T, scripts map[string]hookScript) *hookAgent {
+	t.Helper()
+	a := &hookAgent{scripts: scripts, hung: make(chan string, 8)}
+	agent := guesttest.Agent(wire.Hello{Protocol: wire.Protocol, Version: "test"}, a.serve)
+	a.Server = guesttest.Listen(t, func(port uint32, conn net.Conn) {
+		a.mu.Lock()
+		refused := a.refuse && a.probed
+		a.mu.Unlock()
+		if refused {
+			return
+		}
+		agent(port, conn)
+	})
+	return a
+}
+
+// refuseAfterProbes makes a refuse every connection once a start's sshd
+// probe was answered, as an agent gone after the boot.
+func (a *hookAgent) refuseAfterProbes() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.refuse = true
+}
+
+func (a *hookAgent) serve(conn net.Conn) {
+	f, err := wire.NewDecoder(conn).Read()
+	if err != nil {
+		return
+	}
+	enc := wire.NewEncoder(conn)
+	switch f.Type {
+	case wire.TypeExec:
+		a.exec(conn, enc, f)
+		return
+	case wire.TypeSetup, wire.TypeFreeze, wire.TypeThaw:
+		if enc.Write(wire.Frame{Type: wire.TypeDone}) != nil {
+			return
+		}
+	case wire.TypeConnect:
+		a.mu.Lock()
+		a.probed = true
+		a.mu.Unlock()
+		if enc.Write(wire.Frame{Type: wire.TypeConnected}) != nil {
+			return
+		}
+	}
+	_, _ = io.Copy(io.Discard, conn)
+}
+
+// exec records the Exec f and answers it by its command's script, then reads
+// until hvmd closes the connection.
+func (a *hookAgent) exec(conn net.Conn, enc *wire.Encoder, f wire.Frame) {
+	var req wire.ExecRequest
+	if f.Unmarshal(&req) != nil || len(req.Argv) == 0 {
+		return
+	}
+	cmd := req.Argv[len(req.Argv)-1]
+	a.mu.Lock()
+	a.execs = append(a.execs, req)
+	sc := a.scripts[cmd]
+	a.mu.Unlock()
+	if sc.out != "" {
+		if enc.Write(wire.Frame{Type: wire.TypeStdout, Payload: []byte(sc.out)}) != nil {
+			return
+		}
+	}
+	if sc.hang {
+		_, _ = io.Copy(io.Discard, conn)
+		a.hung <- cmd
+		return
+	}
+	if enc.WriteJSON(wire.TypeExit, wire.Exit{Code: sc.code}) != nil {
+		return
+	}
+	_, _ = io.Copy(io.Discard, conn)
+}
+
+// script makes a answer the Exec of cmd with sc from now on.
+func (a *hookAgent) script(cmd string, sc hookScript) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.scripts[cmd] = sc
+}
+
+// Execs returns every Exec request received so far, in order.
+func (a *hookAgent) Execs() []wire.ExecRequest {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]wire.ExecRequest(nil), a.execs...)
+}
+
+// hooksOf returns the hook names of reqs, in order.
+func hooksOf(reqs []wire.ExecRequest) []string {
+	var names []string
+	for _, r := range reqs {
+		names = append(names, r.Hook)
+	}
+	return names
+}
+
+// createWithHooks is create with hooks, its image's default user dev.
+func (f *fixture) createWithHooks(t *testing.T, owner int, name string, hooks api.Hooks) api.Workspace {
+	t.Helper()
+	f.r.output("docker image inspect", "dev\n")
+	w, err := f.m.Create(ctx, owner, api.CreateSpec{Name: name, Hooks: hooks}, contextTar(t), io.Discard)
+	require.NoError(t, err)
+	return w
+}
+
+// startLogged starts owner's workspace name with its unit reported active
+// and returns the result and what the start wrote to its log.
+func (f *fixture) startLogged(t *testing.T, owner int, name string) (api.Workspace, string, error) {
+	t.Helper()
+	f.r.show = []string{showActive}
+	var log bytes.Buffer
+	w, err := f.m.Start(ctx, owner, name, &log)
+	return w, log.String(), err
+}
+
+// restart stops owner's running workspace name and starts it again, as
+// startLogged does.
+func (f *fixture) restart(t *testing.T, owner int, name string) (api.Workspace, string, error) {
+	t.Helper()
+	ShortenStopTimings(t, 50*time.Millisecond)
+	f.r.show = []string{showExited0}
+	_, err := f.m.Stop(ctx, owner, name, 0)
+	require.NoError(t, err)
+	return f.startLogged(t, owner, name)
+}
+
+func TestHookErrorText(t *testing.T) {
+	err := error(&HookError{Hook: "on_create", Index: 2, Count: 2, Code: 1})
+	assert.EqualError(t, err, "on_create 2/2 failed: exit status 1")
+	assert.ErrorIs(t, err, ErrHook)
+}
+
+func TestStartRunsCreateThenStartHooks(t *testing.T) {
+	f := newFixture(t)
+	a := newHookAgent(t, map[string]hookScript{"echo one": {out: "one\n"}, "echo two": {out: "two\n"}})
+	f.withAgent(t, a.Server)
+	w := f.createWithHooks(t, 1000, "demo", api.Hooks{OnCreate: []string{"echo one"}, OnStart: []string{"echo two"}})
+	assert.True(t, w.CreatePending)
+	assert.Equal(t, api.Hooks{OnCreate: []string{"echo one"}, OnStart: []string{"echo two"}}, w.Hooks)
+
+	got, log, err := f.startLogged(t, 1000, "demo")
+	require.NoError(t, err)
+	assert.Equal(t, "hvm: on_create 1/1: echo one\none\nhvm: on_start 1/1: echo two\ntwo\n", log)
+	assert.Equal(t, "running", got.State)
+	assert.False(t, got.CreatePending, "the workspace returned is the row after the hooks")
+	assert.Equal(t, []wire.ExecRequest{
+		{Argv: []string{"/bin/sh", "-c", "echo one"}, User: "dev", Hook: "on_create"},
+		{Argv: []string{"/bin/sh", "-c", "echo two"}, User: "dev", Hook: "on_start"},
+	}, a.Execs())
+	row := storeRow(t, f, w.ID)
+	assert.False(t, row.CreatePending)
+	assert.Equal(t, store.StateRunning, row.State)
+
+	_, log, err = f.restart(t, 1000, "demo")
+	require.NoError(t, err)
+	assert.Equal(t, "hvm: on_start 1/1: echo two\ntwo\n", log, "on_create runs once per root disk")
+	assert.Equal(t, []string{"on_create", "on_start", "on_start"}, hooksOf(a.Execs()))
+}
+
+func TestStartWithoutHooksClearsCreatePending(t *testing.T) {
+	f := newFixture(t)
+	w := f.create(t, 1000, "demo")
+	_, log, err := f.startLogged(t, 1000, "demo")
+	require.NoError(t, err)
+	assert.Empty(t, log)
+	assert.False(t, storeRow(t, f, w.ID).CreatePending)
+	assert.NotContains(t, f.agent.Requests(), wire.TypeExec)
+}
+
+func TestStartHookFailureLeavesRunning(t *testing.T) {
+	f := newFixture(t)
+	a := newHookAgent(t, map[string]hookScript{"true": {}, "false": {code: 1}})
+	f.withAgent(t, a.Server)
+	w := f.createWithHooks(t, 1000, "demo", api.Hooks{OnCreate: []string{"true", "false"}, OnStart: []string{"echo two"}})
+
+	got, log, err := f.startLogged(t, 1000, "demo")
+	require.EqualError(t, err, "on_create 2/2 failed: exit status 1; workspace is running")
+	assert.ErrorIs(t, err, ErrHook)
+	var he *HookError
+	require.ErrorAs(t, err, &he)
+	assert.Equal(t, HookError{Hook: "on_create", Index: 2, Count: 2, Code: 1}, *he)
+	assert.Equal(t, "hvm: on_create 1/2: true\nhvm: on_create 2/2: false\n", log)
+	assert.Equal(t, "running", got.State)
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, store.StateRunning, row.State)
+	assert.Empty(t, row.LastError, "the boot itself succeeded")
+	assert.True(t, row.CreatePending)
+	assert.Equal(t, []string{"on_create", "on_create"}, hooksOf(a.Execs()), "on_start does not run")
+
+	// A second start finds the workspace running; after a stop, the next
+	// start runs on_create again.
+	_, _, err = f.startLogged(t, 1000, "demo")
+	require.ErrorIs(t, err, ErrState)
+	_, log, err = f.restart(t, 1000, "demo")
+	require.ErrorIs(t, err, ErrHook)
+	assert.Equal(t, "hvm: on_create 1/2: true\nhvm: on_create 2/2: false\n", log)
+	assert.Len(t, a.Execs(), 4)
+}
+
+func TestStartHookOutputWithoutNewline(t *testing.T) {
+	f := newFixture(t)
+	a := newHookAgent(t, map[string]hookScript{"printf partial": {out: "partial"}, "printf tail": {out: "tail"}})
+	f.withAgent(t, a.Server)
+	f.createWithHooks(t, 1000, "demo", api.Hooks{OnCreate: []string{"printf partial"}, OnStart: []string{"printf tail"}})
+	_, log, err := f.startLogged(t, 1000, "demo")
+	require.NoError(t, err)
+	assert.Equal(t, "hvm: on_create 1/1: printf partial\npartial\nhvm: on_start 1/1: printf tail\ntail", log,
+		"a marker starts a line of its own; the last output is kept whole")
+}
+
+func TestStartHookInterrupted(t *testing.T) {
+	f := newFixture(t)
+	a := newHookAgent(t, map[string]hookScript{"sleep 300": {out: "waiting\n", hang: true}})
+	f.withAgent(t, a.Server)
+	w := f.createWithHooks(t, 1000, "demo", api.Hooks{OnCreate: []string{"sleep 300"}, OnStart: []string{"echo two"}})
+	f.r.show = []string{showActive}
+	cctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	type result struct {
+		w   api.Workspace
+		err error
+	}
+	done := make(chan result, 1)
+	var log lockedBuffer
+	logs := captureLog(t)
+	go func() {
+		got, err := f.m.Start(cctx, 1000, "demo", &log)
+		done <- result{got, err}
+	}()
+	require.Eventually(t, func() bool { return len(a.Execs()) == 1 }, 10*time.Second, 10*time.Millisecond)
+
+	// The lock is held through the hooks.
+	_, err := f.m.Stop(ctx, 1000, "demo", 0)
+	assert.ErrorIs(t, err, ErrBusy)
+	_, err = f.m.Suspend(ctx, 1000, "demo")
+	assert.ErrorIs(t, err, ErrBusy)
+	_, err = f.m.Exec(ctx, 1000, "demo", wire.ExecRequest{Argv: []string{"true"}})
+	assert.ErrorIs(t, err, ErrBusy)
+	_, err = f.m.Connect(ctx, 1000, "demo", 22)
+	assert.ErrorIs(t, err, ErrBusy)
+
+	cancel()
+	var res result
+	select {
+	case res = <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("start did not return after its context was cancelled")
+	}
+	require.Error(t, res.err)
+	assert.Contains(t, res.err.Error(), "on_create 1/1 interrupted")
+	assert.ErrorIs(t, res.err, context.Canceled)
+	assert.NotErrorIs(t, res.err, ErrHook)
+	assert.Equal(t, "hvm: on_create 1/1: sleep 300\nwaiting\n", log.String())
+	assert.Contains(t, logs.String(), `msg="start: hook interrupted" workspace=`+w.ID+` err="on_create 1/1 interrupted"`)
+	select {
+	case cmd := <-a.hung:
+		assert.Equal(t, "sleep 300", cmd, "the exec connection was closed")
+	case <-time.After(10 * time.Second):
+		t.Fatal("the exec connection was not closed")
+	}
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, store.StateRunning, row.State)
+	assert.Empty(t, row.LastError)
+	assert.True(t, row.CreatePending, "the next start reruns on_create")
+	assert.Equal(t, []string{"on_create"}, hooksOf(a.Execs()))
+
+	a.script("sleep 300", hookScript{})
+	_, out, err := f.restart(t, 1000, "demo")
+	require.NoError(t, err)
+	assert.Equal(t, "hvm: on_create 1/1: sleep 300\nhvm: on_start 1/1: echo two\n", out)
+	assert.False(t, storeRow(t, f, w.ID).CreatePending)
+}
+
+func TestStartHookUnreachable(t *testing.T) {
+	f := newFixture(t)
+	a := newHookAgent(t, nil)
+	f.withAgent(t, a.Server)
+	w := f.createWithHooks(t, 1000, "demo", api.Hooks{OnStart: []string{"echo two"}})
+	a.refuseAfterProbes()
+	got, log, err := f.startLogged(t, 1000, "demo")
+	require.Error(t, err)
+	assert.True(t, strings.HasPrefix(err.Error(), "on_start 1/1: guest unreachable: "), err.Error())
+	assert.ErrorIs(t, err, ErrGuest)
+	assert.NotErrorIs(t, err, ErrHook)
+	assert.Equal(t, "hvm: on_start 1/1: echo two\n", log)
+	assert.Equal(t, "running", got.State)
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, store.StateRunning, row.State)
+	assert.Empty(t, row.LastError)
+	assert.False(t, row.CreatePending, "an empty on_create still ends the pending state")
+}
+
+func TestStartNilLogIsDiscarded(t *testing.T) {
+	f := newFixture(t)
+	a := newHookAgent(t, map[string]hookScript{"echo one": {out: "one\n"}})
+	f.withAgent(t, a.Server)
+	f.createWithHooks(t, 1000, "demo", api.Hooks{OnCreate: []string{"echo one"}})
+	f.r.show = []string{showActive}
+	_, err := f.m.Start(ctx, 1000, "demo", nil)
+	require.NoError(t, err)
+	assert.Len(t, a.Execs(), 1)
+}
+
+func TestResumeRunsOnlyPendingCreate(t *testing.T) {
+	clocksource(t, "tsc\n")
+	f := newFixture(t)
+	a := newHookAgent(t, map[string]hookScript{"echo one": {out: "one\n"}, "echo two": {out: "two\n"}})
+	f.withAgent(t, a.Server)
+	w := f.createWithHooks(t, 1000, "demo", api.Hooks{OnCreate: []string{"echo one"}, OnStart: []string{"echo two"}})
+	_, _, err := f.startLogged(t, 1000, "demo")
+	require.NoError(t, err)
+	running, err := f.m.Get(ctx, 1000, "demo")
+	require.NoError(t, err)
+
+	// create_pending set, as a rebuild interrupted mid-hook would leave it.
+	require.NoError(t, f.st.SetCreatePending(ctx, w.ID, true))
+	f.suspend(t, running)
+	n := len(a.Execs())
+	_, log, err := f.startLogged(t, 1000, "demo")
+	require.NoError(t, err)
+	assert.Equal(t, "hvm: on_create 1/1: echo one\none\n", log, "a resume runs no on_start")
+	assert.Equal(t, []string{"on_create"}, hooksOf(a.Execs()[n:]))
+	assert.False(t, storeRow(t, f, w.ID).CreatePending)
+
+	f.suspend(t, running)
+	n = len(a.Execs())
+	_, log, err = f.startLogged(t, 1000, "demo")
+	require.NoError(t, err)
+	assert.Empty(t, log)
+	assert.Len(t, a.Execs(), n, "nothing runs")
+}
+
+func TestSetSecretsRunsHook(t *testing.T) {
+	f := newFixture(t)
+	a := newHookAgent(t, map[string]hookScript{"reload": {out: "reloaded\n"}, "fail": {out: "no\n", code: 1}})
+	f.withAgent(t, a.Server)
+	w := f.createWithHooks(t, 1000, "demo", api.Hooks{OnSecrets: []string{"reload"}})
+
+	var log bytes.Buffer
+	_, err := f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "TOKEN", Value: []byte("t")}}, &log)
+	require.NoError(t, err)
+	assert.Empty(t, log.String(), "a stopped workspace runs nothing")
+	assert.Empty(t, a.Execs())
+
+	_, _, err = f.startLogged(t, 1000, "demo")
+	require.NoError(t, err)
+	log.Reset()
+	got, err := f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "TOKEN", Value: []byte("t2")}}, &log)
+	require.NoError(t, err)
+	assert.Equal(t, "running", got.State)
+	assert.Equal(t, "hvm: on_secrets 1/1: reload\nreloaded\n", log.String())
+	assert.Equal(t, []wire.ExecRequest{{Argv: []string{"/bin/sh", "-c", "reload"}, User: "dev", Hook: "on_secrets"}}, a.Execs())
+
+	row := storeRow(t, f, w.ID)
+	require.NoError(t, f.st.UpdateSpec(ctx, w.ID, store.SpecUpdate{
+		VCPUs: row.VCPUs, MemoryMiB: row.MemoryMiB, DiskGiB: row.DiskGiB, DNS: row.DNS, DefaultUser: row.DefaultUser,
+		Hooks: api.Hooks{OnSecrets: []string{"fail"}},
+	}))
+	log.Reset()
+	got, err = f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "TOKEN", Value: []byte("t3")}}, &log)
+	require.EqualError(t, err, "on_secrets 1/1 failed: exit status 1; secrets delivered")
+	assert.ErrorIs(t, err, ErrHook)
+	assert.Equal(t, "running", got.State)
+	assert.Equal(t, "hvm: on_secrets 1/1: fail\nno\n", log.String())
+	assert.Equal(t, []store.Secret{{Name: "TOKEN", Value: []byte("t3")}}, secretRows(t, f, w.ID))
+}
+
+func TestSetSecretsHookUnreachable(t *testing.T) {
+	f := newFixture(t)
+	a := newHookAgent(t, nil)
+	f.withAgent(t, a.Server)
+	f.createWithHooks(t, 1000, "demo", api.Hooks{OnSecrets: []string{"reload"}})
+	_, _, err := f.startLogged(t, 1000, "demo")
+	require.NoError(t, err)
+	a.refuseAfterProbes()
+	// The delivery's Setup is refused too: the hook never runs.
+	_, err = f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "TOKEN", Value: []byte("t")}}, io.Discard)
+	require.ErrorIs(t, err, ErrGuest)
+	assert.True(t, strings.HasPrefix(err.Error(), "secrets stored; delivery failed: "), err.Error())
+	assert.Empty(t, a.Execs())
+	assert.False(t, errors.Is(err, ErrHook))
+}

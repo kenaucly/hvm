@@ -53,6 +53,9 @@ var (
 	ErrGuest = errors.New("guest unreachable")
 	// ErrPort reports a Connect for a port other than 22: "port 22 only".
 	ErrPort = errors.New("port 22 only")
+	// ErrHook reports that a hook command exited with a status other than
+	// 0; a *HookError wraps it.
+	ErrHook = errors.New("hook failed")
 )
 
 // Quota limits what one owner's workspaces may add up to, counted over all
@@ -195,8 +198,9 @@ func stateError(state string) error {
 // toAPI converts a store record to its API form, adding its network
 // addresses, unit name, the ssh host key line read from
 // <dir>/ssh_host_ed25519_key.pub, "" when the file is missing, and its
-// secrets without their values, an empty list when they cannot be read. An
-// empty default user is reported as "root".
+// secrets without their values, an empty list when they cannot be read, its
+// hooks and whether on_create is pending. An empty default user is reported
+// as "root".
 func (m *Manager) toAPI(ctx context.Context, w store.Workspace) api.Workspace {
 	out := api.Workspace{
 		ID: w.ID, Name: w.Name, OwnerUID: w.OwnerUID, Index: w.Idx,
@@ -205,8 +209,10 @@ func (m *Manager) toAPI(ctx context.Context, w store.Workspace) api.Workspace {
 		DataMount: w.DataMount, DataGiB: w.DataGiB,
 		ImageTag: w.ImageTag, FirecrackerVersion: w.FirecrackerVersion, KernelPath: w.KernelPath,
 		CreatedAt: w.CreatedAt, UpdatedAt: w.UpdatedAt,
-		Unit:        vmunit.UnitName(w.ID) + ".service",
-		DefaultUser: w.DefaultUser,
+		Unit:          vmunit.UnitName(w.ID) + ".service",
+		DefaultUser:   w.DefaultUser,
+		Hooks:         w.Hooks,
+		CreatePending: w.CreatePending,
 	}
 	if out.DefaultUser == "" {
 		out.DefaultUser = "root"

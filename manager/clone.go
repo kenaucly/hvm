@@ -14,7 +14,7 @@ import (
 
 // Clone makes ownerUID's workspace name from the owner's snapshot labelled
 // label and registers it stopped: its row takes the snapshot's spec, default
-// user and secrets, a network index and address of its own as any new
+// user, secrets, hooks and whether on_create is pending, a network index and address of its own as any new
 // workspace does, and the image tag, kernel and Firecracker version a create
 // records now; its directory gets copies of the snapshot's root disk, its
 // data disk when it has one and its ssh host key pair. The first start
@@ -54,6 +54,8 @@ func (m *Manager) Clone(ctx context.Context, ownerUID int, label, name string) (
 		ImageTag:           "hvm/" + strconv.Itoa(ownerUID) + "/" + name,
 		FirecrackerVersion: m.cfg.FirecrackerVersion,
 		KernelPath:         m.cfg.Kernel,
+		Hooks:              sn.Hooks,
+		CreatePending:      sn.CreatePending,
 	}, secrets)
 	if errors.Is(err, store.ErrExists) {
 		return api.Workspace{}, &nameError{name: name, err: err}
