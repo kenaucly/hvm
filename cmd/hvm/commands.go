@@ -64,7 +64,7 @@ func create(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.
 // resolved on this machine, and streams the build output to stdout.
 func rebuild(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.Writer) error {
 	w, err := buildFromSpec(ctx, ep, "rebuild", args, stdout, stderr, func(ctx context.Context, cs api.CreateSpec, buildCtx io.Reader, log io.Writer) (api.Workspace, error) {
-		return ep.client.Rebuild(ctx, cs.Name, cs, buildCtx, log)
+		return ep.client.Rebuild(ctx, cs.Name, cs, buildCtx, log, false)
 	})
 	if err != nil {
 		return err

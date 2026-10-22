@@ -263,7 +263,7 @@ func TestCreateStreams(t *testing.T) {
 
 func TestRebuildStreams(t *testing.T) {
 	testBuildStreams(t, "POST /v1/workspaces/demo/rebuild", func(c *Client, buildCtx io.Reader, log io.Writer) (api.Workspace, error) {
-		return c.Rebuild(ctx, "demo", api.CreateSpec{Name: "demo"}, buildCtx, log)
+		return c.Rebuild(ctx, "demo", api.CreateSpec{Name: "demo"}, buildCtx, log, false)
 	})
 }
 
@@ -275,7 +275,7 @@ func TestRebuildErrorLine(t *testing.T) {
 		io.WriteString(w, "{\"log\":\"x\"}\n{\"error\":\"build user image: exit status 1\"}\n")
 	})
 	var log bytes.Buffer
-	_, err := stub(t, mux).Rebuild(ctx, "demo", api.CreateSpec{Name: "demo"}, strings.NewReader("TAR"), &log)
+	_, err := stub(t, mux).Rebuild(ctx, "demo", api.CreateSpec{Name: "demo"}, strings.NewReader("TAR"), &log, false)
 	var e *Error
 	require.ErrorAs(t, err, &e)
 	assert.Equal(t, 200, e.Status)
@@ -333,7 +333,7 @@ func TestSetSecretsPutsJSON(t *testing.T) {
 	c := stub(t, mux)
 	c.Owner = "1000"
 	var log bytes.Buffer
-	w, err := c.SetSecrets(ctx, "demo", []api.Secret{{Name: "TOKEN", Export: true, Value: []byte("t")}}, &log)
+	w, _, err := c.SetSecrets(ctx, "demo", []api.Secret{{Name: "TOKEN", Export: true, Value: []byte("t")}}, &log)
 	require.NoError(t, err)
 	assert.Equal(t, api.Workspace{Name: "demo", State: "running", Secrets: []api.SecretInfo{{Name: "TOKEN", Export: true}}}, w)
 	assert.Equal(t, "1000", gotOwner)
@@ -350,7 +350,7 @@ func TestSetSecretsStreams(t *testing.T) {
 		io.WriteString(w, "{\"log\":\"hvm: on_secrets 1/1: true\"}\n{\"log\":\"done\"}\n{\"workspace\":{\"name\":\"demo\",\"state\":\"running\"}}\n")
 	})
 	var log bytes.Buffer
-	w, err := stub(t, mux).SetSecrets(ctx, "demo", []api.Secret{{Name: "KEY", Path: "~/.ssh/id_ed25519", Mode: "0600", Value: []byte("k")}}, &log)
+	w, _, err := stub(t, mux).SetSecrets(ctx, "demo", []api.Secret{{Name: "KEY", Path: "~/.ssh/id_ed25519", Mode: "0600", Value: []byte("k")}}, &log)
 	require.NoError(t, err)
 	assert.Equal(t, api.Workspace{Name: "demo", State: "running"}, w)
 	assert.Equal(t, "hvm: on_secrets 1/1: true\ndone\n", log.String())
@@ -364,7 +364,7 @@ func TestSetSecretsErrorLine(t *testing.T) {
 		io.WriteString(w, "{\"log\":\"hvm: on_secrets 1/1: false\"}\n{\"error\":\"on_secrets 1/1 failed: exit status 1; secrets delivered\"}\n")
 	})
 	var log bytes.Buffer
-	_, err := stub(t, mux).SetSecrets(ctx, "demo", []api.Secret{{Name: "TOKEN", Value: []byte("t")}}, &log)
+	_, _, err := stub(t, mux).SetSecrets(ctx, "demo", []api.Secret{{Name: "TOKEN", Value: []byte("t")}}, &log)
 	var e *Error
 	require.ErrorAs(t, err, &e)
 	assert.Equal(t, 200, e.Status)
@@ -380,12 +380,103 @@ func TestSetSecretsError(t *testing.T) {
 		json.NewEncoder(w).Encode(api.ErrorResponse{Error: "invalid request: secrets[0].name: PATH is reserved"})
 	})
 	var log bytes.Buffer
-	_, err := stub(t, mux).SetSecrets(ctx, "demo", []api.Secret{{Name: "PATH", Value: []byte("x")}}, &log)
+	_, _, err := stub(t, mux).SetSecrets(ctx, "demo", []api.Secret{{Name: "PATH", Value: []byte("x")}}, &log)
 	var e *Error
 	require.ErrorAs(t, err, &e)
 	assert.Equal(t, 400, e.Status)
 	assert.EqualError(t, err, "invalid request: secrets[0].name: PATH is reserved")
 	assert.Empty(t, log.String())
+}
+
+func TestSetSecretsReturnsUnchanged(t *testing.T) {
+	for _, tc := range []struct {
+		final string
+		want  bool
+	}{
+		{`{"workspace":{"name":"demo","state":"running"},"unchanged":true}`, true},
+		{`{"workspace":{"name":"demo","state":"running"}}`, false},
+	} {
+		mux := http.NewServeMux()
+		mux.HandleFunc("PUT /v1/workspaces/demo/secrets", func(w http.ResponseWriter, r *http.Request) {
+			io.Copy(io.Discard, r.Body)
+			w.Header().Set("Content-Type", "application/x-ndjson")
+			io.WriteString(w, "{\"log\":\"x\"}\n"+tc.final+"\n")
+		})
+		var log bytes.Buffer
+		w, unchanged, err := stub(t, mux).SetSecrets(ctx, "demo", []api.Secret{{Name: "TOKEN", Value: []byte("t")}}, &log)
+		require.NoError(t, err, tc.final)
+		assert.Equal(t, api.Workspace{Name: "demo", State: "running"}, w, tc.final)
+		assert.Equal(t, tc.want, unchanged, tc.final)
+		assert.Equal(t, "x\n", log.String(), tc.final)
+	}
+}
+
+func TestPlanPostsRequest(t *testing.T) {
+	sent := api.PlanRequest{
+		Spec:          api.CreateSpec{Name: "demo", Dockerfile: "Dockerfile"},
+		ContextDigest: "sha256:abc",
+		DropData:      true,
+		NoStart:       true,
+	}
+	mux := http.NewServeMux()
+	var gotMethod, gotPath, gotOwner string
+	var got api.PlanRequest
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		gotMethod, gotPath = r.Method, r.URL.Path
+		gotOwner = r.URL.Query().Get("owner")
+		assert.Equal(t, "application/json", r.Header.Get("Content-Type"))
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&got))
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"steps":[{"op":"start"}],"drops_data":"/home"}`)
+	})
+	c := stub(t, mux)
+	c.Owner = "1000"
+	p, err := c.Plan(ctx, "demo", sent)
+	require.NoError(t, err)
+	assert.Equal(t, http.MethodPost, gotMethod)
+	assert.Equal(t, "/v1/workspaces/demo/plan", gotPath)
+	assert.Equal(t, "1000", gotOwner)
+	assert.Equal(t, sent, got)
+	assert.Equal(t, api.Plan{Steps: []api.PlanStep{{Op: "start"}}, DropsData: "/home"}, p)
+}
+
+func TestPlanError(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/workspaces/demo/plan", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(404)
+		json.NewEncoder(w).Encode(api.ErrorResponse{Error: "workspace demo not found"})
+	})
+	_, err := stub(t, mux).Plan(ctx, "demo", api.PlanRequest{Spec: api.CreateSpec{Name: "demo"}})
+	var e *Error
+	require.ErrorAs(t, err, &e)
+	assert.Equal(t, 404, e.Status)
+	assert.EqualError(t, err, "workspace demo not found")
+}
+
+func TestRebuildSendsDropData(t *testing.T) {
+	for _, dropData := range []bool{true, false} {
+		mux := http.NewServeMux()
+		var gotQuery string
+		var hasDropData bool
+		mux.HandleFunc("POST /v1/workspaces/demo/rebuild", func(w http.ResponseWriter, r *http.Request) {
+			gotQuery = r.URL.RawQuery
+			hasDropData = r.URL.Query().Has("drop_data")
+			io.Copy(io.Discard, r.Body)
+			w.Header().Set("Content-Type", "application/x-ndjson")
+			io.WriteString(w, "{\"workspace\":{\"name\":\"demo\"}}\n")
+		})
+		var log bytes.Buffer
+		w, err := stub(t, mux).Rebuild(ctx, "demo", api.CreateSpec{Name: "demo"}, strings.NewReader("TAR"), &log, dropData)
+		require.NoError(t, err)
+		assert.Equal(t, "demo", w.Name)
+		if dropData {
+			assert.Equal(t, "drop_data=true", gotQuery)
+		} else {
+			assert.False(t, hasDropData, "no drop_data key without dropData")
+			assert.Empty(t, gotQuery)
+		}
+	}
 }
 
 func TestCreateErrorLine(t *testing.T) {

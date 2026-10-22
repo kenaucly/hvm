@@ -34,7 +34,7 @@ func secretsCmd(ctx context.Context, ep *endpoint, args []string, stdout, stderr
 	if err != nil {
 		return err
 	}
-	w, err := ep.client.SetSecrets(ctx, ws.Name, list, stdout)
+	w, _, err := ep.client.SetSecrets(ctx, ws.Name, list, stdout)
 	if err != nil && ctx.Err() != nil {
 		return &exitError{Code: 130} // interrupted
 	}

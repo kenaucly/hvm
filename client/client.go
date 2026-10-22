@@ -112,20 +112,32 @@ func (c *Client) Get(ctx context.Context, name string) (api.Workspace, error) {
 // written to log with a trailing newline. A build that fails after output
 // began is reported as an *Error with the response's status, 200.
 func (c *Client) Create(ctx context.Context, cs api.CreateSpec, buildCtx io.Reader, log io.Writer) (api.Workspace, error) {
-	return c.build(ctx, "create", api.PathWorkspaces, cs, buildCtx, log)
+	return c.build(ctx, "create", api.PathWorkspaces, nil, cs, buildCtx, log)
 }
 
 // Rebuild rebuilds the stopped workspace name from cs and the build context
-// tar stream buildCtx, keeping its data disk. It streams and reports like
-// Create.
-func (c *Client) Rebuild(ctx context.Context, name string, cs api.CreateSpec, buildCtx io.Reader, log io.Writer) (api.Workspace, error) {
-	return c.build(ctx, "rebuild", workspacePath(name, "rebuild"), cs, buildCtx, log)
+// tar stream buildCtx, keeping its data disk unless dropData is set, which
+// sends drop_data=true. It streams and reports like Create.
+func (c *Client) Rebuild(ctx context.Context, name string, cs api.CreateSpec, buildCtx io.Reader, log io.Writer, dropData bool) (api.Workspace, error) {
+	var q url.Values
+	if dropData {
+		q = url.Values{"drop_data": {"true"}}
+	}
+	return c.build(ctx, "rebuild", workspacePath(name, "rebuild"), q, cs, buildCtx, log)
 }
 
-// build posts cs and buildCtx as a multipart body to path and reads the
-// response's stream of api.CreateEvent lines, as Create documents; op names
-// the request in errors of the stream itself.
-func (c *Client) build(ctx context.Context, op, path string, cs api.CreateSpec, buildCtx io.Reader, log io.Writer) (api.Workspace, error) {
+// Plan asks hvmd for the steps that would converge the workspace name to
+// req's spec and build-context digest, without acting on any of them.
+func (c *Client) Plan(ctx context.Context, name string, req api.PlanRequest) (api.Plan, error) {
+	var p api.Plan
+	err := c.post(ctx, workspacePath(name, "plan"), req, &p)
+	return p, err
+}
+
+// build posts cs and buildCtx as a multipart body to path with query q and
+// reads the response's stream of api.CreateEvent lines, as Create documents;
+// op names the request in errors of the stream itself.
+func (c *Client) build(ctx context.Context, op, path string, q url.Values, cs api.CreateSpec, buildCtx io.Reader, log io.Writer) (api.Workspace, error) {
 	pr, pw := io.Pipe()
 	// Closing the read side when build returns makes a write still under
 	// way fail, so the goroutine below ends even if the request does not
@@ -134,40 +146,42 @@ func (c *Client) build(ctx context.Context, op, path string, cs api.CreateSpec, 
 	mw := multipart.NewWriter(pw)
 	go func() { pw.CloseWithError(writeBuildBody(mw, cs, buildCtx)) }()
 
-	resp, err := c.do(ctx, http.MethodPost, path, nil, pr, mw.FormDataContentType())
+	resp, err := c.do(ctx, http.MethodPost, path, q, pr, mw.FormDataContentType())
 	if err != nil {
 		return api.Workspace{}, err
 	}
-	return readEvents(resp, op, log)
+	w, _, err := readEvents(resp, op, log)
+	return w, err
 }
 
 // readEvents reads resp's stream of api.CreateEvent lines and closes its
 // body. Each log event is written to log with a trailing newline; the
-// workspace event is returned, and the error event as an *Error with the
-// response's status. op names the request in errors of the stream itself.
-func readEvents(resp *http.Response, op string, log io.Writer) (api.Workspace, error) {
+// workspace event is returned with its Unchanged flag, and the error event
+// as an *Error with the response's status. op names the request in errors
+// of the stream itself.
+func readEvents(resp *http.Response, op string, log io.Writer) (api.Workspace, bool, error) {
 	defer resp.Body.Close()
 	sc := bufio.NewScanner(resp.Body)
 	sc.Buffer(make([]byte, 0, 64<<10), maxEvent)
 	for sc.Scan() {
 		var ev api.CreateEvent
 		if err := json.Unmarshal(sc.Bytes(), &ev); err != nil {
-			return api.Workspace{}, fmt.Errorf("%s: decode event: %w", op, err)
+			return api.Workspace{}, false, fmt.Errorf("%s: decode event: %w", op, err)
 		}
 		switch {
 		case ev.Workspace != nil:
-			return *ev.Workspace, nil
+			return *ev.Workspace, ev.Unchanged, nil
 		case ev.Error != "":
-			return api.Workspace{}, &Error{Status: resp.StatusCode, Message: ev.Error}
+			return api.Workspace{}, false, &Error{Status: resp.StatusCode, Message: ev.Error}
 		}
 		if _, err := io.WriteString(log, ev.Log+"\n"); err != nil {
-			return api.Workspace{}, fmt.Errorf("%s: write log: %w", op, err)
+			return api.Workspace{}, false, fmt.Errorf("%s: write log: %w", op, err)
 		}
 	}
 	if err := sc.Err(); err != nil {
-		return api.Workspace{}, fmt.Errorf("%s: read stream: %w", op, err)
+		return api.Workspace{}, false, fmt.Errorf("%s: read stream: %w", op, err)
 	}
-	return api.Workspace{}, fmt.Errorf("%s: stream ended without a result", op)
+	return api.Workspace{}, false, fmt.Errorf("%s: stream ended without a result", op)
 }
 
 // writeBuildBody writes a create or rebuild request body to mw: the "spec"
@@ -207,7 +221,8 @@ func (c *Client) Start(ctx context.Context, name string, log io.Writer) (api.Wor
 	if err != nil {
 		return api.Workspace{}, err
 	}
-	return readEvents(resp, "start", log)
+	w, _, err := readEvents(resp, "start", log)
+	return w, err
 }
 
 // Suspend snapshots the running workspace name to disk and returns it
@@ -253,15 +268,16 @@ func (c *Client) Resize(ctx context.Context, name string, cs api.CreateSpec) (ap
 
 // SetSecrets replaces the workspace name's secrets and returns it; a
 // running workspace also gets them delivered and runs its on_secrets hook.
-// It streams and reports like Start.
-func (c *Client) SetSecrets(ctx context.Context, name string, list []api.Secret, log io.Writer) (api.Workspace, error) {
+// It streams and reports like Start. The bool reports that hvmd found the
+// secrets as stored and changed nothing.
+func (c *Client) SetSecrets(ctx context.Context, name string, list []api.Secret, log io.Writer) (api.Workspace, bool, error) {
 	body, err := json.Marshal(api.SecretsRequest{Secrets: list})
 	if err != nil {
-		return api.Workspace{}, err
+		return api.Workspace{}, false, err
 	}
 	resp, err := c.do(ctx, http.MethodPut, workspacePath(name, "secrets"), nil, bytes.NewReader(body), "application/json")
 	if err != nil {
-		return api.Workspace{}, err
+		return api.Workspace{}, false, err
 	}
 	return readEvents(resp, "secrets", log)
 }
