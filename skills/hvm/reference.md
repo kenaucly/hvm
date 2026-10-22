@@ -106,7 +106,9 @@ remedy; `hvm inspect NAME` shows `last_error` for a failed start.
   `secrets: N declared` whenever secrets are declared and nothing is
   created or rebuilt, a no-op when the values are unchanged; `start`
   unless `--no-start`. Nothing to do but start prints
-  `no changes for NAME`. Each step prints `apply: STEP`, then its output
+  `no changes for NAME`, so a second run with nothing edited prints it
+  only for a YAML without secrets; with secrets declared it plans
+  `secrets: N declared` alone, which prints `secrets of NAME unchanged`. Each step prints `apply: STEP`, then its output
   and line: `created`, `stopped`, `rebuilt`, `resized`,
   `secrets of NAME updated` or `unchanged`, `started`; the run ends with
   `applied NAME`. A suspended workspace with nothing to change is left

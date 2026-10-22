@@ -152,7 +152,11 @@ The steps come in this order, each only when it is needed:
   `--no-start` is given.
 
 A plan holding nothing but a start, or nothing at all, prints
-`no changes for demo`, then `  start` when there is one. A suspended
+`no changes for demo`, then `  start` when there is one. A second
+`hvm apply` with nothing edited therefore plans `no changes for demo` only
+for a YAML without secrets; one that declares secrets plans
+`secrets: N declared` alone, and that step prints
+`secrets of demo unchanged`. A suspended
 workspace with nothing to change plans nothing and stays suspended; with
 secrets declared it plans the secrets step alone, which the next start
 delivers. `--dry-run` prints the plan and exits 0, whatever it holds.

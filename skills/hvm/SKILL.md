@@ -29,7 +29,11 @@ iterate with `hvm exec`; after editing `hvm.yaml` or the Dockerfile, run
    plan and runs nothing. A failed step prints its `hvm:` line, then
    `hvm: apply stopped at STEP; run hvm apply again to continue`, exit 1;
    fix the cause and run `hvm apply` again, which plans from where the
-   workspace is. `hvm create` and `hvm start` do the two halves by hand.
+   workspace is. A second run with nothing edited plans
+   `no changes for NAME` for a YAML without secrets, and
+   `  secrets: N declared` alone for one that declares secrets, whose step
+   prints `secrets of NAME unchanged`. `hvm create` and `hvm start` do the
+   two halves by hand.
 3. The start, apply's `start` step or `hvm start NAME`, boots within 30 s
    until the data disk is mounted, the secrets are written and the guest's
    sshd answers, then runs the hooks of `hvm.yaml`, their output
