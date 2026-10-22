@@ -389,15 +389,16 @@ func readPaths(path string) ([]string, error) {
 // removeCopy unlinks path, a copy an earlier Setup wrote, when Lstat finds
 // a regular file there, and logs why it left it otherwise. Unlink, unlike
 // os.Remove, never removes a directory that took the file's place. It
-// reports whether the copy is done with: false when the unlink, or an
-// Lstat for another reason than a missing file, failed, so the copy may
-// still be there; true when it is removed, gone or no longer a regular file.
+// reports whether the copy is done with: true when it is removed, gone, no
+// longer a regular file or unreachable, Lstat failing with ENOENT, ENOTDIR
+// or ELOOP; false when the unlink or Lstat failed for another reason, so
+// the copy may still be there.
 func removeCopy(path string, unlink func(path string) error, log *slog.Logger) bool {
 	fi, err := os.Lstat(path)
 	switch {
 	case err != nil:
 		log.Info("secret copy left in place", "path", path, "err", stepError(err))
-		return errors.Is(err, fs.ErrNotExist)
+		return errors.Is(err, fs.ErrNotExist) || errors.Is(err, unix.ENOTDIR) || errors.Is(err, unix.ELOOP)
 	case !fi.Mode().IsRegular():
 		log.Info("secret copy left in place", "path", path, "reason", "not a regular file")
 	default:

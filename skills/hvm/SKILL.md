@@ -71,7 +71,7 @@ secrets:                      # names only, never values
   - name: CLAUDE_CODE_OAUTH_TOKEN
     optional: true            # left out, not failed, when its source does not resolve
   - name: deploy_key
-    path: ~/.ssh/id_ed25519   # also a copy here; absolute or ~/, not under /run/hvm /var/lib/hvm /proc /sys /dev, one secret a path
+    path: ~/.ssh/id_ed25519   # also a copy here; absolute or ~/, not under /run/hvm /var/lib/hvm /proc /sys /dev, one secret per path, ~/ per owner
     owner: dev                # default the default user; needs path
     mode: "0600"              # default 0600, 0400 to 0777; needs path
 ```

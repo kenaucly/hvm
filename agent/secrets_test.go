@@ -515,6 +515,23 @@ func TestWriteSecretsKeepsUnremovedCopy(t *testing.T) {
 	assert.NoFileExists(t, sw.Record)
 }
 
+// TestWriteSecretsDropsUnreachableCopy pins a recorded copy whose parent
+// directory became a regular file: Lstat fails with ENOTDIR, the copy is
+// gone, and the record drops it rather than warn at every Setup.
+func TestWriteSecretsDropsUnreachableCopy(t *testing.T) {
+	sw, _, l, logs := secretsLogged(t)
+	home := devHome(t, l)
+	dir := filepath.Join(home, ".d")
+	require.NoError(t, sw.WriteSecrets("dev", []wire.Secret{{Name: "k", Value: []byte("v"), Path: "~/.d/k"}}))
+	require.NoError(t, os.RemoveAll(dir))
+	require.NoError(t, os.WriteFile(dir, []byte("mine"), 0o600))
+
+	require.NoError(t, sw.WriteSecrets("dev", nil))
+	assert.Contains(t, logs.String(), "path="+filepath.Join(dir, "k"))
+	assert.NoFileExists(t, sw.Record, "an unreachable copy is gone")
+	assert.Equal(t, "mine", readString(t, dir))
+}
+
 func TestRecordFileDefault(t *testing.T) {
 	assert.Equal(t, "/var/lib/hvm/paths", agent.RecordFile, "on the root disk, not the tmpfs")
 }

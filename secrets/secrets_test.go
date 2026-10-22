@@ -264,7 +264,7 @@ func TestCheck(t *testing.T) {
 		"secrets[4].name: " + long + " is longer than 64 bytes",
 	}, "\n"))
 
-	err = Check([]api.Secret{{Name: "A", Path: "~/.k"}, {Name: "B", Path: "/root/.k"}, {Name: "C", Path: "~/.k"}, {Name: "HVM_HOOK"}})
+	err = Check([]api.Secret{{Name: "A", Path: "~/.k"}, {Name: "B", Path: "/root/.k"}, {Name: "C", Path: "~/.k"}, {Name: "HVM_HOOK"}, {Name: "D", Path: "~/.k", Owner: "alice"}})
 	require.EqualError(t, err, strings.Join([]string{
 		"secrets[2].path: duplicate of secrets[0]",
 		"secrets[3].name: HVM_HOOK is reserved",

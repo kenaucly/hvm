@@ -191,7 +191,7 @@ func Check(list []api.Secret) error {
 		seen[s.Name] = true
 		if err := spec.CheckSecretTarget(i, s.Path, s.Owner, s.Mode); err != nil {
 			errs = append(errs, err)
-		} else if err := targets.Check(i, s.Path); err != nil {
+		} else if err := targets.Check(i, s.Path, s.Owner); err != nil {
 			errs = append(errs, err)
 		}
 		if s.Export && bytes.IndexByte(s.Value, 0) >= 0 {

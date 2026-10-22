@@ -381,8 +381,10 @@ Nothing checks the versions, and a binary older or newer than hvmd
 misbehaves in ways that do not name the mismatch: a newer one fails even a
 successful `hvm start` or `hvm secrets` with
 `hvm: start: stream ended without a result`, or `secrets:`, and an older
-one exits 0 from `hvm start` without reporting the hooks, even one that
-failed.
+one reads only the first streamed event and closes the connection, so hvmd
+cancels the request: `hvm start` interrupts the first hook command as soon
+as it starts and exits 0 with `on_create` left pending, and `hvm secrets`
+does the same to `on_secrets`.
 
 An AI coding agent that will drive `hvm`, on the host or from a laptop,
 takes the Claude Code skill from the same release, `hvm-skill-vX.Y.Z.tar.gz`,

@@ -405,23 +405,26 @@ must not lie under `/run/hvm`, `/var/lib/hvm`, `/proc`, `/sys` or `/dev`.
 `owner` names the guest user that owns the copy, the default user unless
 given, and `mode` its permissions, `0600` unless given, from `0400` to
 `0777`; both need `path`. Missing parent directories are made with mode
-0700 for the owner. Two entries may not give the same path, refused as
-`secrets[1].path: duplicate of secrets[0]`; paths are compared as written,
-so `~/a` and `/root/a` do not collide, as the CLI does not know the guest's
-homes. An owner the guest does not have fails the start with
+0700 for the owner. Two entries may not give the same path for the same
+owner, refused as `secrets[1].path: duplicate of secrets[0]`; paths are
+compared as written, a `~/` one with its `owner`, so `~/a` for two owners,
+or `~/a` and `/root/a`, do not collide, as the CLI does not know the
+guest's homes, while an absolute path is one file whoever owns it. An owner
+the guest does not have fails the start with
 `agent: setup failed: secret git_ssh_key: owner alice: unknown user`, and a
 delivery by `hvm secrets` with
 `secrets stored; delivery failed: secret git_ssh_key: owner alice: unknown user; they apply at the next start`.
 When a secret leaves the set or its path changes, the next start or
-delivery removes the old copy if it is still a regular file, and one that
-could not be removed is tried again at the one after; the agent keeps its
-list of the copies it wrote in `/var/lib/hvm/paths`. The trade-off is the
-tmpfs: a copy outside `/run` rests in plaintext on the root disk, or on the
-data disk under its mount, and so in any snapshot taken meanwhile, until it
-is removed; a path under `/run` keeps it in memory. The agent writes the
-copy as root through a fresh file renamed into place, so a symlink at the
-path itself is replaced, never followed, while a symlinked parent directory
-is followed, so a copy given to another user lands where that user's links
+delivery removes the old copy if it is still a regular file, and forgets it
+when it is gone, or no longer a regular file, or unreachable; one it could
+not remove is tried again at the one after, and the agent keeps its list of
+the copies it wrote in `/var/lib/hvm/paths`. The trade-off is the tmpfs: a
+copy outside `/run` rests in plaintext on the root disk, or on the data
+disk under its mount, and so in any snapshot taken meanwhile, until it is
+removed; a path under `/run` keeps it in memory. The agent writes the copy
+as root through a fresh file renamed into place, so a symlink at the path
+itself is replaced, never followed, while a symlinked parent directory is
+followed, so a copy given to another user lands where that user's links
 point. `optional`, `path`, `owner` and `mode` belong in `hvm.yaml` only;
 `hvm.secrets.yaml` gives sources and nothing else.
 
@@ -523,8 +526,11 @@ CLI and hvmd must come from the same release. Nothing checks the versions,
 so a mismatch fails in ways that do not name it, or does not fail at all;
 an `hvm` newer than hvmd, for one, fails even a successful `hvm start` or
 `hvm secrets` with `hvm: start: stream ended without a result`, or
-`secrets:` in place of `start:`, while one older than hvmd exits 0 from
-`hvm start` without reporting the hooks, even one that failed.
+`secrets:` in place of `start:`, while one older than hvmd reads only the
+first streamed event and closes the connection, so hvmd cancels the
+request: `hvm start` interrupts the first hook command as soon as it starts
+and exits 0 with `on_create` left pending, and `hvm secrets` does the same
+to `on_secrets`.
 
 Each command opens one ssh session, which runs `hvm dial-stdio` on the
 host. To pay the handshake once, let later commands reuse the first

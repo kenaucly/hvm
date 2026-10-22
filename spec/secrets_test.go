@@ -80,6 +80,14 @@ func TestValidateSecrets(t *testing.T) {
 			[]Secret{{Name: "a", Path: "~/.k"}, {Name: "b"}, {Name: "c", Path: "~/.k"}},
 			"secrets[2].path: duplicate of secrets[0]",
 		},
+		"duplicate home path same owner": {
+			[]Secret{{Name: "a", Path: "~/.k", Owner: "alice"}, {Name: "b", Path: "~/.k", Owner: "alice"}},
+			"secrets[1].path: duplicate of secrets[0]",
+		},
+		"duplicate absolute path other owner": {
+			[]Secret{{Name: "a", Path: "/etc/k", Owner: "alice"}, {Name: "b", Path: "/etc/k", Owner: "bob"}},
+			"secrets[1].path: duplicate of secrets[0]",
+		},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -90,7 +98,8 @@ func TestValidateSecrets(t *testing.T) {
 
 	w := base(Secret{Name: strings.Repeat("A", 64)}, Secret{Name: "_x1", Export: true, Source: Source{Command: "true"}})
 	assert.NoError(t, w.Validate(), "a 64-byte name and a single source pass")
-	w = base(Secret{Name: "a", Path: "~/.k"}, Secret{Name: "b", Path: "/root/.k"}, Secret{Name: "c", Path: "/etc/k"})
+	w = base(Secret{Name: "a", Path: "~/.k"}, Secret{Name: "b", Path: "/root/.k"}, Secret{Name: "c", Path: "/etc/k"},
+		Secret{Name: "d", Path: "~/.k", Owner: "alice"}, Secret{Name: "e", Path: "~/.k", Owner: "bob"})
 	assert.NoError(t, w.Validate(), "paths are compared as written: the CLI cannot know homes")
 	assert.Contains(t, ReservedNames, "HVM_HOOK", "hooks see HVM_HOOK after the secrets")
 	for _, n := range ReservedNames {
@@ -301,10 +310,14 @@ func TestCheckSecretTarget(t *testing.T) {
 
 func TestSecretTargets(t *testing.T) {
 	targets := SecretTargets{}
-	require.NoError(t, targets.Check(0, "~/a"))
-	require.NoError(t, targets.Check(1, ""))
-	require.NoError(t, targets.Check(2, ""), "an empty path is never a duplicate")
-	require.NoError(t, targets.Check(3, "/root/a"), "a home is not known on the CLI")
-	assert.EqualError(t, targets.Check(4, "~/a/"), "secrets[4].path: duplicate of secrets[0]")
-	assert.EqualError(t, targets.Check(5, "/root/a"), "secrets[5].path: duplicate of secrets[3]")
+	require.NoError(t, targets.Check(0, "~/a", ""))
+	require.NoError(t, targets.Check(1, "", ""))
+	require.NoError(t, targets.Check(2, "", ""), "an empty path is never a duplicate")
+	require.NoError(t, targets.Check(3, "/root/a", ""), "a home is not known on the CLI")
+	assert.EqualError(t, targets.Check(4, "~/a/", ""), "secrets[4].path: duplicate of secrets[0]")
+	assert.EqualError(t, targets.Check(5, "/root/a", "alice"), "secrets[5].path: duplicate of secrets[3]", "an absolute path is one file whoever owns it")
+	require.NoError(t, targets.Check(6, "~/a", "alice"), "~/ is the owner's home")
+	require.NoError(t, targets.Check(7, "~/a", "bob"))
+	assert.EqualError(t, targets.Check(8, "~/a", "alice"), "secrets[8].path: duplicate of secrets[6]")
+	require.NoError(t, targets.Check(9, "~/b", "alice"))
 }

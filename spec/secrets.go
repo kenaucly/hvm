@@ -94,21 +94,24 @@ func CheckSecretTarget(i int, path, owner, mode string) error {
 	return nil
 }
 
-// SecretTargets finds secrets that declare the same path. Paths are
-// compared as written, the part after ~ cleaned, since the CLI cannot know
-// the guest's home directories: ~/a and /root/a do not collide.
-type SecretTargets map[string]int
+// SecretTargets finds secrets that declare the same file. A ~/ path is
+// the owner's home, so it keys on the owner as written, "" being the
+// default user, and the path with the part after ~ cleaned; an absolute
+// path keys on itself whatever its owner. The CLI cannot know the guest's
+// home directories, so ~/a and /root/a do not collide.
+type SecretTargets map[[2]string]int
 
 // Check returns "secrets[i].path: duplicate of secrets[j]" when the secret
-// at an earlier index j declared path, and otherwise notes path for i and
-// returns nil. An empty path is never a duplicate.
-func (t SecretTargets) Check(i int, path string) error {
+// at an earlier index j declared the same file as path for owner, and
+// otherwise notes it for i and returns nil. An empty path is never a
+// duplicate.
+func (t SecretTargets) Check(i int, path, owner string) error {
 	if path == "" {
 		return nil
 	}
-	key := path
+	key := [2]string{"", path}
 	if strings.HasPrefix(path, "~/") {
-		key = "~" + filepath.Clean(path[1:])
+		key = [2]string{owner, "~" + filepath.Clean(path[1:])}
 	}
 	if j, ok := t[key]; ok {
 		return fmt.Errorf("secrets[%d].path: duplicate of secrets[%d]", i, j)
@@ -251,7 +254,7 @@ func validateSecrets(secrets []Secret) []error {
 		}
 		if err := CheckSecretTarget(i, s.Path, s.Owner, s.Mode); err != nil {
 			errs = append(errs, err)
-		} else if err := targets.Check(i, s.Path); err != nil {
+		} else if err := targets.Check(i, s.Path, s.Owner); err != nil {
 			errs = append(errs, err)
 		}
 	}

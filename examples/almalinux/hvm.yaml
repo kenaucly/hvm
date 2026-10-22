@@ -84,7 +84,7 @@ network:
 # /var/lib/hvm, /proc, /sys or /dev. A copy outside /run rests on a disk, not
 # on the tmpfs, until the secret or its path leaves this file. The owner,
 # default the image's USER, and the mode, default 0600, from 0400 to 0777,
-# need a path, and no two secrets may give the same path.
+# need a path; no two secrets may give one path for the same owner.
 secrets:
   - name: GITHUB_TOKEN    # no source: hvm.secrets.yaml, else $GITHUB_TOKEN
     export: true

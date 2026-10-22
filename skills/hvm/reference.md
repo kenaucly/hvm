@@ -19,7 +19,7 @@ remedy; `hvm inspect NAME` shows `last_error` for a failed start.
 | `hvm.yaml: hooks.on_create[1]: command is empty`, `... command is longer than 4096 bytes`, `hooks.on_start: 65 commands is over the limit of 64` | fix the hook list; an unknown hook name is the YAML decoder's `field on_stop not found in type api.Hooks` |
 | `hvm.yaml: secrets[0].path: "etc/key" is not absolute; use /... or ~/...` | give `/abs/path` or `~/path` |
 | `hvm.yaml: secrets[0].path: /var/lib/hvm/paths is inside /var/lib/hvm` | `/run/hvm`, `/var/lib/hvm`, `/proc`, `/sys` and `/dev` are refused; `secrets[0].path: must not contain a newline` likewise |
-| `hvm.yaml: secrets[1].path: duplicate of secrets[0]` | two entries give the same `path`; paths are compared as written, so `~/k` and `/root/k` do not collide |
+| `hvm.yaml: secrets[1].path: duplicate of secrets[0]` | two entries give the same `path` for the same owner; a `~/` path is compared with its `owner`, so `~/k` for two owners, or `~/k` and `/root/k`, do not collide; an absolute path collides whoever owns it |
 | `hvm.yaml: secrets[0].owner: needs path`, `secrets[0].mode: "0200" is not three or four octal digits from 0400 to 0777` | `owner` and `mode` only go with `path`; the mode must leave the owner able to read |
 | `on_create 2/2 failed: exit status 1; workspace is running` (start, exit 1) | a hook command failed; the workspace is `running` with `create_pending` kept; look with `hvm exec`, fix, `hvm stop` and `hvm start` reruns `on_create` |
 | `on_secrets 1/1 failed: exit status 1; secrets delivered` (secrets, exit 1) | the new values are in place; the `on_secrets` command failed |
