@@ -388,9 +388,9 @@ never changes. The README is the user manual.
     `hvm exec demo -- grep -rlF hvm-token-7c /etc /usr /srv /root /home /var /opt`
     prints nothing and exits 1.
 70. `hvm stop demo && GITHUB_TOKEN=hvm-token-7c hvm rebuild -f hvm.yaml`
-    streams a build in which every step of the stage without a name prints
-    `CACHED` and the `tokens` stage's `RUN` runs again, and prints
-    `rebuilt demo (<id>)`; `hvm start demo`.
+    streams a build in which the `tokens` stage's `RUN` and the
+    `COPY --from=tokens` step both run again rather than printing `CACHED`,
+    and prints `rebuilt demo (<id>)`; `hvm start demo`.
 71. `GITHUB_TOKEN=hvm-token-7c hvm apply --dry-run -f hvm.yaml` prints
     `plan for demo:` and `  secrets: 1 declared` alone.
     `GITHUB_TOKEN=hvm-token-7c-rotated hvm apply --dry-run -f hvm.yaml`

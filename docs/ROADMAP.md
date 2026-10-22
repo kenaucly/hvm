@@ -505,8 +505,8 @@ after the build, and a step reads it with
 only; a mount is `required=false` by default, and `required=true` fails
 the build with `secret NAME: not found`. A step that mounts a secret
 never runs from the cache: hvmd scans the Dockerfile's `RUN` instructions
-and passes `--no-cache-filter=STAGE` for every named stage that mounts
-one, and `--no-cache` when a stage without a name does. hvmd stores a
+and passes `--no-cache` for the whole build when the Dockerfile mounts a
+secret in any stage. hvmd stores a
 digest of the mounted secrets' values beside the context digest at create
 and rebuild and carries it through snapshots, clones and restores;
 `hvm apply` sends the digest of the values it resolved, and the plan gains
@@ -532,8 +532,8 @@ Decided during design:
 - BuildKit keys a step by its command and inputs, not by a mounted
   secret's content, and its cache is one per Docker daemon, shared by
   every owner on the host, so a step that mounts a secret never runs from
-  the cache; the README shows a named stage for those steps, the rest
-  cached as before.
+  the cache; the README shows a named stage for those steps, planned to
+  keep the rest cached, which the implementation found unsafe, below.
 - Agent forwarding is on by default wherever the ssh arguments reach, the
   editor's stanza included; OpenSSH's `-a` beats `-o ForwardAgent=yes`
   whatever the order, so `-- -a` is the opt-out and no flag was added.
@@ -541,12 +541,22 @@ Decided during design:
 
 Decided during implementation: the scan skips the bodies of the heredocs
 a `RUN`, `COPY` or `ADD` opens, so their text is never read as an
-instruction; `--no-cache` alone is passed when a stage without a name
-mounts a secret, since it covers every named stage too.
+instruction. The per-stage filter first shipped, `--no-cache-filter` for
+every named stage that mounts a secret, was replaced by `--no-cache` for
+the whole build after a probe on the host: BuildKit reruns the filtered
+stage, but serves the final stage's `COPY --from` of it `CACHED` with a
+previous build's content, since it keys that step by its definition and
+its inputs' cache keys, not by the rerun stage's output. `--no-cache` gave
+the right content every time, and a `FROM` of the filtered stage reran and
+was not stale; only `COPY --from` was.
 
 Deferred to later:
 
 - A cache for the steps that mount a secret.
+- A stage-closure filter: `--no-cache-filter` for the stages that mount a
+  secret and every stage that copies from one transitively, so stages
+  that neither mount a secret nor copy from such a stage stay cached, with
+  `--no-cache` when any stage in the closure has no name.
 - Ssh mounts in the build, `--mount=type=ssh`.
 - A build-only secret, kept out of the store and the guest; it would make
   `hvm apply` carry values on every run to detect a change.

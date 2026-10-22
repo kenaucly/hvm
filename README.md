@@ -583,14 +583,16 @@ in the image for anyone who has the image. A clone's `.git/config` is such
 a copy, since git keeps the URL it cloned from, token included, so the
 examples set it back to the bare URL with `remote set-url`.
 
-A step that mounts a secret never runs from the cache. BuildKit does not
-key a step by a secret's content, and the build cache is one per Docker
-daemon, shared by every owner on the host, so a cached step could serve
-one owner's token to another, or an old token after a rotation. hvmd
-passes `--no-cache-filter=STAGE` for every named stage that mounts a
-secret, and `--no-cache` for the whole build when a stage without a name
-mounts one. Put the steps that need a secret in a named stage and copy
-their results out, and the other stages stay cached:
+A Dockerfile that mounts a secret builds with `--no-cache` as a whole,
+every step run again. BuildKit does not key a step by a secret's content,
+and the build cache is one per Docker daemon, shared by every owner on the
+host, so a cached step could serve one owner's token to another, or an old
+token after a rotation. It is the whole build and not only the stage that
+mounts the secret, since BuildKit serves a `COPY --from` of a rerun stage
+from the cache, with a previous build's output. Put the steps that need a
+secret in a named stage and copy their results out, so the stage that
+handles the secret is left behind and only what it copies out reaches the
+image:
 
 ```dockerfile
 FROM ubuntu:24.04 AS private

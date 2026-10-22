@@ -8,11 +8,12 @@
 FROM ubuntu:24.04
 RUN apt-get update && apt-get install -y --no-install-recommends curl git python3 && rm -rf /var/lib/apt/lists/*
 # A step that needs a secret of hvm.yaml mounts it by name and reads it at
-# /run/secrets/NAME. Such a step never runs from the cache, so put it in a
-# named stage above this file's FROM, and the other stages stay cached.
-# Copy its result out, never the secret: nothing from the mount reaches the
-# image unless copied, and the remote set-url keeps the token out of the
-# clone's .git/config.
+# /run/secrets/NAME. A Dockerfile with such a step builds without the cache,
+# every step run again. Put the step in a named stage above this file's FROM,
+# so the stage that handles the secret is left behind, and copy its result
+# out, never the secret: nothing from the mount reaches the image unless
+# copied, and the remote set-url keeps the token out of the clone's
+# .git/config.
 #   FROM ubuntu:24.04 AS private
 #   RUN apt-get update && apt-get install -y ca-certificates git
 #   RUN --mount=type=secret,id=GITHUB_TOKEN,required=true sh -c 'git clone https://$(cat /run/secrets/GITHUB_TOKEN)@github.com/org/repo /repo && git -C /repo remote set-url origin https://github.com/org/repo'

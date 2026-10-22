@@ -23,9 +23,8 @@ type BuildRequest struct {
 	HostKeyPub    []byte // its public line
 	AuthorizedKey []byte // the owner's public line, authorized for root and the default user
 
-	Secrets       []BuildSecret // passed to the user build as BuildKit secrets
-	NoCacheStages []string      // stages of the user build to build without the cache
-	NoCache       bool          // build the whole user build without the cache
+	Secrets []BuildSecret // passed to the user build as BuildKit secrets
+	NoCache bool          // build the whole user build without the cache
 }
 
 // BuildSecret is one secret the user build may mount by Name.
@@ -64,8 +63,10 @@ type DockerBuildx struct {
 // "build provisioning layer: <that line>", the runner's error wrapped.
 // The user build alone gets each of Secrets as --secret id=NAME,src=PATH,
 // its value written to a 0600 file under <WorkDir>/secrets for the build's
-// duration, then --no-cache when NoCache is set, else
-// --no-cache-filter=STAGE for each of NoCacheStages.
+// duration, then --no-cache when NoCache is set. A build with NoCache runs
+// every step, the whole build and not a stage, since BuildKit serves a
+// COPY --from of a rerun stage from the cache keyed by the step's
+// definition, so a stage filter would copy a previous build's output.
 func (b DockerBuildx) Build(ctx context.Context, req BuildRequest) (defaultUser, family string, err error) {
 	if len(req.HostKey) == 0 || len(req.HostKeyPub) == 0 || len(req.AuthorizedKey) == 0 {
 		return "", "", ErrNoKeys
@@ -86,10 +87,6 @@ func (b DockerBuildx) Build(ctx context.Context, req BuildRequest) (defaultUser,
 	}
 	if req.NoCache {
 		args = append(args, "--no-cache")
-	} else {
-		for _, stage := range req.NoCacheStages {
-			args = append(args, "--no-cache-filter="+stage)
-		}
 	}
 	if err := b.Run.Run(ctx, "docker", append(args, req.ContextDir)...); err != nil {
 		return "", "", fmt.Errorf("build user image: %w", err)

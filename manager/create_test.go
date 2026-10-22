@@ -626,7 +626,7 @@ func TestCreatePassesSecretsToTheUserBuild(t *testing.T) {
 	assert.Equal(t, want, storeRow(t, f, w.ID).BuildSecretsDigest)
 }
 
-func TestCreateNoCacheFilterForNamedStage(t *testing.T) {
+func TestCreateNamedStageMountNoCache(t *testing.T) {
 	f := newFixture(t)
 	secrets := []api.Secret{{Name: "A", Value: []byte("a")}}
 	dockerfile := "FROM ubuntu:24.04 AS priv\nRUN --mount=type=secret,id=A true\nFROM ubuntu:24.04\nCOPY --from=priv /x /x\n"
@@ -634,8 +634,8 @@ func TestCreateNoCacheFilterForNamedStage(t *testing.T) {
 	require.NoError(t, err)
 	user, _ := userBuild(t, f)
 	ctxDir := filepath.Join(f.data, "vms", w.ID, "build", "context")
-	assert.True(t, strings.HasSuffix(user, " --no-cache-filter=priv "+ctxDir), user)
-	assert.NotContains(t, user, "--no-cache ")
+	assert.True(t, strings.HasSuffix(user, " --no-cache "+ctxDir), user)
+	assert.Equal(t, 1, strings.Count(user, "--no-cache"), "--no-cache is the one cache flag, no stage filter: "+user)
 	assert.Equal(t, image.SecretsDigest([]string{"A"}, map[string][]byte{"A": []byte("a")}), storeRow(t, f, w.ID).BuildSecretsDigest)
 }
 

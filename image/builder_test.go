@@ -328,7 +328,6 @@ func TestBuildPassesSecretsAndCacheFlags(t *testing.T) {
 	f := &run.Fake{Outputs: map[string]string{"docker run --rm --network none --entrypoint cat": osRelease}}
 	work := t.TempDir()
 	req := secretsReq()
-	req.NoCacheStages = []string{"priv", "base"}
 	_, _, err := image.DockerBuildx{Run: f, WorkDir: work, Agent: agentFile(t)}.Build(ctx, req)
 	require.NoError(t, err)
 	secrets := filepath.Join(work, "secrets")
@@ -336,7 +335,7 @@ func TestBuildPassesSecretsAndCacheFlags(t *testing.T) {
 	assert.Equal(t, "docker buildx build --builder default --load -t t:user -f /src/D"+
 		" --secret id=A,src="+filepath.Join(secrets, "A")+
 		" --secret id=B,src="+filepath.Join(secrets, "B")+
-		" --no-cache-filter=priv --no-cache-filter=base /src", f.Calls[0])
+		" /src", f.Calls[0])
 	assert.Equal(t, "docker buildx build --builder default --output type=tar,dest=/o.tar "+filepath.Join(work, "provision"), f.Calls[3],
 		"the provisioning build gets neither the secrets nor the cache flags")
 	assert.NoDirExists(t, secrets)
@@ -353,14 +352,6 @@ func TestBuildPassesSecretsAndCacheFlags(t *testing.T) {
 		" --secret id=A,src="+filepath.Join(work, "secrets", "A")+" --no-cache /src", f.Calls[0])
 	assert.Equal(t, "docker buildx build --builder default --output type=tar,dest=/o.tar "+filepath.Join(work, "provision"), f.Calls[3])
 	assert.NoDirExists(t, filepath.Join(work, "secrets"))
-
-	f = &run.Fake{Outputs: map[string]string{"docker run --rm --network none --entrypoint cat": osRelease}}
-	req = keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar",
-		NoCacheStages: []string{"priv"}, NoCache: true})
-	_, _, err = image.DockerBuildx{Run: f, WorkDir: t.TempDir(), Agent: agentFile(t)}.Build(ctx, req)
-	require.NoError(t, err)
-	assert.Equal(t, "docker buildx build --builder default --load -t t:user -f /src/D --no-cache /src", f.Calls[0],
-		"NoCache wins over the stage filters")
 }
 
 // peekRunner delegates to a run.Fake and, on the first docker buildx build,

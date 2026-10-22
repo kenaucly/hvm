@@ -62,8 +62,9 @@ remedy; `hvm inspect NAME` shows `last_error` for a failed start.
   to hvmd, which stores them and delivers them at every start. The
   Dockerfile build gets every one as a BuildKit secret, read only by a
   step that mounts it, `RUN --mount=type=secret,id=NAME,required=true CMD`,
-  at `/run/secrets/NAME`; such a step never runs from the cache, so keep it
-  in a named stage and copy its result out.
+  at `/run/secrets/NAME`; a Dockerfile that mounts a secret builds with
+  `--no-cache`, every step run again, so keep the step in a named stage,
+  left behind, and copy its result out.
 - In the guest: `/run/hvm/secrets/NAME` (0400, default user), `/run/hvm/env`
   with `export NAME='value'` lines (0440, root and the default user's
   group), sourced by login shells through `/etc/profile.d/hvm-secrets.sh`

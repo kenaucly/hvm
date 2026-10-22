@@ -239,9 +239,12 @@ type buildResult struct {
 // makes it afresh, replacing any left by an earlier build. It reads buildCtx
 // once, extracting it and taking its buildctx.Digest with dockerfile as
 // res.ContextDigest. Every one of secrets is passed to the user build as a
-// BuildKit secret, in order, and the stages that mount one are built
-// without the cache, the whole build when a stage without a name does;
-// res.BuildSecretsDigest is image.SecretsDigest of the mounted ones. The
+// BuildKit secret, in order, and when the Dockerfile mounts one, in any
+// stage, the whole user build runs without the cache: BuildKit serves a
+// COPY --from of a rerun stage from the cache keyed by the step's
+// definition, so skipping the cache for the mounting stage alone would copy
+// a previous build's output. res.BuildSecretsDigest is image.SecretsDigest
+// of the mounted ones. The
 // image carries w's ssh host key, generated at hostKeyPath(dir), and
 // authorizes its owner's key, generated at keyPath on the owner's first
 // create. res.DefaultUser is the image's default user as
@@ -298,8 +301,7 @@ func (m *Manager) build(ctx context.Context, w store.Workspace, dockerfile strin
 		HostKeyPub:    hostPub,
 		AuthorizedKey: ownerPub,
 		Secrets:       buildSecrets,
-		NoCacheStages: mounts.Stages,
-		NoCache:       mounts.Unnamed,
+		NoCache:       mounts.Unnamed || len(mounts.Stages) > 0,
 	})
 	if errors.Is(err, image.ErrUnsupported) {
 		return buildResult{}, true, fmt.Errorf("%w: %w", ErrInvalid, err)

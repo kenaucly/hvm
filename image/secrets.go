@@ -11,7 +11,8 @@ import (
 
 // Mounts is what SecretMounts finds in a Dockerfile: the ids of the secrets
 // its RUN instructions mount, the names of the stages that mount one, and
-// whether a stage without a name mounts one.
+// whether a stage without a name mounts one. hvmd skips the cache for the
+// whole build when Unnamed is set or Stages is non-empty.
 type Mounts struct {
 	IDs, Stages []string
 	Unnamed     bool
