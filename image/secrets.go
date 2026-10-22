@@ -20,15 +20,19 @@ type Mounts struct {
 // SecretMounts scans a Dockerfile for RUN --mount=type=secret flags. It
 // reads RUN instructions only, case-insensitive, after joining backslash
 // continuations and dropping blank and comment lines. The bodies of the
-// here-documents a RUN, COPY or ADD opens are skipped. A secret mount gives
-// its id=, else the base name of its target= or dst=, and one with neither
-// is skipped. FROM ... AS name names the stage the instructions after it
-// belong to. The slices are sorted and unique, nil when empty.
+// here-documents a RUN, COPY or ADD opens are skipped. As BuildKit does, it
+// strips one pair of matching quotes around a --mount= value, around each
+// of its key=value pairs and around each value. A secret mount gives its
+// id=, else its src= or source=, else the base name of its target=, dst= or
+// destination=. A secret mount whose id cannot be read adds no id but still
+// marks its stage, so it still costs the cache. FROM ... AS name names the
+// stage the instructions after it belong to. The slices are sorted and
+// unique, nil when empty.
 func SecretMounts(dockerfile []byte) Mounts {
 	var m Mounts
 	stage := ""
 	instruction := func(line string) {
-		fields := strings.Fields(line)
+		fields := shellFields(line)
 		if len(fields) == 0 {
 			return
 		}
@@ -50,11 +54,13 @@ func SecretMounts(dockerfile []byte) Mounts {
 				if !ok {
 					continue
 				}
-				id := secretID(v)
-				if id == "" {
+				id, secret := secretID(unquote(v))
+				if !secret {
 					continue
 				}
-				m.IDs = append(m.IDs, id)
+				if id != "" {
+					m.IDs = append(m.IDs, id)
+				}
 				if stage == "" {
 					m.Unnamed = true
 				} else {
@@ -113,9 +119,9 @@ var heredocMarker = regexp.MustCompile(`^[0-9]*<<(-?)([^<]+)$`)
 
 // heredocs returns the here-documents a RUN, COPY or ADD instruction opens,
 // in order. Their bodies follow the instruction's last line and are not
-// Dockerfile instructions.
+// Dockerfile instructions. A << inside quotes is not a marker.
 func heredocs(line string) []heredoc {
-	fields := strings.Fields(line)
+	fields := shellFields(line)
 	if len(fields) == 0 {
 		return nil
 	}
@@ -142,31 +148,82 @@ func heredocs(line string) []heredoc {
 	return docs
 }
 
-// secretID returns the id a --mount= value names when its type is secret:
-// its id=, else the base name of its target= or dst=, else "".
-func secretID(value string) string {
-	var typ, id, target string
+// shellFields splits line at unquoted white space, as strings.Fields does,
+// but keeps white space inside double or single quotes or escaped by a
+// backslash within its field. Quotes and backslashes stay in the fields.
+// A backslash escapes the next byte outside single quotes.
+func shellFields(line string) []string {
+	var fields []string
+	var field strings.Builder
+	in := false
+	var quote byte
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		switch {
+		case quote == 0 && (c == ' ' || c == '\t' || c == '\n' || c == '\r'):
+			if in {
+				fields = append(fields, field.String())
+				field.Reset()
+				in = false
+			}
+			continue
+		case c == '\\' && quote != '\'' && i+1 < len(line):
+			field.WriteByte(c)
+			i++
+			c = line[i]
+		case quote == 0 && (c == '"' || c == '\''):
+			quote = c
+		case c == quote:
+			quote = 0
+		}
+		field.WriteByte(c)
+		in = true
+	}
+	if in {
+		fields = append(fields, field.String())
+	}
+	return fields
+}
+
+// unquote strips one pair of matching double or single quotes around s.
+func unquote(s string) string {
+	if len(s) >= 2 && (s[0] == '"' || s[0] == '\'') && s[len(s)-1] == s[0] {
+		return s[1 : len(s)-1]
+	}
+	return s
+}
+
+// secretID reads a --mount= value. It reports whether the mount's type is
+// secret, and returns the id it names: its id=, else its src= or source=,
+// else the base name of its target=, dst= or destination=, else "".
+func secretID(value string) (string, bool) {
+	var typ, id, src, target string
 	for _, pair := range strings.Split(value, ",") {
-		k, v, _ := strings.Cut(pair, "=")
+		k, v, _ := strings.Cut(unquote(pair), "=")
+		v = unquote(v)
 		switch strings.ToLower(k) {
 		case "type":
 			typ = strings.ToLower(v)
 		case "id":
 			id = v
-		case "target", "dst":
+		case "src", "source":
+			src = v
+		case "target", "dst", "destination":
 			target = v
 		}
 	}
 	if typ != "secret" {
-		return ""
+		return "", false
 	}
-	if id != "" {
-		return id
+	switch {
+	case id != "":
+		return id, true
+	case src != "":
+		return src, true
+	case target != "":
+		return path.Base(target), true
 	}
-	if target != "" {
-		return path.Base(target)
-	}
-	return ""
+	return "", true
 }
 
 // sortedUnique sorts s and drops repeats, returning nil when s is empty.

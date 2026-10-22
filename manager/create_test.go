@@ -467,7 +467,7 @@ func TestCreateBadContextIsInvalid(t *testing.T) {
 func TestCreateRequiresRegularDockerfile(t *testing.T) {
 	f := newFixture(t)
 	for name, entry := range map[string]*tar.Header{
-		"symlink":   {Typeflag: tar.TypeSymlink, Name: "Dockerfile.hvm", Linkname: "/etc/shadow"},
+		"symlink":   {Typeflag: tar.TypeSymlink, Name: "Dockerfile.hvm", Linkname: "../outside"},
 		"directory": {Typeflag: tar.TypeDir, Name: "Dockerfile.hvm/", Mode: 0o755},
 	} {
 		t.Run(name, func(t *testing.T) {
