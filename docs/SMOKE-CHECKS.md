@@ -271,7 +271,8 @@ never changes. The README is the user manual.
     `NAME SOURCE STATUS` table whose one row is `GITHUB_TOKEN`, source
     `env GITHUB_TOKEN`, status `missing: variable GITHUB_TOKEN is not set`,
     with no value and no `hvm:` line, and exits 1; with `GITHUB_TOKEN=x`
-    the status is `ok` and the exit 0. `--socket /nonexistent` changes
+    the status is `ok` and the exit 0.
+    `hvm --socket /nonexistent secrets --check -f hvm.yaml` changes
     neither, as the check sends nothing to hvmd.
 56. Note the host's clocksource,
     `cat /sys/devices/system/clocksource/clocksource0/current_clocksource`.
@@ -295,6 +296,7 @@ never changes. The README is the user manual.
     `hello.service`, `hvm.secrets.yaml` and `hvm.yaml`;
     `scp -F /tmp/demo.ssh README.md demo.default.hvm:/tmp/` copies one file
     the same way.
-59. A workspace left from 6b: `hvm start` prints
+59. A workspace left from 6b, such as `demo` before the upgrade:
+    `hvm start demo` prints
     `hvm: agent: protocol 7 not supported; run hvm rebuild` and one
     `GITHUB_TOKEN=x hvm rebuild -f hvm.yaml` makes it start.

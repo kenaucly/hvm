@@ -158,10 +158,11 @@ it, as with
 
 `hvm rebuild` applies every change in the YAML to the stopped workspace the
 YAML names and streams its build; `hvm resize` applies the vCPUs, memory,
-DNS, mount and disk sizes without a build, in seconds. Adding `data` to an
-existing workspace takes a rebuild; removing it, or shrinking a disk, is
-refused. Neither starts the workspace. `hvm ls` shows DISK as `10+20 GiB`
-for a workspace with a data disk.
+DNS, mount, disk sizes and hooks without a build, in seconds. Only a
+rebuild makes `on_create` pending again, as it gives a fresh root disk.
+Adding `data` to an existing workspace takes a rebuild; removing it, or
+shrinking a disk, is refused. Neither starts the workspace. `hvm ls` shows
+DISK as `10+20 GiB` for a workspace with a data disk.
 
 ## Start, exec and ssh
 
@@ -213,13 +214,15 @@ each ssh holds one session under the per-user session cap, 32 by default.
 
 ```sh
 hvm ssh-config demo > demo.ssh
-rsync -a -e "ssh -F demo.ssh" ./src demo.default.hvm:src
+rsync -a -e "ssh -F demo.ssh" ./src/ demo.default.hvm:src
 scp -F demo.ssh notes.txt demo.default.hvm:/tmp/
 ```
 
-With the stanza appended to `~/.ssh/config` once, `-e` and `-F` can be left
-out. `rsync` must be installed in the guest as well; `scp` needs only the
-guest's sshd. Each copy holds one session, as an ssh does.
+`./src/` with its slash copies the directory's contents into `~/src`;
+without it, rsync copies the directory itself there, making `~/src/src`.
+With the stanza appended to `~/.ssh/config` once, `-e` and `-F` can be
+left out. `rsync` must be installed in the guest as well; `scp` needs only
+the guest's sshd. Each copy holds one session, as an ssh does.
 
 ## Hooks
 
@@ -230,7 +233,7 @@ life:
 ```yaml
 hooks:
   on_create:                    # once per root disk: after create and after each rebuild
-    - git clone git@github.com:acme/app ~/app
+    - GIT_SSH_COMMAND='ssh -o StrictHostKeyChecking=accept-new' git clone git@github.com:acme/app ~/app
     - cd ~/app && make deps
   on_start:                     # after every boot, after on_create
     - ~/app/scripts/warm-cache
@@ -244,21 +247,25 @@ the environment `hvm exec` gives the default user, the exported secrets
 included, plus `HVM_HOOK` set to the hook's name. A hook holds at most 64
 commands of at most 4096 bytes each, and an empty list is the same as no
 key; longer setup belongs in a script the Dockerfile copies in, named by
-one entry.
+one entry. A hook has no terminal and no ssh agent, so the clone above
+reads the key the `git_ssh_key` entry of "Secrets" copies to
+`~/.ssh/id_ed25519`, and accepts GitHub's host key itself, as there is no
+one to confirm it.
 
 `hvm start` runs the hooks once the boot is done, the data disk mounted,
 the secrets written and sshd answering: `on_create` when it is pending,
 then `on_start`. `on_create` is pending from `hvm create`, and again from
 each `hvm rebuild` since the root disk is fresh, until a start has run all
 of its commands with exit status 0; a clone or a restore takes the
-snapshot's `hooks` and whether `on_create` was pending. A resume runs a pending `on_create` only,
-never `on_start`, since what it started is still running. Before each
+snapshot's `hooks` and whether `on_create` was pending. A resume runs a
+pending `on_create` only, never `on_start`, since what it started is still
+running. Before each
 command `hvm start` prints a marker line, and the command's output follows
 as it arrives; output that does not end in a newline gets one, so each
 marker starts a line of its own:
 
 ```
-hvm: on_create 1/2: git clone git@github.com:acme/app ~/app
+hvm: on_create 1/2: GIT_SSH_COMMAND='ssh -o StrictHostKeyChecking=accept-new' git clone git@github.com:acme/app ~/app
 Cloning into '/root/app'...
 hvm: on_create 2/2: cd ~/app && make deps
 ```
@@ -290,8 +297,9 @@ again only at the next boot.
 delivered, its output streaming before `secrets of demo updated` and
 `delivered`; a failed command prints
 `hvm: on_secrets 1/1 failed: exit status 1; secrets delivered` and exits 1.
-A stopped or suspended workspace stores the set and runs nothing; its next
-start writes the secrets before `on_start` runs.
+A stopped or suspended workspace stores the set and runs nothing: its next
+start writes the secrets before any hook, so a boot's `on_start` sees them,
+while a resume runs no `on_start` and no `on_secrets`.
 
 ## Secrets
 
@@ -350,7 +358,8 @@ fails the command, as in
 entry says `optional: true`: then the secret is left out of the set, so the
 guest has no file and no variable for it, and the command prints
 `secret CLAUDE_CODE_OAUTH_TOKEN: not set, skipped` on stderr and carries
-on. An empty value is still a value. hvmd keeps the values in its database,
+on. An empty variable or command output counts as not set; only an empty
+file gives an empty value. hvmd keeps the values in its database,
 which only root can read, and delivers them at every start, so a start
 after a host reboot or from another machine needs no laptop.
 `hvm secrets -f hvm.yaml` is how a rotated token reaches a workspace: it
@@ -397,9 +406,11 @@ must not lie under `/run/hvm`, `/var/lib/hvm`, `/proc`, `/sys` or `/dev`.
 `owner` names the guest user that owns the copy, the default user unless
 given, and `mode` its permissions, `0600` unless given, from `0400` to
 `0777`; both need `path`. Missing parent directories are made with mode
-0700 for the owner. An owner the guest does not have fails the start, or
-the delivery, with
-`agent: setup failed: secret git_ssh_key: owner alice: unknown user`. When
+0700 for the owner. An owner the guest does not have fails the start with
+`agent: setup failed: secret git_ssh_key: owner alice: unknown user`, and a
+delivery by `hvm secrets` with
+`secrets stored; delivery failed: secret git_ssh_key: owner alice: unknown user; they apply at the next start`.
+When
 a secret leaves the set or its path changes, the next start or delivery
 removes the old copy if it is still a regular file; the agent keeps its
 list of the copies it wrote in `/var/lib/hvm/paths`. The trade-off is the
@@ -506,10 +517,11 @@ as. The `curl` to a guest address works on the host only. Contexts live in
 `~/.config/hvm/contexts.yaml`; the URL may carry a port, and identities,
 jump hosts and anything else belong in `~/.ssh/config` under a host alias.
 Download or rebuild the laptop's `hvm` whenever the host is upgraded: the
-CLI and hvmd must come from the same release. hvmd refuses an older `hvm`,
-and an `hvm` newer than hvmd fails even a successful `hvm start` or
-`hvm secrets` with `hvm: start: stream ended without a result`, or
-`secrets:` in place of `start:`.
+CLI and hvmd must come from the same release. Nothing checks the versions,
+so a mismatch fails in ways that do not name it; an `hvm` newer than hvmd,
+for one, fails even a successful `hvm start` or `hvm secrets` with
+`hvm: start: stream ended without a result`, or `secrets:` in place of
+`start:`.
 
 Each command opens one ssh session, which runs `hvm dial-stdio` on the
 host. To pay the handshake once, let later commands reuse the first

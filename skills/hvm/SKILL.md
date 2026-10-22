@@ -107,7 +107,7 @@ needs either, a clone with a secret key or a dependency install, in an
 | Secrets in a command | `hvm exec` as root or the default user puts exported secrets straight into the command's environment, so `sh -c 'echo $X'` sees them; files at `/run/hvm/secrets/NAME` (0400); a systemd unit, `hvm ssh NAME -- cmd` or another user gets nothing unless it sources `/run/hvm/env` (root and the default user only) |
 | Process that outlives the exec | `hvm exec NAME -- sh -c 'setsid CMD >/var/log/cmd.log 2>&1 </dev/null &'` (the agent kills the session's process group) or a systemd unit |
 | Reach a guest port | from the host, `curl http://ADDRESS:PORT/` with ADDRESS from `hvm ls` (owner or root only); from a laptop or for loopback-only servers, `hvm forward NAME LOCAL:REMOTE &` then `127.0.0.1:LOCAL` |
-| Copy files in or out | `hvm ssh-config NAME > NAME.ssh` then `rsync -a -e "ssh -F NAME.ssh" ./src NAME.default.hvm:src` (rsync in the guest too) or `scp -F NAME.ssh file NAME.default.hvm:/path`; without rsync, `tar c . \| hvm exec NAME -- tar x -C /dst` or `hvm exec NAME -- cat /path > file` |
+| Copy files in or out | `hvm ssh-config NAME > NAME.ssh` then `rsync -a -e "ssh -F NAME.ssh" ./src/ NAME.default.hvm:src` (trailing slash: contents into `~/src`; rsync in the guest too) or `scp -F NAME.ssh file NAME.default.hvm:/path`; the alias is `NAME.<context>.hvm`, `default` for the local socket, as `hvm ssh-config` prints it; without rsync, `tar c . \| hvm exec NAME -- tar x -C /dst` or `hvm exec NAME -- cat /path > file` |
 | Check secrets resolve | `hvm secrets --check -f hvm.yaml`: NAME SOURCE STATUS, `ok`, `missing: <reason>` or `optional, missing: <reason>`; no values, nothing sent; exit 1 when a required one is missing |
 | Rotate a secret | `hvm secrets -f hvm.yaml` (running workspaces get it at once and run `on_secrets`; open shells keep old values) |
 | Secret a program reads at a fixed path | `path: ~/.ssh/id_ed25519` on the entry, with `owner` and `mode` if needed; the copy rests on disk, unlike `/run/hvm/secrets` |
@@ -161,7 +161,8 @@ Error messages and remedies are in [reference.md](reference.md).
 - Passing `-N` or a command to `hvm forward`: it already runs `ssh -N`;
   only SPECs and, after `--`, ssh options.
 - Rebuilding to apply a resource change, or resizing to apply a Dockerfile
-  change: `resize` is for sizes and DNS, `rebuild` for the image.
+  change: `resize` is for sizes, DNS and hooks, `rebuild` for the image;
+  only a rebuild makes `on_create` pending again.
 - Writing a systemd unit with an `until mountpoint` loop or a polling
   script to run setup after the start: use `hooks`, whose failure is
   `hvm start`'s exit status.

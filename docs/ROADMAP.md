@@ -24,7 +24,7 @@ checks it cites by number are in `docs/SMOKE-CHECKS.md`.
 | 6a | Provisioning families: RHEL guests, address from the kernel | Done 2026-10-16 |
 | 6b | Consolidation after 6a: protocol 7, provisioning error, command line, test precision | Done 2026-10-16 |
 | 7a | Hooks and runtime extras: lifecycle hooks, secret copies at a path, optional secrets, `hvm secrets --check`, clock step on resume, protocol 8 | Done 2026-10-22 |
-| 7 | Agent feedback, later: 7b `hvm apply` with a dry run, a build-context digest, `hvm rebuild --drop-data` and a clearer dropped-disk error; 7c build-time secrets through BuildKit `--secret`, no ssh mounts; possibly 7d, persisted paths instead of a whole data mount | Not started |
+| 7 | Agent feedback, later: 7b `hvm apply` with a dry run, a build-context digest, `hvm rebuild --drop-data` and a clearer dropped-disk error; 7c build-time secrets through BuildKit `--secret`, no ssh mounts | Not started |
 | 5 | Later: egress policies, `devcontainer.json`, prebuilt bases, multi-host | Not started |
 
 Each phase gets its own design spec under `docs/superpowers/specs/` and plan
@@ -413,7 +413,7 @@ Deferred to later:
 - 7b: `hvm apply` with a dry run, a build-context digest,
   `hvm rebuild --drop-data` and a clearer dropped-disk error.
 - 7c: build-time secrets through BuildKit `--secret`, without ssh mounts.
-- Possibly 7d: persisted paths instead of a whole data mount, and a
+- A later phase: persisted paths instead of a whole data mount, and a
   rebuild warning when the image changes files under the mount.
 - A copy under the data mount whose secret is dropped in the same change
   as an `hvm rebuild` lingers, the rebuild having replaced the record with
