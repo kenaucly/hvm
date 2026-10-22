@@ -268,8 +268,9 @@ func testBuildSendsSecrets(t *testing.T, cmd, pattern, want string) {
 	assert.Equal(t, want, out.String())
 	require.Len(t, got, 1)
 	assert.Equal(t, resolvedSecrets(), got[0].spec.Secrets)
-	// The default secrets file sits in the context and is never packed.
-	assert.ElementsMatch(t, []string{"hvm.yaml", "Dockerfile.hvm", "npmrc"}, got[0].names)
+	// The default secrets file and hvm.yaml sit in the context and are
+	// never packed.
+	assert.ElementsMatch(t, []string{"Dockerfile.hvm", "npmrc"}, got[0].names)
 
 	got = nil
 	out.Reset()
@@ -350,6 +351,31 @@ func TestInspectShowsSecretInfo(t *testing.T) {
 	assert.Contains(t, out.String(), "\n  \"secrets\": [\n    {\n      \"name\": \"TOKEN\",\n      \"export\": true\n    }\n  ]")
 }
 
+// Only the hvm.yaml named by -f stays out of the build context: under
+// another name it is left out while a stray hvm.yaml beside it is packed.
+func TestCreateNeverPacksSpecFile(t *testing.T) {
+	var got []buildReq
+	env := envWith(buildStub(t, "POST /v1/workspaces", &got), map[string]string{"TOKEN": "t"})
+
+	dir := writeSecretsSpec(t)
+	var out, errb bytes.Buffer
+	require.Equal(t, 0, run(ctx, []string{"create", "-f", filepath.Join(dir, "hvm.yaml")}, &out, &errb, env), errb.String())
+	require.Len(t, got, 1)
+	assert.Contains(t, got[0].names, "Dockerfile.hvm")
+	assert.NotContains(t, got[0].names, "hvm.yaml")
+	assert.NotContains(t, got[0].names, "hvm.secrets.yaml")
+
+	got = nil
+	dir = writeSecretsSpec(t)
+	require.NoError(t, os.Rename(filepath.Join(dir, "hvm.yaml"), filepath.Join(dir, "other.yaml")))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "hvm.yaml"), []byte("name: stray\n"), 0o644))
+	out.Reset()
+	errb.Reset()
+	require.Equal(t, 0, run(ctx, []string{"create", "-f", filepath.Join(dir, "other.yaml")}, &out, &errb, env), errb.String())
+	require.Len(t, got, 1)
+	assert.ElementsMatch(t, []string{"hvm.yaml", "Dockerfile.hvm", "npmrc"}, got[0].names)
+}
+
 // The secrets file stays out of the build context wherever it sits in it,
 // also when the context is reached through a symlink; one outside the
 // context leaves the context whole.
@@ -373,21 +399,21 @@ func TestCreateNeverPacksSecretsFile(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "sub", "mine.yaml"), []byte("npmrc:\n  value: v\n"), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "sub", "keep"), nil, 0o644))
 	names := create("-f", filepath.Join(dir, "hvm.yaml"), "--secrets", filepath.Join(dir, "sub", "mine.yaml"))
-	assert.ElementsMatch(t, []string{"hvm.yaml", "Dockerfile.hvm", "npmrc", "sub", "sub/keep"}, names)
+	assert.ElementsMatch(t, []string{"Dockerfile.hvm", "npmrc", "sub", "sub/keep"}, names)
 
 	// --secrets naming another file inside the context while the default
 	// file is there too: neither is packed.
 	dir = writeSecretsSpec(t)
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "other.yaml"), []byte("npmrc:\n  value: v\n"), 0o600))
 	names = create("-f", filepath.Join(dir, "hvm.yaml"), "--secrets", filepath.Join(dir, "other.yaml"))
-	assert.ElementsMatch(t, []string{"hvm.yaml", "Dockerfile.hvm", "npmrc"}, names)
+	assert.ElementsMatch(t, []string{"Dockerfile.hvm", "npmrc"}, names)
 
 	// The default file next to an hvm.yaml reached through a symlink.
 	dir = writeSecretsSpec(t)
 	link := filepath.Join(t.TempDir(), "link")
 	require.NoError(t, os.Symlink(dir, link))
 	names = create("-f", filepath.Join(link, "hvm.yaml"))
-	assert.ElementsMatch(t, []string{"hvm.yaml", "Dockerfile.hvm", "npmrc"}, names)
+	assert.ElementsMatch(t, []string{"Dockerfile.hvm", "npmrc"}, names)
 
 	// A secrets file reached through a symlink inside the context: neither
 	// the link nor its target is packed.
@@ -395,15 +421,15 @@ func TestCreateNeverPacksSecretsFile(t *testing.T) {
 	require.NoError(t, os.Rename(filepath.Join(dir, "hvm.secrets.yaml"), filepath.Join(dir, "real.yaml")))
 	require.NoError(t, os.Symlink("real.yaml", filepath.Join(dir, "hvm.secrets.yaml")))
 	names = create("-f", filepath.Join(dir, "hvm.yaml"))
-	assert.ElementsMatch(t, []string{"hvm.yaml", "Dockerfile.hvm", "npmrc"}, names)
+	assert.ElementsMatch(t, []string{"Dockerfile.hvm", "npmrc"}, names)
 
-	// --secrets outside the context packs the context whole.
+	// --secrets outside the context packs the rest of the context.
 	dir = writeSecretsSpec(t)
 	require.NoError(t, os.Remove(filepath.Join(dir, "hvm.secrets.yaml")))
 	other := filepath.Join(t.TempDir(), "mine.yaml")
 	require.NoError(t, os.WriteFile(other, []byte("npmrc:\n  value: v\n"), 0o600))
 	names = create("-f", filepath.Join(dir, "hvm.yaml"), "--secrets", other)
-	assert.ElementsMatch(t, []string{"hvm.yaml", "Dockerfile.hvm", "npmrc"}, names)
+	assert.ElementsMatch(t, []string{"Dockerfile.hvm", "npmrc"}, names)
 }
 
 // Without -f each command reads hvm.yaml from the current directory, with
@@ -422,7 +448,7 @@ func TestSpecFromCurrentDirectory(t *testing.T) {
 		assert.Equal(t, tc.want, out.String(), tc.cmd)
 		require.Len(t, got, 1, tc.cmd)
 		assert.Equal(t, resolvedSecrets(), got[0].spec.Secrets, tc.cmd)
-		assert.ElementsMatch(t, []string{"hvm.yaml", "Dockerfile.hvm", "npmrc"}, got[0].names, tc.cmd)
+		assert.ElementsMatch(t, []string{"Dockerfile.hvm", "npmrc"}, got[0].names, tc.cmd)
 	}
 
 	var got [][]api.Secret

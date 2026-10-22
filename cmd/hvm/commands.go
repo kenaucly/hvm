@@ -89,8 +89,9 @@ func printDone(stdout io.Writer, verb string, w api.Workspace) {
 // buildFromSpec parses the -f and --secrets flags from args with fs, which
 // may hold flags of its own, loads the hvm.yaml -f names, resolves its
 // secrets with ep's environment and passes its spec, secrets included, and
-// its packed build context to call through packAndCall. A secret that does
-// not resolve fails before anything is sent.
+// its packed build context, without the hvm.yaml or the secrets files, to
+// call through packAndCall. A secret that does not resolve fails before
+// anything is sent.
 func buildFromSpec(ctx context.Context, ep *endpoint, fs *flag.FlagSet, args []string, stdout, stderr io.Writer, call buildCall) (api.Workspace, error) {
 	path, secretsPath, err := parseSpecFlags(fs, args, stderr)
 	if err != nil {
@@ -111,8 +112,8 @@ func buildFromSpec(ctx context.Context, ep *endpoint, fs *flag.FlagSet, args []s
 }
 
 // packAndCall passes cs and the build context ctxDir, packed as it is read
-// and never holding the secrets files packExclude names for the hvm.yaml at
-// path and secretsPath, to call, with stdout for the build output.
+// and never holding the files packExclude names for the hvm.yaml at path and
+// secretsPath, to call, with stdout for the build output.
 func packAndCall(ctx context.Context, cs api.CreateSpec, ctxDir, path, secretsPath string, stdout io.Writer, call buildCall) (api.Workspace, error) {
 	pr, pw := io.Pipe()
 	// Closing the read side when the call returns ends a Pack still writing.
@@ -123,12 +124,13 @@ func packAndCall(ctx context.Context, cs api.CreateSpec, ctxDir, path, secretsPa
 }
 
 // packExclude returns the files a pack of the build context of the hvm.yaml
-// at path leaves out: secretsPath and the default secrets file next to the
+// at path leaves out: that hvm.yaml, so an edit of it never changes the
+// context's digest, secretsPath and the default secrets file next to the
 // hvm.yaml, which is left out too when another is in use, since a stray one
 // may hold inline values. Pack matches them by file identity, so any
-// spelling of either path will do.
+// spelling of these paths will do.
 func packExclude(path, secretsPath string) []string {
-	return []string{secretsPath, filepath.Join(filepath.Dir(path), "hvm.secrets.yaml")}
+	return []string{path, secretsPath, filepath.Join(filepath.Dir(path), "hvm.secrets.yaml")}
 }
 
 // resize applies the resources and disk sizes of the hvm.yaml named by -f to

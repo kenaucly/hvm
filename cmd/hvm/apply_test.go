@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -220,14 +221,14 @@ func TestApplyCreateStep(t *testing.T) {
 	require.Len(t, s.builds, 1)
 	assert.Equal(t, resolvedSecrets(), s.builds[0].spec.Secrets)
 	assert.Equal(t, "Dockerfile.hvm", s.builds[0].spec.Dockerfile)
-	// The default secrets file is never packed.
-	assert.ElementsMatch(t, []string{"hvm.yaml", "Dockerfile.hvm", "npmrc"}, s.builds[0].names)
+	// Neither hvm.yaml nor the default secrets file is packed.
+	assert.ElementsMatch(t, []string{"Dockerfile.hvm", "npmrc"}, s.builds[0].names)
 }
 
 func TestApplyRebuildSendsDigestAndDropData(t *testing.T) {
 	dir := writeSecretsSpec(t)
 	var buf bytes.Buffer
-	require.NoError(t, buildctx.Pack(dir, &buf, filepath.Join(dir, "hvm.secrets.yaml")))
+	require.NoError(t, buildctx.Pack(dir, &buf, filepath.Join(dir, "hvm.yaml"), filepath.Join(dir, "hvm.secrets.yaml")))
 	digest, err := buildctx.Digest(&buf, "Dockerfile.hvm")
 	require.NoError(t, err)
 
@@ -256,6 +257,33 @@ func TestApplyRebuildSendsDigestAndDropData(t *testing.T) {
 	assert.True(t, s.planReq.DropData)
 	require.Len(t, s.builds, 1)
 	assert.Equal(t, "true", s.builds[0].dropData)
+}
+
+// An edit of hvm.yaml leaves the plan request's digest alone, since the
+// spec file is never packed; an edit of the Dockerfile changes it.
+func TestApplyDigestIgnoresSpecFile(t *testing.T) {
+	dir := writeSecretsSpec(t)
+	digest := func() string {
+		t.Helper()
+		s := &applyStub{}
+		code, _, errb := runApply(ctx, newApplyStub(t, s), dir, "--dry-run")
+		require.Equal(t, 0, code, errb)
+		require.Regexp(t, "^sha256:[0-9a-f]{64}$", s.planReq.ContextDigest)
+		return s.planReq.ContextDigest
+	}
+	appendTo := func(name, text string) {
+		t.Helper()
+		f, err := os.OpenFile(filepath.Join(dir, name), os.O_APPEND|os.O_WRONLY, 0)
+		require.NoError(t, err)
+		_, err = f.WriteString(text)
+		require.NoError(t, err)
+		require.NoError(t, f.Close())
+	}
+	before := digest()
+	appendTo("hvm.yaml", "resources:\n  memory_mib: 3072\n")
+	assert.Equal(t, before, digest())
+	appendTo("Dockerfile.hvm", "# a comment\n")
+	assert.NotEqual(t, before, digest())
 }
 
 func TestApplyRefusesDropWithoutFlag(t *testing.T) {

@@ -207,7 +207,8 @@ relative to the YAML), `build.dockerfile` (default `Dockerfile.hvm`),
 (`1.1.1.1`), `data`, `hooks` and `secrets`, the last three described below.
 A name is 1 to 31 lower-case letters, digits and `-`, starting with a
 letter, unique per user. The build context is packed on the machine running
-`hvm`, honours `.dockerignore` and never includes the secrets file. An
+`hvm`, honours `.dockerignore` and never includes `hvm.yaml` or
+`hvm.secrets.yaml`, so an edit of the YAML alone never plans a rebuild. An
 unknown key is an error. `hooks` maps `on_create`, `on_start` and
 `on_secrets` each to a list of shell commands, at most 64 a hook and 4096
 bytes a command; "Hooks" below says when each runs.
