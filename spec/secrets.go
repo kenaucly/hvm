@@ -13,9 +13,10 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// ReservedNames are the variables the agent sets for every exec; a secret
-// may not take one of these names.
-var ReservedNames = []string{"PATH", "HOME", "USER", "LANG", "TERM", "HVM_WORKSPACE"}
+// ReservedNames are the variables the agent sets for every exec, and
+// HVM_HOOK, which it sets after the secrets for a hook; a secret may not
+// take one of these names.
+var ReservedNames = []string{"PATH", "HOME", "USER", "LANG", "TERM", "HVM_WORKSPACE", "HVM_HOOK"}
 
 // SecretNamePattern is what a secret name must match.
 var SecretNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
@@ -90,6 +91,29 @@ func CheckSecretTarget(i int, path, owner, mode string) error {
 	if mode != "" && !secretModePattern.MatchString(mode) {
 		return fmt.Errorf("secrets[%d].mode: %q is not three or four octal digits from 0400 to 0777", i, mode)
 	}
+	return nil
+}
+
+// SecretTargets finds secrets that declare the same path. Paths are
+// compared as written, the part after ~ cleaned, since the CLI cannot know
+// the guest's home directories: ~/a and /root/a do not collide.
+type SecretTargets map[string]int
+
+// Check returns "secrets[i].path: duplicate of secrets[j]" when the secret
+// at an earlier index j declared path, and otherwise notes path for i and
+// returns nil. An empty path is never a duplicate.
+func (t SecretTargets) Check(i int, path string) error {
+	if path == "" {
+		return nil
+	}
+	key := path
+	if strings.HasPrefix(path, "~/") {
+		key = "~" + filepath.Clean(path[1:])
+	}
+	if j, ok := t[key]; ok {
+		return fmt.Errorf("secrets[%d].path: duplicate of secrets[%d]", i, j)
+	}
+	t[key] = i
 	return nil
 }
 
@@ -208,6 +232,7 @@ func knownKeys(node *yaml.Node, typ string, keys ...string) error {
 func validateSecrets(secrets []Secret) []error {
 	var errs []error
 	seen := map[string]bool{}
+	targets := SecretTargets{}
 	for i, s := range secrets {
 		if err := CheckSecretName(i, s.Name); err != nil {
 			errs = append(errs, err)
@@ -225,6 +250,8 @@ func validateSecrets(secrets []Secret) []error {
 			errs = append(errs, fmt.Errorf("secret %s: value is not allowed here; put it in hvm.secrets.yaml", s.Name))
 		}
 		if err := CheckSecretTarget(i, s.Path, s.Owner, s.Mode); err != nil {
+			errs = append(errs, err)
+		} else if err := targets.Check(i, s.Path); err != nil {
 			errs = append(errs, err)
 		}
 	}

@@ -61,6 +61,8 @@ type RunSecrets struct {
 	// chown sets the owner of an open file or directory; nil means
 	// f.Chown.
 	chown func(f *os.File, uid, gid int) error
+	// unlink removes a copy an earlier Setup wrote; nil means unix.Unlink.
+	unlink func(path string) error
 	// log takes the lines about recorded copies left in place; nil means
 	// slog.Default().
 	log *slog.Logger
@@ -107,6 +109,10 @@ func (s RunSecrets) WriteSecrets(user string, secrets []wire.Secret) error {
 	log := s.log
 	if log == nil {
 		log = slog.Default()
+	}
+	unlink := s.unlink
+	if unlink == nil {
+		unlink = unix.Unlink
 	}
 
 	tmpfs, err := isTmpfs(filepath.Dir(root))
@@ -166,7 +172,7 @@ func (s RunSecrets) WriteSecrets(user string, secrets []wire.Secret) error {
 	if err := sweepSecrets(dir, keep); err != nil {
 		return err
 	}
-	return placeCopies(record, secrets, targets, chown, log)
+	return placeCopies(record, secrets, targets, chown, unlink, log)
 }
 
 // sweepSecrets removes the regular files in dir, Root/secrets, that keep
@@ -257,17 +263,19 @@ func resolveTargets(root, user string, def account, secrets []wire.Secret, looku
 // placeCopies makes the copies match targets, the resolved target of each
 // of secrets. It reads the file record, the copies earlier Setups wrote,
 // and removes each one targets no longer names while Lstat still finds a
-// regular file there; one that is now something else, or gone, or that
-// cannot be removed is logged and left. Dropped copies go first, so a path
-// that moves from one secret to another keeps the new copy. It then writes
-// each copy: its missing parent directories made 0700 and owned by its
-// owner, then the file replaced by rename with Mode, or 0600 when Mode is
-// 0, and the same owner, stopping at the first failure. Whether the copies
-// all succeed or one fails, it last rewrites the record with writeRecord
-// as the copies this run wrote and the recorded ones still wanted, so the
-// record never names a path no Setup wrote. A record that cannot be
-// written after a failed copy is logged, and the copy's error returned.
-func placeCopies(record string, secrets []wire.Secret, targets []target, chown func(f *os.File, uid, gid int) error, log *slog.Logger) error {
+// regular file there, through unlink; one that is now something else, or
+// gone, or that cannot be removed is logged and left. Dropped copies go
+// first, so a path that moves from one secret to another keeps the new
+// copy. It then writes each copy: its missing parent directories made 0700
+// and owned by its owner, then the file replaced by rename with Mode, or
+// 0600 when Mode is 0, and the same owner, stopping at the first failure.
+// Whether the copies all succeed or one fails, it last rewrites the record
+// with writeRecord as the copies this run wrote, the recorded ones still
+// wanted and then the dropped ones it could not remove, so that the next
+// Setup tries those again, and the record never names a path no Setup
+// wrote. A record that cannot be written after a failed copy is logged,
+// and the copy's error returned.
+func placeCopies(record string, secrets []wire.Secret, targets []target, chown func(f *os.File, uid, gid int) error, unlink func(path string) error, log *slog.Logger) error {
 	want := map[string]bool{}
 	var paths []string
 	for _, tg := range targets {
@@ -282,11 +290,13 @@ func placeCopies(record string, secrets []wire.Secret, targets []target, chown f
 		return fmt.Errorf("secrets record: %w", err)
 	}
 	kept := map[string]bool{}
+	var retry []string
 	for _, p := range recorded {
-		if want[p] {
+		switch {
+		case want[p]:
 			kept[p] = true
-		} else {
-			removeCopy(p, log)
+		case !removeCopy(p, unlink, log):
+			retry = append(retry, p)
 		}
 	}
 
@@ -298,6 +308,7 @@ func placeCopies(record string, secrets []wire.Secret, targets []target, chown f
 			list = append(list, p)
 		}
 	}
+	list = append(list, retry...)
 	if rerr := writeRecord(record, list, chown); rerr != nil {
 		if err != nil {
 			log.Warn("secret copies not recorded", "path", record, "err", rerr)
@@ -377,19 +388,25 @@ func readPaths(path string) ([]string, error) {
 
 // removeCopy unlinks path, a copy an earlier Setup wrote, when Lstat finds
 // a regular file there, and logs why it left it otherwise. Unlink, unlike
-// os.Remove, never removes a directory that took the file's place.
-func removeCopy(path string, log *slog.Logger) {
+// os.Remove, never removes a directory that took the file's place. It
+// reports whether the copy is done with: false when the unlink, or an
+// Lstat for another reason than a missing file, failed, so the copy may
+// still be there; true when it is removed, gone or no longer a regular file.
+func removeCopy(path string, unlink func(path string) error, log *slog.Logger) bool {
 	fi, err := os.Lstat(path)
 	switch {
 	case err != nil:
 		log.Info("secret copy left in place", "path", path, "err", stepError(err))
+		return errors.Is(err, fs.ErrNotExist)
 	case !fi.Mode().IsRegular():
 		log.Info("secret copy left in place", "path", path, "reason", "not a regular file")
 	default:
-		if err := unix.Unlink(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := unlink(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			log.Warn("secret copy not removed", "path", path, "err", err)
+			return false
 		}
 	}
+	return true
 }
 
 // makeParents creates each missing directory of dir, top down, with mode

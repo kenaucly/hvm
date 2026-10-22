@@ -532,11 +532,13 @@ func probeLoop(ctx context.Context, path string, owner int) error {
 // <message>"), announces another protocol (that error is returned as is),
 // or ctx is done (a *probeError is returned). A Thaw whose reply was lost
 // can be sent again: the agent thaws a filesystem that is not frozen
-// without an error.
+// without an error. Each attempt carries the host's time as it is sent, so
+// a retry never steps the guest's clock to the time of an earlier one.
 func thawLoop(ctx context.Context, path string, owner int, req wire.Thaw) error {
 	tick := time.NewTicker(statusPoll)
 	defer tick.Stop()
 	for {
+		req.Now = time.Now().UnixNano()
 		err := guest.Thaw(ctx, path, owner, req)
 		var te *guest.ThawError
 		switch {

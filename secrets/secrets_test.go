@@ -264,6 +264,12 @@ func TestCheck(t *testing.T) {
 		"secrets[4].name: " + long + " is longer than 64 bytes",
 	}, "\n"))
 
+	err = Check([]api.Secret{{Name: "A", Path: "~/.k"}, {Name: "B", Path: "/root/.k"}, {Name: "C", Path: "~/.k"}, {Name: "HVM_HOOK"}})
+	require.EqualError(t, err, strings.Join([]string{
+		"secrets[2].path: duplicate of secrets[0]",
+		"secrets[3].name: HVM_HOOK is reserved",
+	}, "\n"))
+
 	err = Check([]api.Secret{{Name: "my-token", Export: true, Value: []byte{0}}, {Name: "BIG", Value: kib(65)}})
 	require.EqualError(t, err, strings.Join([]string{
 		`secrets[0].name: "my-token" is not a valid name; use letters, digits and _`,

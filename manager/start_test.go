@@ -916,6 +916,54 @@ func TestStartResumeThawTimeoutNamesStage(t *testing.T) {
 	assert.Equal(t, store.StateStopped, storeRow(t, f, w.ID).State)
 }
 
+func TestStartResumeRetriedThawCarriesFreshTime(t *testing.T) {
+	f := newFixture(t)
+	f.suspended(t, 1000, "demo")
+	// The first two Thaws are read and dropped, the connection closed
+	// without an answer; the third and everything after are answered.
+	var mu sync.Mutex
+	var thaws []wire.Thaw
+	var sent []time.Time
+	f.withAgent(t, guesttest.Listen(t, guesttest.Agent(testHello, func(c net.Conn) {
+		fr, err := wire.NewDecoder(c).Read()
+		if err != nil {
+			return
+		}
+		switch fr.Type {
+		case wire.TypeThaw:
+			var req wire.Thaw
+			if fr.Unmarshal(&req) != nil {
+				return
+			}
+			mu.Lock()
+			thaws = append(thaws, req)
+			sent = append(sent, time.Now())
+			drop := len(thaws) <= 2
+			mu.Unlock()
+			if drop {
+				return
+			}
+			wire.NewEncoder(c).Write(wire.Frame{Type: wire.TypeDone})
+		case wire.TypeSetup:
+			wire.NewEncoder(c).Write(wire.Frame{Type: wire.TypeDone})
+		case wire.TypeConnect:
+			wire.NewEncoder(c).Write(wire.Frame{Type: wire.TypeConnected})
+		}
+		io.Copy(io.Discard, c)
+	})))
+	f.r.show = []string{showActive}
+
+	_, err := f.m.Start(ctx, 1000, "demo", io.Discard)
+	require.NoError(t, err)
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, thaws, 3)
+	assert.Greater(t, thaws[2].Now, thaws[0].Now, "a retried thaw carries the time it is sent, not the first attempt's")
+	for i, req := range thaws {
+		assert.InDelta(t, sent[i].UnixNano(), req.Now, float64(100*time.Millisecond), "thaw %d carries the host's time when it was sent", i)
+	}
+}
+
 func TestStartBootSendsNoThaw(t *testing.T) {
 	f := newFixture(t)
 	f.running(t, 1000, "demo")

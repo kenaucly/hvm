@@ -32,6 +32,13 @@ func NewRunSecrets(root, record string, isTmpfs func(dir string) (bool, error), 
 	return RunSecrets{Root: root, Record: record, isTmpfs: isTmpfs, lookup: lookup, chown: chown, log: log}
 }
 
+// WithUnlink returns s using unlink in place of unix.Unlink to remove a
+// dropped copy.
+func WithUnlink(s RunSecrets, unlink func(path string) error) RunSecrets {
+	s.unlink = unlink
+	return s
+}
+
 // RecordFile is the default Record of RunSecrets.
 const RecordFile = recordFile
 

@@ -229,7 +229,7 @@ func freezeRequest(w store.Workspace) wire.Freeze {
 
 // thawRequest builds the Thaw that undoes freezeRequest(w), with the host's
 // time now, so that a guest whose clock stood still while it was paused or
-// suspended steps it forward.
+// suspended steps it forward. thawLoop sets the time again at every attempt.
 func thawRequest(w store.Workspace) wire.Thaw {
 	return wire.Thaw{Paths: dataPaths(w), Now: time.Now().UnixNano()}
 }

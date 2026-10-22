@@ -72,6 +72,14 @@ func TestValidateSecrets(t *testing.T) {
 			[]Secret{{Name: long}},
 			"secrets[0].name: " + long + " is longer than 64 bytes",
 		},
+		"duplicate path": {
+			[]Secret{{Name: "a", Path: "/etc/k"}, {Name: "b", Path: "/etc/k"}},
+			"secrets[1].path: duplicate of secrets[0]",
+		},
+		"duplicate home path": {
+			[]Secret{{Name: "a", Path: "~/.k"}, {Name: "b"}, {Name: "c", Path: "~/.k"}},
+			"secrets[2].path: duplicate of secrets[0]",
+		},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -82,6 +90,9 @@ func TestValidateSecrets(t *testing.T) {
 
 	w := base(Secret{Name: strings.Repeat("A", 64)}, Secret{Name: "_x1", Export: true, Source: Source{Command: "true"}})
 	assert.NoError(t, w.Validate(), "a 64-byte name and a single source pass")
+	w = base(Secret{Name: "a", Path: "~/.k"}, Secret{Name: "b", Path: "/root/.k"}, Secret{Name: "c", Path: "/etc/k"})
+	assert.NoError(t, w.Validate(), "paths are compared as written: the CLI cannot know homes")
+	assert.Contains(t, ReservedNames, "HVM_HOOK", "hooks see HVM_HOOK after the secrets")
 	for _, n := range ReservedNames {
 		w := base(Secret{Name: n})
 		assert.EqualError(t, w.Validate(), "secrets[0].name: "+n+" is reserved")
@@ -286,4 +297,14 @@ func TestCheckSecretTarget(t *testing.T) {
 		assert.NoError(t, CheckSecretTarget(2, a[0], a[1], a[2]), a)
 	}
 	assert.Equal(t, "0600", DefaultSecretMode)
+}
+
+func TestSecretTargets(t *testing.T) {
+	targets := SecretTargets{}
+	require.NoError(t, targets.Check(0, "~/a"))
+	require.NoError(t, targets.Check(1, ""))
+	require.NoError(t, targets.Check(2, ""), "an empty path is never a duplicate")
+	require.NoError(t, targets.Check(3, "/root/a"), "a home is not known on the CLI")
+	assert.EqualError(t, targets.Check(4, "~/a/"), "secrets[4].path: duplicate of secrets[0]")
+	assert.EqualError(t, targets.Check(5, "/root/a"), "secrets[5].path: duplicate of secrets[3]")
 }

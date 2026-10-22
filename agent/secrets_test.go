@@ -480,6 +480,41 @@ func TestWriteSecretsRemovesDroppedPath(t *testing.T) {
 	assert.NotContains(t, logs.String(), "level=ERROR")
 }
 
+// TestWriteSecretsKeepsUnremovedCopy pins the record after an unlink of a
+// dropped copy fails: the path stays listed, so the next Setup tries again,
+// and goes once the unlink succeeds.
+func TestWriteSecretsKeepsUnremovedCopy(t *testing.T) {
+	sw, _, l, logs := secretsLogged(t)
+	home := devHome(t, l)
+	a, b := filepath.Join(home, ".a"), filepath.Join(home, ".b")
+	fail := true
+	sw = agent.WithUnlink(sw, func(path string) error {
+		if fail && path == b {
+			return syscall.EBUSY
+		}
+		return syscall.Unlink(path)
+	})
+	require.NoError(t, sw.WriteSecrets("dev", []wire.Secret{
+		{Name: "a", Value: []byte("a"), Path: "~/.a"},
+		{Name: "b", Value: []byte("b"), Path: "~/.b"},
+	}))
+
+	require.NoError(t, sw.WriteSecrets("dev", []wire.Secret{{Name: "a", Value: []byte("a"), Path: "~/.a"}}))
+	assert.FileExists(t, b, "the unlink failed")
+	assert.Contains(t, logs.String(), `msg="secret copy not removed" path=`+b)
+	assert.Equal(t, a+"\n"+b+"\n", readString(t, sw.Record), "a copy not removed stays recorded")
+
+	require.NoError(t, sw.WriteSecrets("dev", nil))
+	assert.FileExists(t, b, "still failing, still kept")
+	assert.Equal(t, b+"\n", readString(t, sw.Record))
+
+	fail = false
+	require.NoError(t, sw.WriteSecrets("dev", nil))
+	assert.NoFileExists(t, a)
+	assert.NoFileExists(t, b, "the next Setup removed it")
+	assert.NoFileExists(t, sw.Record)
+}
+
 func TestRecordFileDefault(t *testing.T) {
 	assert.Equal(t, "/var/lib/hvm/paths", agent.RecordFile, "on the root disk, not the tmpfs")
 }

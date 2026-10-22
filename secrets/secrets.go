@@ -174,12 +174,13 @@ func resolveOne(src spec.Source, dir string, env func(string) string, run Runner
 	}
 }
 
-// Check validates names, uniqueness, reserved names, the target fields, the
-// NUL rule for exported values and both size limits; the CLI and hvmd both
-// call it.
+// Check validates names, uniqueness, reserved names, the target fields and
+// their uniqueness, the NUL rule for exported values and both size limits;
+// the CLI and hvmd both call it.
 func Check(list []api.Secret) error {
 	var errs []error
 	seen := map[string]bool{}
+	targets := spec.SecretTargets{}
 	total := 0
 	for i, s := range list {
 		if err := spec.CheckSecretName(i, s.Name); err != nil {
@@ -189,6 +190,8 @@ func Check(list []api.Secret) error {
 		}
 		seen[s.Name] = true
 		if err := spec.CheckSecretTarget(i, s.Path, s.Owner, s.Mode); err != nil {
+			errs = append(errs, err)
+		} else if err := targets.Check(i, s.Path); err != nil {
 			errs = append(errs, err)
 		}
 		if s.Export && bytes.IndexByte(s.Value, 0) >= 0 {
