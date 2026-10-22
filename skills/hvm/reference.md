@@ -59,9 +59,11 @@ remedy; `hvm inspect NAME` shows `last_error` for a failed start.
 ## Behaviour worth knowing
 
 - `hvm create` resolves secrets on the machine running `hvm`, sends values
-  to hvmd, which stores them and delivers them at every start. The build
-  never sees them: install private dependencies after `hvm start`, inside
-  the guest, not in the Dockerfile.
+  to hvmd, which stores them and delivers them at every start. The
+  Dockerfile build gets every one as a BuildKit secret, read only by a
+  step that mounts it, `RUN --mount=type=secret,id=NAME,required=true CMD`,
+  at `/run/secrets/NAME`; such a step never runs from the cache, so keep it
+  in a named stage and copy its result out.
 - In the guest: `/run/hvm/secrets/NAME` (0400, default user), `/run/hvm/env`
   with `export NAME='value'` lines (0440, root and the default user's
   group), sourced by login shells through `/etc/profile.d/hvm-secrets.sh`
@@ -99,7 +101,8 @@ remedy; `hvm inspect NAME` shows `last_error` for a failed start.
   `create: no such workspace`; `stop: workspace is running`,
   `stop: workspace is suspended` or `stop: on_create pending`; `rebuild`
   with the first of `image unknown` (built before apply existed),
-  `build context changed`, `hvm.yaml adds a data disk`,
+  `build context changed`, `build secret changed` (a secret the
+  Dockerfile mounts has a new value), `hvm.yaml adds a data disk`,
   `data disk dropped; /home will be lost`, `data disk is missing`;
   `resize: memory_mib 2048 to 4096, disk_gib 10 to 20` (also `vcpus`,
   `data.size_gib`, `data.mount /home to /srv`, `dns`, `hooks`);

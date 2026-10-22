@@ -285,8 +285,8 @@ never changes. The README is the user manual.
     shows `clock stepped forward by 1m10s` or about that; on `tsc`,
     Firecracker has already moved the clock and the line may be missing.
 57. With an ssh agent holding a key where `hvm` runs, `ssh-add -l` listing
-    it, `hvm ssh demo -- -A ssh-add -l` lists the same key, and
-    `hvm ssh demo -- ssh-add -l` without `-A` prints
+    it, `hvm ssh demo -- ssh-add -l` lists the same key, and
+    `hvm ssh demo -- -a ssh-add -l` prints
     `Could not open a connection to your authentication agent.` and exits
     2.
 58. `hvm exec demo -- sh -c 'apt-get update && apt-get install -y rsync'`,
@@ -376,3 +376,47 @@ never changes. The README is the user manual.
     command again prints `secrets of demo unchanged` alone, without
     `delivered` and without the hook's lines, and exits 0, and
     `hvm exec demo -- cat /run/hvm/secrets/GITHUB_TOKEN` prints `y`.
+69. From the repository root, `hvm rm --force demo` if it exists,
+    `rm -rf /tmp/hvm-build && cp -r examples/ubuntu /tmp/hvm-build && cd /tmp/hvm-build`,
+    then put a stage in front of the Dockerfile with
+    `printf 'FROM ubuntu:24.04 AS tokens\nRUN --mount=type=secret,id=GITHUB_TOKEN,required=true wc -c < /run/secrets/GITHUB_TOKEN > /token-length\n' | cat - Dockerfile.hvm > D && mv D Dockerfile.hvm`
+    and `echo 'COPY --from=tokens /token-length /token-length' >> Dockerfile.hvm`.
+    `GITHUB_TOKEN=hvm-token-7c hvm create -f hvm.yaml` streams the build,
+    in which the `tokens` stage's `RUN` line shows no `CACHED`, and prints
+    `created demo (<id>)`; `hvm start demo`, then
+    `hvm exec demo -- cat /token-length` prints `12`, and
+    `hvm exec demo -- grep -rlF hvm-token-7c /etc /usr /srv /root /home /var /opt`
+    prints nothing and exits 1.
+70. `hvm stop demo && GITHUB_TOKEN=hvm-token-7c hvm rebuild -f hvm.yaml`
+    streams a build in which every step of the stage without a name prints
+    `CACHED` and the `tokens` stage's `RUN` runs again, and prints
+    `rebuilt demo (<id>)`; `hvm start demo`.
+71. `GITHUB_TOKEN=hvm-token-7c hvm apply --dry-run -f hvm.yaml` prints
+    `plan for demo:` and `  secrets: 1 declared` alone.
+    `GITHUB_TOKEN=hvm-token-7c-rotated hvm apply --dry-run -f hvm.yaml`
+    prints `  stop: workspace is running`, `  rebuild: build secret changed`
+    and `  start`. `GITHUB_TOKEN=hvm-token-7c-rotated hvm apply -f hvm.yaml`
+    runs it, prints `applied demo` and exits 0, and
+    `hvm exec demo -- cat /token-length` prints `20`.
+72. `printf '  - name: OTHER\n    export: true\n' >> hvm.yaml`, then
+    `OTHER=1 GITHUB_TOKEN=hvm-token-7c-rotated hvm apply -f hvm.yaml` plans
+    and runs `  secrets: 2 declared` alone, and
+    `OTHER=2 GITHUB_TOKEN=hvm-token-7c-rotated hvm apply --dry-run -f hvm.yaml`
+    plans `  secrets: 2 declared` alone again: a secret the Dockerfile does
+    not mount never plans a rebuild.
+73. `printf '  - name: MISSING\n    optional: true\n' >> hvm.yaml` and
+    `sed -i 's|^RUN --mount=type=secret,id=GITHUB_TOKEN|RUN --mount=type=secret,id=MISSING test ! -e /run/secrets/MISSING\nRUN --mount=type=secret,id=GITHUB_TOKEN|' Dockerfile.hvm`,
+    GNU sed turning the `\n` into a line break, then
+    `OTHER=2 GITHUB_TOKEN=hvm-token-7c-rotated hvm apply -f hvm.yaml` prints
+    `secret MISSING: not set, skipped`, plans
+    `rebuild: build context changed`, and the build passes, the `test` step
+    running without the file;
+    `sed -i 's|id=MISSING test|id=MISSING,required=true test|' Dockerfile.hvm`
+    and the same apply fails with `secret MISSING: not found` in the build
+    output and `apply stopped at rebuild`, exit 1, the workspace stopped.
+74. With an ssh agent holding a key where `hvm` runs,
+    `hvm ssh demo -- ssh-add -l` lists the same key,
+    `hvm ssh demo -- -a ssh-add -l` prints
+    `Could not open a connection to your authentication agent.` and exits
+    2, and `hvm ssh-config demo` prints a `    ForwardAgent yes` line after
+    `IdentityFile`.

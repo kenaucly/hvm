@@ -25,7 +25,7 @@ checks it cites by number are in `docs/SMOKE-CHECKS.md`.
 | 6b | Consolidation after 6a: protocol 7, provisioning error, command line, test precision | Done 2026-10-16 |
 | 7a | Hooks and runtime extras: lifecycle hooks, secret copies at a path, optional secrets, `hvm secrets --check`, clock step on resume, protocol 8 | Done 2026-10-22 |
 | 7b | `hvm apply` with a dry run, a build-context digest, `hvm rebuild --drop-data` and a clearer dropped-disk error, unchanged secrets left alone | Done 2026-10-22 |
-| 7c | Agent feedback, later: build-time secrets through BuildKit `--secret`, no ssh mounts | Not started |
+| 7c | Build secrets through BuildKit's secret mount, with the cache skipped for the stages that mount one, and agent forwarding by default | Done 2026-10-22 |
 | 5 | Later: egress policies, `devcontainer.json`, prebuilt bases, multi-host | Not started |
 
 Each phase gets its own design spec under `docs/superpowers/specs/` and plan
@@ -415,6 +415,7 @@ Deferred to later:
   `hvm rebuild --drop-data` and a clearer dropped-disk error. Done; see
   7b below.
 - 7c: build-time secrets through BuildKit `--secret`, without ssh mounts.
+  Done; see 7c below.
 - A later phase: persisted paths instead of a whole data mount, and a
   rebuild warning when the image changes files under the mount.
 - A copy under the data mount whose secret is dropped in the same change
@@ -488,7 +489,73 @@ Deferred to later:
   nothing; the hook's command is run with `hvm exec`, or a value changed.
   A row flag recording a failed delivery would let a retry redeliver.
 - 7c: build-time secrets through BuildKit `--secret`, without ssh mounts.
+  Done; see 7c below.
 - A Dockerfile lint, `hvm validate`, `hvm init` and presets.
+
+### 7c: build secrets and agent forwarding
+
+Done; spec at
+`docs/superpowers/specs/2026-10-22-phase7c-build-secrets-design.md`, plan
+at `docs/superpowers/plans/2026-10-22-phase7c-build-secrets.md`. The last
+of the three phases cut from the agents' feedback. Every secret `hvm.yaml`
+declares is passed to the user's Dockerfile build as a BuildKit secret
+under its name, `--secret id=NAME,src=PATH` from a root-only file removed
+after the build, and a step reads it with
+`RUN --mount=type=secret,id=NAME`, at `/run/secrets/NAME` for that step
+only; a mount is `required=false` by default, and `required=true` fails
+the build with `secret NAME: not found`. A step that mounts a secret
+never runs from the cache: hvmd scans the Dockerfile's `RUN` instructions
+and passes `--no-cache-filter=STAGE` for every named stage that mounts
+one, and `--no-cache` when a stage without a name does. hvmd stores a
+digest of the mounted secrets' values beside the context digest at create
+and rebuild and carries it through snapshots, clones and restores;
+`hvm apply` sends the digest of the values it resolved, and the plan gains
+the rebuild reason `build secret changed`, after `image unknown` and
+`build context changed`. `hvm ssh`, `hvm forward` and the `hvm ssh-config`
+stanza forward the ssh agent by default, `-o ForwardAgent=yes` and
+`ForwardAgent yes`, and `hvm ssh NAME -- -a` turns it off (smoke checks 57,
+corrected, and 69 to 74).
+
+Decided during design:
+
+- No new YAML key: every declared secret is available to the build, since
+  the Dockerfile opts in by name and BuildKit copies an unmounted secret
+  nowhere. Only the user's Dockerfile build gets them, not the
+  provisioning build.
+- The values reach `docker buildx build` as files, since the host command
+  seam takes no environment.
+- A build secret is also a runtime secret, stored and delivered as before.
+- `hvm apply` rebuilds when a secret the Dockerfile mounts changed, not
+  when any secret changed: the CLI and hvmd each digest the mounted
+  secrets' values, and a secret the Dockerfile does not mount never plans
+  a rebuild, while `hvm secrets` alone leaves the image as built.
+- BuildKit keys a step by its command and inputs, not by a mounted
+  secret's content, and its cache is one per Docker daemon, shared by
+  every owner on the host, so a step that mounts a secret never runs from
+  the cache; the README shows a named stage for those steps, the rest
+  cached as before.
+- Agent forwarding is on by default wherever the ssh arguments reach, the
+  editor's stanza included; OpenSSH's `-a` beats `-o ForwardAgent=yes`
+  whatever the order, so `-- -a` is the opt-out and no flag was added.
+  `hvm exec` and hooks still get no agent.
+
+Decided during implementation: the scan skips the bodies of the heredocs
+a `RUN`, `COPY` or `ADD` opens, so their text is never read as an
+instruction; `--no-cache` alone is passed when a stage without a name
+mounts a secret, since it covers every named stage too.
+
+Deferred to later:
+
+- A cache for the steps that mount a secret.
+- Ssh mounts in the build, `--mount=type=ssh`.
+- A build-only secret, kept out of the store and the guest; it would make
+  `hvm apply` carry values on every run to detect a change.
+- Agent forwarding into `hvm exec` and hooks.
+- The 7b leftovers: a row flag recording a failed delivery, so a retry of
+  `hvm secrets` redelivers, and the orphan `data.ext4` a failed drop
+  leaves; the per-step lock, the double pack and the agent-version
+  check of apply; a Dockerfile lint, `hvm validate`, `hvm init` and
+  presets.
 
 ### 5: later
 

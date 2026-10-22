@@ -82,7 +82,7 @@ hvm exec demo -- id                      # run a command in the guest; exit code
 hvm exec --user nobody demo -- id        # as another guest user; --workdir DIR sets the directory
 hvm exec demo -- cat < file              # stdin is forwarded when it is not a terminal; --stdin forces it
 hvm exec -t demo -- bash                 # an interactive shell; -t gives the command a terminal
-hvm ssh demo                             # log in as the image's USER through the guest's sshd; -- passes ssh arguments, -- -A forwards your ssh agent
+hvm ssh demo                             # log in as the image's USER through the guest's sshd, your ssh agent forwarded; -- passes ssh arguments, -- -a turns forwarding off
 hvm ssh --user dev demo -- id            # as another guest user, running one command
 hvm ssh-config demo >> ~/.ssh/config     # then ssh demo.default.hvm, or an editor's remote-SSH to it
 hvm forward demo 8080:3000               # laptop 127.0.0.1:8080 to the guest's port 3000, until Ctrl-C; -R goes the other way
@@ -137,7 +137,9 @@ The steps come in this order, each only when it is needed:
   its memory state, as with `hvm stop`.
 - `rebuild`, with the first reason that holds: `image unknown`, for a
   workspace built before apply existed, which has no recorded digest;
-  `build context changed`; `hvm.yaml adds a data disk`;
+  `build context changed`; `build secret changed`, when a secret the
+  Dockerfile mounts has another value, see "Build secrets";
+  `hvm.yaml adds a data disk`;
   `data disk dropped; /home will be lost`; `data disk is missing`. A
   rebuild carries the whole YAML and the secrets, so a plan with one has
   no resize and no secrets step.
@@ -310,12 +312,17 @@ every run rewrites the workspace's line in `~/.config/hvm/ssh/known_hosts`,
 so a re-created workspace just works and ssh never asks whether to trust a
 host. The login user is `--user`, else the context's `user`, else the
 image's `USER`, else root. The exit code is ssh's, 255 on a connection
-failure. Arguments after `--` go to ssh: `hvm ssh demo -- -A` forwards
-your ssh agent into the guest, so `git` and `ssh` there use the keys of the
-machine running `hvm`. `hvm ssh-config [NAME...]` prints a `~/.ssh/config`
-stanza for the alias `NAME.<context>.hvm` of each named workspace, or of
-every one, with absolute paths and the context pinned, so the stanza works
-from an editor whatever its environment.
+failure. Arguments after `--` go to ssh. Your ssh agent is forwarded into
+the guest by default, as `-o ForwardAgent=yes`, so `git` and `ssh` there use
+the keys of the machine running `hvm`; it also means any process in the
+guest, code an agent runs there included, can sign with those keys while
+the session is open. `hvm ssh NAME -- -a` turns forwarding off for one
+session, and with no agent running ssh forwards nothing and says nothing.
+`hvm ssh-config [NAME...]` prints a `~/.ssh/config` stanza for the alias
+`NAME.<context>.hvm` of each named workspace, or of every one, with
+absolute paths and the context pinned, so the stanza works from an editor
+whatever its environment; its `ForwardAgent yes` line forwards the agent
+the same way, and removing the line turns it off.
 
 `hvm forward demo 8080:3000` runs `ssh -N` through the same path, so the
 laptop's `127.0.0.1:8080` reaches the guest's `127.0.0.1:3000` until
@@ -555,6 +562,57 @@ followed, so a copy given to another user lands where that user's links
 point. `optional`, `path`, `owner` and `mode` belong in `hvm.yaml` only;
 `hvm.secrets.yaml` gives sources and nothing else.
 
+### Build secrets
+
+Every secret `hvm.yaml` declares is also a BuildKit secret of the
+Dockerfile build, under its name, passed as `--secret id=NAME,src=PATH`.
+BuildKit copies an unmounted secret nowhere, so a step opts in by name with
+a secret mount, and the value is the file `/run/secrets/NAME` during that
+step only:
+
+```dockerfile
+RUN --mount=type=secret,id=GITHUB_TOKEN,required=true sh -c 'git clone https://$(cat /run/secrets/GITHUB_TOKEN)@github.com/org/repo'
+```
+
+A mount is `required=false` by default, so an optional secret that was
+skipped leaves the step without the file; `required=true` fails the build
+instead, with `secret NAME: not found` in the build output and the command
+failing as `build user image: ...`. Nothing from the mount reaches a layer
+unless the Dockerfile copies it out, which, as with `ARG`, puts the value
+in the image for anyone who has the image.
+
+A step that mounts a secret never runs from the cache. BuildKit does not
+key a step by a secret's content, and the build cache is one per Docker
+daemon, shared by every owner on the host, so a cached step could serve
+one owner's token to another, or an old token after a rotation. hvmd
+passes `--no-cache-filter=STAGE` for every named stage that mounts a
+secret, and `--no-cache` for the whole build when a stage without a name
+mounts one. Put the steps that need a secret in a named stage and copy
+their results out, and the other stages stay cached:
+
+```dockerfile
+FROM ubuntu:24.04 AS private
+RUN apt-get update && apt-get install -y ca-certificates git
+RUN --mount=type=secret,id=GITHUB_TOKEN,required=true sh -c 'git clone https://$(cat /run/secrets/GITHUB_TOKEN)@github.com/org/repo /repo && git -C /repo remote set-url origin https://github.com/org/repo'
+
+FROM ubuntu:24.04
+RUN apt-get update && apt-get install -y --no-install-recommends python3
+COPY --from=private /repo /srv/repo
+```
+
+git keeps the URL it cloned from in `.git/config`, token included, so the
+example sets it back to the bare URL before the copy.
+
+hvmd keeps a digest of the values of the secrets the Dockerfile mounts, so
+a mounted secret whose value changed makes `hvm apply` plan
+`rebuild: build secret changed`, and the rebuild reruns the step with the
+new value. A secret the Dockerfile does not mount never plans a rebuild,
+and `hvm secrets` alone leaves the image as built: it stores and delivers
+the new value as before, and the next `hvm apply` plans the rebuild. hvmd
+and `hvm apply` find the mounts by reading the `RUN` instructions, after
+joining backslash continuations; the body of a heredoc is never read as
+an instruction.
+
 ## Suspend and resume
 
 `hvm suspend demo` gives a running workspace's memory and CPUs back to the
@@ -738,7 +796,12 @@ cp -r skills/hvm path/to/project/.claude/skills/hvm   # from a clone, for one pr
 - Hooks run as the default user only, in its home directory, without a
   terminal and without a timeout. They get no forwarded ssh agent, and
   neither does `hvm exec`; a step that needs the laptop's keys runs through
-  `hvm ssh demo -- -A CMD` instead.
+  `hvm ssh demo -- CMD` instead.
+- `hvm ssh`, `hvm forward` and the `hvm ssh-config` stanza forward the ssh
+  agent by default, which lets any process in the guest, including code an
+  agent runs there, sign with the keys of the machine running `hvm` while a
+  session is open. `hvm ssh NAME -- -a` opts out for one session; an editor
+  using the `hvm ssh-config` stanza removes its `ForwardAgent` line.
 - `hvm rebuild` replaces the root disk and with it the agent's list of the
   secret copies it wrote, so a copy under the data mount whose secret, or
   `path`, was dropped in the same change as the rebuild stays on the data
