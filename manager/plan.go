@@ -27,11 +27,11 @@ import (
 // req.DropData is set, and a data.ext4 missing from the workspace's
 // directory. Without a rebuild, the fields Resize would change make a
 // resize step. A running or suspended workspace is stopped before either,
-// and a running one with on_create pending is stopped and started again.
-// The secrets step is planned when the spec declares any and no create or
-// rebuild carries them, and start unless req.NoStart whenever the workspace
-// would not end running: stopped, stopped by the plan or suspended, which
-// the start resumes.
+// and one with on_create pending is stopped and started again; a suspended
+// one with nothing to change is left as it is. The secrets step is planned
+// when the spec declares any and no create or rebuild carries them, and
+// start unless req.NoStart when the workspace is stopped now or a stop is
+// planned.
 //
 // A workspace in a transient state fails with ErrState; an invalid spec, a
 // spec naming another workspace and a shrink of either disk with an error
@@ -96,15 +96,13 @@ func (m *Manager) Plan(ctx context.Context, ownerUID int, name string, req api.P
 		resize = resizeChanges(w, u)
 	}
 	switch {
-	case w.State != store.StateStopped && (rebuild != "" || resize != ""):
+	case w.State == store.StateStopped:
+	case rebuild != "" || resize != "" || w.State == store.StateSuspended && w.CreatePending:
 		steps = append(steps, api.PlanStep{Op: "stop", Reason: "workspace is " + w.State})
-	case w.State == store.StateRunning && w.CreatePending:
-		// Only a boot or a resume runs on_create.
+	case w.CreatePending:
 		steps = append(steps, api.PlanStep{Op: "stop", Reason: "on_create pending"})
 	}
-	// A suspended workspace left alone is resumed by the start, which runs
-	// a pending on_create.
-	endsRunning := w.State == store.StateRunning && len(steps) == 0
+	stopped := w.State == store.StateStopped || len(steps) > 0
 	if rebuild != "" {
 		steps = append(steps, api.PlanStep{Op: "rebuild", Reason: rebuild})
 	}
@@ -114,7 +112,7 @@ func (m *Manager) Plan(ctx context.Context, ownerUID int, name string, req api.P
 	if rebuild == "" && len(req.Spec.Secrets) > 0 {
 		steps = append(steps, api.PlanStep{Op: "secrets", Reason: strconv.Itoa(len(req.Spec.Secrets)) + " declared"})
 	}
-	if !endsRunning && !req.NoStart {
+	if stopped && !req.NoStart {
 		steps = append(steps, api.PlanStep{Op: "start"})
 	}
 	plan.Steps = steps
