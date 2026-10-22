@@ -376,7 +376,10 @@ Host box
 
 `hvm` must be on sshd's PATH on the host, which the `/usr/local/bin` link
 from step 4 ensures. A laptop binary older than the host's hvmd is refused;
-download or rebuild it after every host upgrade.
+download or rebuild it after every host upgrade. One newer than hvmd fails
+even a successful `hvm start` or `hvm secrets` with
+`hvm: start: stream ended without a result`, or `secrets:`, so the laptop's
+`hvm` and the host's hvmd must come from the same release.
 
 An AI coding agent that will drive `hvm`, on the host or from a laptop,
 takes the Claude Code skill from the same release, `hvm-skill-vX.Y.Z.tar.gz`,

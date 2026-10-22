@@ -8,6 +8,10 @@
 FROM ubuntu:24.04
 RUN apt-get update && apt-get install -y --no-install-recommends curl git python3 && rm -rf /var/lib/apt/lists/*
 RUN mkdir -p /srv/hello && echo 'hello from hvm' > /srv/hello/index.html
+# HVM installs systemd after this Dockerfile, so RUN systemctl enable works
+# here only once systemd is installed in this Dockerfile, as by apt-get install
+# systemd; the symlink below enables the unit as systemctl enable would,
+# without it.
 COPY hello.service /etc/systemd/system/hello.service
 RUN mkdir -p /etc/systemd/system/multi-user.target.wants \
  && ln -s /etc/systemd/system/hello.service /etc/systemd/system/multi-user.target.wants/hello.service

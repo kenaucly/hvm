@@ -23,6 +23,8 @@ checks it cites by number are in `docs/SMOKE-CHECKS.md`.
 | 5b | Snapshots: labelled, clone and restore | Done 2026-10-15 |
 | 6a | Provisioning families: RHEL guests, address from the kernel | Done 2026-10-16 |
 | 6b | Consolidation after 6a: protocol 7, provisioning error, command line, test precision | Done 2026-10-16 |
+| 7a | Hooks and runtime extras: lifecycle hooks, secret copies at a path, optional secrets, `hvm secrets --check`, clock step on resume, protocol 8 | Done 2026-10-22 |
+| 7 | Agent feedback, later: 7b `hvm apply` with a dry run, a build-context digest, `hvm rebuild --drop-data` and a clearer dropped-disk error; 7c build-time secrets through BuildKit `--secret`, no ssh mounts; possibly 7d, persisted paths instead of a whole data mount | Not started |
 | 5 | Later: egress policies, `devcontainer.json`, prebuilt bases, multi-host | Not started |
 
 Each phase gets its own design spec under `docs/superpowers/specs/` and plan
@@ -359,6 +361,65 @@ the follow-ups the 6a reviews and smoke run parked:
 - Wording: "the release 8 images" for the refused RHEL-family releases, the
   family list named once in the README, the family detection outside the
   list of what the provisioning layer adds in CLAUDE.md.
+
+### 7a: hooks and runtime extras
+
+Done; spec at
+`docs/superpowers/specs/2026-10-21-phase7a-hooks-and-runtime-extras-design.md`,
+plan at `docs/superpowers/plans/2026-10-21-phase7a-hooks-and-runtime-extras.md`.
+The first of three phases cut from the feedback of AI agents that drove
+`hvm` to set up development workspaces. A `hooks` mapping in `hvm.yaml`
+gives `on_create`, once per root disk, `on_start`, after every boot, and
+`on_secrets`, after a delivery to a running workspace, each a list of
+`/bin/sh -c` commands that hvmd runs in the guest as the default user
+through `guest.Exec`, after the data disk mount, the secrets and the sshd
+probe, streaming their output through `hvm start` and `hvm secrets`. A
+failed command fails the command with exit 1 and leaves the workspace
+running, `create_pending` kept in `hvm inspect` so the next start runs
+`on_create` again. A secret gains `optional`, which skips one whose source
+does not resolve, and `path`, `owner` and `mode`, a copy of the value at a
+fixed path in the guest, recorded by the agent in `/var/lib/hvm/paths` on
+the root disk so a dropped copy is removed at the next `Setup`.
+`hvm secrets --check` reports whether each secret resolves without a value
+or a request to hvmd. Protocol 8 adds the copies and the host's time in
+`Thaw`, from which the agent steps the guest clock forward on every
+resume, so the clock no longer lags on arm64 or a non-`tsc` host; every
+workspace built under 6b needs one `hvm rebuild`. Agent forwarding through
+`hvm ssh -- -A`, `systemctl enable` in a Dockerfile, and `rsync` and `scp`
+through `hvm ssh-config` already worked and are documented (smoke checks
+51 to 59).
+
+Decided during design:
+
+- Hooks run in hvmd, not in the CLI, so an API caller gets them and a
+  remote context pays no ssh session per command.
+- A hook is a list of shell commands, not a script file.
+- A failed hook leaves the workspace running, for the user to look.
+- `on_create` is once per root disk: after create and each rebuild; a
+  clone or restore inherits it from the snapshot.
+- Hooks are spec, not image: `hvm resize` and `hvm rebuild` apply them.
+- The clock is stepped by the agent from a timestamp hvmd sends, not by
+  `ptp_kvm` and chrony in every image.
+- A secret's `path` is a copy, not a move; `optional` means skipped, not
+  empty.
+
+Decided during implementation: the agent's record of the copies it wrote
+lives on the root disk at `/var/lib/hvm/paths` rather than on the tmpfs,
+so a `path` dropped while the workspace is stopped is still removed, and
+the CLI refuses a `path` under `/var/lib/hvm` or holding a newline.
+
+Deferred to later:
+
+- 7b: `hvm apply` with a dry run, a build-context digest,
+  `hvm rebuild --drop-data` and a clearer dropped-disk error.
+- 7c: build-time secrets through BuildKit `--secret`, without ssh mounts.
+- Possibly 7d: persisted paths instead of a whole data mount, and a
+  rebuild warning when the image changes files under the mount.
+- A copy under the data mount whose secret is dropped in the same change
+  as an `hvm rebuild` lingers, the rebuild having replaced the record with
+  the root disk; documented as a known limitation.
+- Agent forwarding into `hvm exec` and hooks, a hook timeout, hooks as
+  another user or with a pty, `hvm cp`, `hvm init` and presets.
 
 ### 5: later
 

@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"testing"
 
+	"github.com/kenaucly/hvm/api"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -66,7 +67,16 @@ func TestExampleCommentedKeysAreValid(t *testing.T) {
 			for _, s := range w.Secrets {
 				names = append(names, s.Name+":"+s.Kind())
 			}
-			assert.Equal(t, []string{"GITHUB_TOKEN:", "NPMRC:file", "SENTRY_DSN:env", "OPENAI_API_KEY:command"}, names)
+			assert.Equal(t, []string{"GITHUB_TOKEN:", "NPMRC:file", "SENTRY_DSN:env", "OPENAI_API_KEY:command",
+				"CLAUDE_CODE_OAUTH_TOKEN:", "GIT_SSH_KEY:file"}, names)
+			assert.True(t, w.Secrets[4].Optional)
+			key := w.Secrets[5]
+			assert.Equal(t, []string{"~/.ssh/id_ed25519", "root", "0600"}, []string{key.Path, key.Owner, key.Mode})
+			assert.Equal(t, api.Hooks{
+				OnCreate:  []string{"git clone https://github.com/acme/app ~/app"},
+				OnStart:   []string{"~/app/scripts/warm-cache"},
+				OnSecrets: []string{"~/app/scripts/reload-secrets"},
+			}, w.Hooks)
 
 			overrides, err := LoadSecrets(uncomment(t, ex.dir, dir, "hvm.secrets.yaml"))
 			require.NoError(t, err)

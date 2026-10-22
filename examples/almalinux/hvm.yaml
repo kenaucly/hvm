@@ -46,6 +46,23 @@ network:
 #   mount: /home    # default /home
 #   size_gib: 10    # 1 to 1024, default 10
 
+# Commands hvmd runs in the guest, each as /bin/sh -c COMMAND, as the image's
+# USER in its home directory, with no terminal, the exported secrets in the
+# environment and HVM_HOOK set to the hook's name. They run once the data disk
+# is mounted and the secrets are written, and their output streams through
+# hvm start or hvm secrets, which return after them. A command that exits
+# other than 0 ends its hook and fails the command with exit 1, the workspace
+# left running; an on_create that has not finished with every command at 0
+# runs again at the next start. A hook holds at most 64 commands of at most
+# 4096 bytes each; hvm resize or hvm rebuild applies a change.
+# hooks:
+#   on_create:      # once per root disk: the first start after create or rebuild
+#     - git clone https://github.com/acme/app ~/app
+#   on_start:       # after every boot, after on_create; not on a resume
+#     - ~/app/scripts/warm-cache
+#   on_secrets:     # after hvm secrets delivers to a running workspace
+#     - ~/app/scripts/reload-secrets
+
 # The secrets the workspace needs, by name. A name is letters, digits and _,
 # not starting with a digit, at most 64 bytes, and not PATH, HOME, USER, LANG,
 # TERM or HVM_WORKSPACE. In the guest each one is the file
@@ -59,6 +76,15 @@ network:
 # overrides it; with neither, the value comes from the variable named after
 # the secret. hvm create, hvm rebuild and hvm secrets resolve them all on the
 # machine they run on; hvmd keeps the values and delivers them at every start.
+# hvm secrets --check reports whether each one resolves here, without values.
+#
+# With optional: true, a secret whose source does not resolve is skipped
+# instead of failing the command. A path also writes a copy of the value there
+# at every start: absolute or ~/ for the owner's home, not under /run/hvm,
+# /var/lib/hvm, /proc, /sys or /dev. A copy outside /run rests on a disk, not
+# on the tmpfs, until the secret or its path leaves this file. The owner,
+# default the image's USER, and the mode, default 0600, from 0400 to 0777,
+# need a path.
 secrets:
   - name: GITHUB_TOKEN    # no source: hvm.secrets.yaml, else $GITHUB_TOKEN
     export: true
@@ -70,3 +96,11 @@ secrets:
   # - name: OPENAI_API_KEY
   #   export: true
   #   command: op read op://dev/openai/credential  # stdout minus one trailing newline
+  # - name: CLAUDE_CODE_OAUTH_TOKEN
+  #   export: true
+  #   optional: true      # skipped when $CLAUDE_CODE_OAUTH_TOKEN is unset
+  # - name: GIT_SSH_KEY
+  #   file: ~/.ssh/id_ed25519_work
+  #   path: ~/.ssh/id_ed25519  # a copy for ssh in the guest
+  #   owner: root         # default the image's USER
+  #   mode: "0600"        # default 0600

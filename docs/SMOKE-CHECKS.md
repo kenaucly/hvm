@@ -229,3 +229,72 @@ never changes. The README is the user manual.
     with no `-f` prints `resized demo (<id>)`; in an empty directory,
     `hvm resize` prints
     `hvm: no -f given and no hvm.yaml in the current directory` and exits 2.
+51. In `/tmp/hvm-data` from check 20, `hvm stop demo`, add to `hvm.yaml`
+    `hooks: {on_create: [echo created > ~/hooks], on_start: [echo started >> ~/hooks]}`,
+    then `GITHUB_TOKEN=x hvm rebuild -f hvm.yaml` and `hvm start demo`, whose
+    output shows `hvm: on_create 1/1: echo created > ~/hooks` and then
+    `hvm: on_start 1/1: echo started >> ~/hooks`, and which exits 0;
+    `hvm exec demo -- cat /root/hooks` prints `created` and `started`. After
+    `hvm stop demo; hvm start demo`, which shows the `on_start` line only,
+    `hvm exec demo -- wc -l /root/hooks` prints `3 /root/hooks`: `on_create`
+    did not run again, which would have left 2 lines. The file is under
+    `/root` rather than `/tmp`, which a boot may clear.
+52. `hvm stop demo`, change `on_create` to `[exit 3]`,
+    `GITHUB_TOKEN=x hvm rebuild -f hvm.yaml`, and `hvm start demo` prints
+    `hvm: on_create 1/1: exit 3`, then
+    `hvm: on_create 1/1 failed: exit status 3; workspace is running` on
+    stderr, and exits 1; `hvm ls` shows `demo running`, `hvm inspect demo`
+    shows `"create_pending": true` and an empty `last_error`, and
+    `hvm exec demo -- id` works. `hvm stop demo`, put back the `on_create` of
+    check 51, `hvm resize -f hvm.yaml`, and `hvm start demo` runs both
+    hooks, exits 0, and `hvm inspect demo` shows `"create_pending": false`.
+53. Add `on_secrets: [cat /run/hvm/secrets/GITHUB_TOKEN > /tmp/seen]` to the
+    hooks, `hvm stop demo`, `hvm resize -f hvm.yaml`, `hvm start demo`; then
+    `GITHUB_TOKEN=z hvm secrets -f hvm.yaml` prints
+    `hvm: on_secrets 1/1: cat /run/hvm/secrets/GITHUB_TOKEN > /tmp/seen`
+    before `secrets of demo updated` and `delivered`, and
+    `hvm exec demo -- cat /tmp/seen` prints `z`.
+54. Add `path: ~/.ssh/id_test` and `mode: "0400"` to the `GITHUB_TOKEN`
+    entry of `hvm.yaml`; `GITHUB_TOKEN=x hvm secrets -f hvm.yaml`, and
+    `hvm exec demo -- stat -c %a:%U /root/.ssh/id_test` prints `400:root`,
+    the example setting no `USER`, and
+    `hvm exec demo -- cat /root/.ssh/id_test` prints `x`. Remove the two
+    lines, `GITHUB_TOKEN=x hvm secrets -f hvm.yaml`, and
+    `hvm exec demo -- test -e /root/.ssh/id_test` exits 1 while
+    `/run/hvm/secrets/GITHUB_TOKEN` still holds `x`. Put the lines back and
+    run the same `hvm secrets` to write the copy again, `hvm stop demo`,
+    remove them, `GITHUB_TOKEN=x hvm secrets -f hvm.yaml` on the stopped
+    workspace, `hvm start demo`, and the `test -e` exits 1 again: the
+    agent's list of copies, `/var/lib/hvm/paths` in the guest, outlives
+    the stop.
+55. `env -u GITHUB_TOKEN hvm secrets --check -f hvm.yaml` prints a
+    `NAME SOURCE STATUS` table whose one row is `GITHUB_TOKEN`, source
+    `env GITHUB_TOKEN`, status `missing: variable GITHUB_TOKEN is not set`,
+    with no value and no `hvm:` line, and exits 1; with `GITHUB_TOKEN=x`
+    the status is `ok` and the exit 0. `--socket /nonexistent` changes
+    neither, as the check sends nothing to hvmd.
+56. Note the host's clocksource,
+    `cat /sys/devices/system/clocksource/clocksource0/current_clocksource`.
+    `hvm suspend demo`, `sleep 70`, `hvm start demo`, then
+    `hvm exec demo -- date +%s` is within 5 s of the host's `date +%s`,
+    whatever the clocksource: the agent compares the guest clock with the
+    host's time at every resume and steps it forward when it is behind. On
+    a host whose clocksource is not `tsc`,
+    `hvm exec demo -- journalctl -u hvm-agent --no-pager | grep 'clock stepped'`
+    shows `clock stepped forward by 1m10s` or about that; on `tsc`,
+    Firecracker has already moved the clock and the line may be missing.
+57. With an ssh agent holding a key where `hvm` runs, `ssh-add -l` listing
+    it, `hvm ssh demo -- -A ssh-add -l` lists the same key, and
+    `hvm ssh demo -- ssh-add -l` without `-A` prints
+    `Could not open a connection to your authentication agent.` and exits
+    2.
+58. `hvm exec demo -- sh -c 'apt-get update && apt-get install -y rsync'`,
+    then from the repository root `hvm ssh-config demo > /tmp/demo.ssh` and
+    `rsync -a -e "ssh -F /tmp/demo.ssh" examples/ demo.default.hvm:/tmp/ex`
+    exits 0, and `hvm exec demo -- ls /tmp/ex/ubuntu` lists `Dockerfile.hvm`,
+    `hello.service`, `hvm.secrets.yaml` and `hvm.yaml`;
+    `scp -F /tmp/demo.ssh README.md demo.default.hvm:/tmp/` copies one file
+    the same way.
+59. A workspace left from 6b: `hvm start` prints
+    `hvm: agent: protocol 7 not supported; run hvm rebuild` and one
+    `GITHUB_TOKEN=x hvm rebuild -f hvm.yaml` makes it start.

@@ -21,7 +21,7 @@ Out of scope: egress policies, `devcontainer.json`, prebuilt bases, multi-host; 
 
 ### `agent/wire`, `Protocol = 7`
 
-`Identity` is `{Hostname string; DNS []string}`. `Protocol` is 7; the doc comment on it lists 7 as "identity without address and gateway". Nothing else on the wire changes.
+`Identity` is `{Hostname string; DNS []string}`. `Protocol` is 7; the doc comment on it lists 7 as "identity without address and gateway". Nothing else on the wire changes. Amended in 7a: protocol 8 adds a secret's path, owner and mode, the host's time in `Thaw` and the hook name in `ExecRequest`, so a workspace built under 6b is refused with `agent: protocol 7 not supported; run hvm rebuild`; see 2026-10-21-phase7a-hooks-and-runtime-extras-design.md.
 
 ### hvmd: `manager`, `guest`
 

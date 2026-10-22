@@ -15,6 +15,16 @@ remedy; `hvm inspect NAME` shows `last_error` for a failed start.
 | `invalid request: hvm.yaml adds a data disk; run hvm rebuild` | `resize` cannot add `data`; use `rebuild` |
 | `secret NAME: variable VAR is not set` | the source did not resolve on this machine; set it or fix `hvm.secrets.yaml` |
 | `hvm.secrets.yaml: secret NAME is not declared in hvm.yaml` | declare it under `secrets` or remove the entry |
+| `secret NAME: not set, skipped` (stderr, no `hvm:`) | an `optional: true` secret did not resolve; the command went on without it |
+| `hvm.yaml: hooks.on_create[1]: command is empty`, `... command is longer than 4096 bytes`, `hooks.on_start: 65 commands is over the limit of 64` | fix the hook list; an unknown hook name is the YAML decoder's `field on_stop not found in type api.Hooks` |
+| `hvm.yaml: secrets[0].path: "etc/key" is not absolute; use /... or ~/...` | give `/abs/path` or `~/path` |
+| `hvm.yaml: secrets[0].path: /var/lib/hvm/paths is inside /var/lib/hvm` | `/run/hvm`, `/var/lib/hvm`, `/proc`, `/sys` and `/dev` are refused; `secrets[0].path: must not contain a newline` likewise |
+| `hvm.yaml: secrets[0].owner: needs path`, `secrets[0].mode: "0200" is not three or four octal digits from 0400 to 0777` | `owner` and `mode` only go with `path`; the mode must leave the owner able to read |
+| `on_create 2/2 failed: exit status 1; workspace is running` (start, exit 1) | a hook command failed; the workspace is `running` with `create_pending` kept; look with `hvm exec`, fix, `hvm stop` and `hvm start` reruns `on_create` |
+| `on_secrets 1/1 failed: exit status 1; secrets delivered` (secrets, exit 1) | the new values are in place; the `on_secrets` command failed |
+| `on_start 1/1: guest unreachable: <message>` | the hook could not reach the agent; the workspace is running, check `hvm logs NAME` |
+| `on_create 2/2 interrupted` (hvmd's log; the client exited 130 on Ctrl-C) | the hook was terminated in the guest; `create_pending` is kept, so the next start reruns it |
+| `agent: setup failed: secret NAME: owner alice: unknown user` | the `owner` of a secret's `path` does not exist in the guest; add the user or fix `owner` |
 | `quota exceeded: ...` | the user's per-host quota (workspaces, vcpus, memory, disk, snapshots or 32 open sessions); free something or ask the admin |
 | `workspace already exists` (create), `workspace NAME already exists` (clone) | pick another name or `hvm rm` the old one |
 | `wrong workspace state: workspace is starting` | wait for the start to return, then retry |
@@ -23,7 +33,7 @@ remedy; `hvm inspect NAME` shows `last_error` for a failed start.
 | `wrong workspace state: workspace is snapshotting` | a `snapshot take` is copying; retry in a moment |
 | `wrong workspace state: data disk is missing; run hvm rebuild` | the host lost `data.ext4`; rebuild seeds a new one |
 | `wrong workspace state: snapshot was taken with firecracker X on kernel Y; run hvm stop, then hvm start` | the host was upgraded; the suspended memory cannot resume, a cold boot keeps the disks |
-| `workspace busy: NAME` | another command on it is running; wait |
+| `workspace busy: NAME` | another command on it is running, `hvm start` included while its hooks run; wait for it to return |
 | `workspace is stopped` (ssh, forward) | `hvm start NAME` first |
 | `agent: sshd did not answer within 30s` | the image's sshd never came up; `hvm logs NAME` shows the boot; do not mask `ssh.service` |
 | `agent: setup failed: ...` | the data disk mount or a secret write failed in the guest; the message says which |
@@ -40,6 +50,7 @@ remedy; `hvm inspect NAME` shows `last_error` for a failed start.
 | `stop: hvm-vm-ID: unit still active after kill` | the VM would not die; wait for the unit to go, later commands then clean up |
 | `connect to HOST: ssh exited with status 255` | the context's ssh login fails; fix `ssh HOST` first |
 | `hvm is not installed on HOST` | `hvm` is not on sshd's PATH on the remote host |
+| `start: stream ended without a result`, `secrets: ...` likewise | the laptop's `hvm` is newer than the host's hvmd; use the CLI of the host's release |
 
 ## Behaviour worth knowing
 
@@ -51,7 +62,21 @@ remedy; `hvm inspect NAME` shows `last_error` for a failed start.
   with `export NAME='value'` lines (0440, root and the default user's
   group), sourced by login shells through `/etc/profile.d/hvm-secrets.sh`
   and injected into `hvm exec` for root and the default user. `/run/hvm` is
-  a tmpfs; nothing reaches a disk.
+  a tmpfs; nothing reaches a disk, except a copy at a secret's `path`,
+  written at every start and delivery and removed at the first start or
+  delivery after the secret or its `path` leaves the set (the agent lists
+  the copies in `/var/lib/hvm/paths`; a rebuild loses the list, so a copy
+  on the data disk dropped with a rebuild stays until removed by hand).
+- Hooks run in the guest through hvmd, not through the CLI: after the
+  boot, the data disk mount and the secrets, as `/bin/sh -c CMD`, default
+  user, home directory, no terminal, stdin closed, the exported secrets
+  and `HVM_HOOK` in the environment, no timeout, no ssh agent. Output
+  streams through `hvm start` after `hvm: on_create 1/2: CMD` marker lines.
+  `on_create` runs at the first start after `create` or `rebuild` and until
+  it succeeds; `on_start` at every boot, never on a resume; `on_secrets`
+  after `hvm secrets` delivers to a running workspace. If hvmd restarts
+  mid-hook the command is terminated and the workspace stays `running`; a
+  cut-off `on_create` stays pending for the next start.
 - `hvm exec` without `--user` runs as the image's `USER`, else root; the
   working directory is the user's home unless `--workdir`. Stdin is
   forwarded when it is not a terminal; `--stdin` forces it. Ctrl-C or
@@ -75,8 +100,9 @@ remedy; `hvm inspect NAME` shows `last_error` for a failed start.
   clone is a new stopped workspace with its own address; a restore
   replaces a stopped workspace's disks and keeps its vcpus, memory, DNS and
   secrets. Snapshots survive `hvm rm` of their source.
-- `hvm suspend` keeps processes and clocks jump forward on resume (x86_64
-  `tsc` hosts); it costs a memory-sized file under the snapshot quota.
+- `hvm suspend` keeps processes, and the agent steps the guest clock
+  forward to the host's at every resume; it costs a memory-sized file
+  under the snapshot quota.
   `hvm stop` on a suspended workspace discards that memory; disks keep what
   was written before the suspend.
 - Restarting hvmd leaves running workspaces running; a session open during
