@@ -41,9 +41,10 @@ iterate with `hvm exec`; after editing `hvm.yaml` or the Dockerfile, run
    of it; a failed boot leaves the reason in `last_error` of
    `hvm inspect NAME`. A hook command that exits other than 0 prints
    `hvm: on_create 1/2 failed: exit status 1; workspace is running`,
-   followed under apply by `hvm: apply stopped at start; ...`, and exits 1
-   with the workspace `running` and `create_pending` kept: look with
-   `hvm exec` or `hvm ssh`, fix, then `hvm apply`, which plans
+   followed under apply by
+   `hvm: apply stopped at start; run hvm apply again to continue`, and
+   exits 1 with the workspace `running` and `create_pending` kept: look
+   with `hvm exec` or `hvm ssh`, fix, then `hvm apply`, which plans
    `stop: on_create pending` and `start`, or `hvm stop` and `hvm start`,
    reruns `on_create` from its first command.
 4. `hvm exec [--user U] [--workdir D] NAME -- CMD ARGS...`: one command, no

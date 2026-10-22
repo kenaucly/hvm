@@ -15,7 +15,7 @@ name: alma
 # Where the image comes from. A relative context resolves against this file's
 # directory and a relative dockerfile against the context. The context is
 # packed on the machine running hvm, honours .dockerignore, and never includes
-# the secrets file.
+# this file, when it is the one -f names, or the secrets file.
 build:
   context: .                  # default .
   dockerfile: Dockerfile.hvm  # default Dockerfile.hvm

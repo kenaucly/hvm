@@ -1,4 +1,5 @@
-# Paths left out of the build context hvm create and hvm rebuild pack. The
-# secrets file is left out whatever this file says.
+# Paths left out of the build context hvm apply, hvm create and hvm rebuild
+# pack. The hvm.yaml given to -f and the secrets file are left out whatever
+# this file says.
 .gitignore
 *.md

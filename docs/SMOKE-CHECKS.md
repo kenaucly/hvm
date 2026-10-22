@@ -313,10 +313,11 @@ never changes. The README is the user manual.
     `sha256:` and 64 hex digits.
 61. A second `hvm apply --dry-run -f hvm.yaml` prints `plan for demo:` and
     `  secrets: 1 declared` alone and exits 0: the example declares a
-    secret, and the plan sends it on every apply since it never sees a
-    value. `hvm apply -f hvm.yaml` then prints the same plan,
-    `apply: secrets`, `secrets of demo unchanged` and `applied demo`, with
-    no hook output, and exits 0.
+    secret, and the plan lists the secrets step on every apply, which
+    sends it, since the plan never sees a value. `hvm apply -f hvm.yaml`
+    then prints the same plan, `apply: secrets`,
+    `secrets of demo unchanged` and `applied demo`, with no hook output,
+    and exits 0.
 62. `sed -i 's/memory_mib: 2048/memory_mib: 3072/' hvm.yaml`, then
     `hvm apply -f hvm.yaml` prints `plan for demo:`,
     `  stop: workspace is running`, `  resize: memory_mib 2048 to 3072`,

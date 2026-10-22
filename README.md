@@ -156,10 +156,10 @@ A plan holding nothing but a start, or nothing at all, prints
 `hvm apply` with nothing edited therefore plans `no changes for demo` only
 for a YAML without secrets; one that declares secrets plans
 `secrets: N declared` alone, and that step prints
-`secrets of demo unchanged`. A suspended
-workspace with nothing to change plans nothing and stays suspended; with
-secrets declared it plans the secrets step alone, which the next start
-delivers. `--dry-run` prints the plan and exits 0, whatever it holds.
+`secrets of demo unchanged`. A suspended workspace with nothing to change
+plans nothing and stays suspended; with secrets declared it plans the
+secrets step alone, which the next start delivers. `--dry-run` prints the
+plan and exits 0, whatever it holds.
 
 Without `--dry-run`, apply prints `apply: STEP` before each step, then the
 step's output as its command prints it, the build log or the hooks, and
@@ -199,9 +199,9 @@ Apply takes the workspace's lock for one step at a time, as separate
 commands would, so another command can slip in between two steps; the
 next apply plans from whatever it left. It packs the build context for
 the digest on every run, and a second time for the upload when it creates
-or rebuilds. And it does not notice an hvmd upgrade whose agent needs a rebuild: such a
-workspace still takes `hvm rebuild -f hvm.yaml`, as "Known limitations"
-says.
+or rebuilds. And it does not notice an hvmd upgrade whose agent needs a
+rebuild: such a workspace still takes `hvm rebuild -f hvm.yaml`, as
+"Known limitations" says.
 
 ## Workspace files
 
@@ -211,9 +211,13 @@ relative to the YAML), `build.dockerfile` (default `Dockerfile.hvm`),
 (`1.1.1.1`), `data`, `hooks` and `secrets`, the last three described below.
 A name is 1 to 31 lower-case letters, digits and `-`, starting with a
 letter, unique per user. The build context is packed on the machine running
-`hvm`, honours `.dockerignore` and never includes `hvm.yaml` or
-`hvm.secrets.yaml`, so an edit of the YAML alone never plans a rebuild. An
-unknown key is an error. `hooks` maps `on_create`, `on_start` and
+`hvm` and honours `.dockerignore`. It never includes the `hvm.yaml` that
+`-f` names, nor the secrets files: the one `--secrets FILE` names and the
+`hvm.secrets.yaml` beside that `hvm.yaml`. An edit of the YAML therefore
+never changes the build context's digest, though a change such as adding
+`data` still plans a rebuild; another `hvm.yaml` in the context, beside a
+YAML of another name given to `-f`, is packed like any file. An unknown
+key is an error. `hooks` maps `on_create`, `on_start` and
 `on_secrets` each to a list of shell commands, at most 64 a hook and 4096
 bytes a command; "Hooks" below says when each runs.
 
