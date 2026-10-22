@@ -20,6 +20,13 @@ func TestPlan(t *testing.T) {
 	}
 	two := []api.Secret{{Name: "A"}, {Name: "B", Value: []byte("ignored")}}
 	start := api.PlanStep{Op: "start"}
+	// secretRow writes d as the row's build-secrets digest.
+	secretRow := func(d string) func(t *testing.T, f *fixture, row store.Workspace) {
+		return func(t *testing.T, f *fixture, row store.Workspace) {
+			row.BuildSecretsDigest = d
+			require.NoError(t, f.st.UpdateSpec(ctx, row.ID, SpecUpdateOf(row)))
+		}
+	}
 	for _, c := range []struct {
 		name string
 		// state and pending are written to demo's row before the plan;
@@ -32,13 +39,16 @@ func TestPlan(t *testing.T) {
 		target string
 		spec   func() api.CreateSpec
 		// digest is the request's digest; "" means the row's own.
-		digest   string
-		dropData bool
-		noStart  bool
-		want     []api.PlanStep
-		drops    string
-		err      error
-		msg      string
+		digest string
+		// secretDigest is the request's build-secrets digest; "" means
+		// the row's own.
+		secretDigest string
+		dropData     bool
+		noStart      bool
+		want         []api.PlanStep
+		drops        string
+		err          error
+		msg          string
 	}{
 		{name: "unknown name", target: "other", spec: func() api.CreateSpec { return api.CreateSpec{Name: "other"} },
 			want: []api.PlanStep{{Op: "create", Reason: "no such workspace"}, start}},
@@ -142,6 +152,21 @@ func TestPlan(t *testing.T) {
 				require.NoError(t, os.Remove(filepath.Join(f.data, "vms", row.ID, "data.ext4")))
 			},
 			want: []api.PlanStep{{Op: "rebuild", Reason: "data disk is missing"}, start}},
+		{name: "running build secret changed", state: store.StateRunning,
+			setup: secretRow("sha256:aa"), secretDigest: "sha256:bb",
+			want: []api.PlanStep{{Op: "stop", Reason: "workspace is running"}, {Op: "rebuild", Reason: "build secret changed"}, start}},
+		{name: "stopped build secret changed",
+			setup: secretRow("sha256:aa"), secretDigest: "sha256:bb",
+			want: []api.PlanStep{{Op: "rebuild", Reason: "build secret changed"}, start}},
+		{name: "context and build secret changed", digest: "E",
+			setup: secretRow("sha256:aa"), secretDigest: "sha256:bb",
+			want: []api.PlanStep{{Op: "rebuild", Reason: "build context changed"}, start}},
+		{name: "no build secret on either side",
+			setup: secretRow(""),
+			spec:  func() api.CreateSpec { cs := demoSpec(); cs.Secrets = two; return cs },
+			want:  []api.PlanStep{{Op: "secrets", Reason: "2 declared"}, start}},
+		{name: "build secret added", setup: secretRow(""), secretDigest: "sha256:bb",
+			want: []api.PlanStep{{Op: "rebuild", Reason: "build secret changed"}, start}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFixture(t)
@@ -166,8 +191,13 @@ func TestPlan(t *testing.T) {
 				digest = row.ContextDigest
 			}
 			before := storeRow(t, f, w.ID)
+			secretDigest := c.secretDigest
+			if secretDigest == "" {
+				secretDigest = before.BuildSecretsDigest
+			}
 			n := len(f.r.calls())
-			got, err := f.m.Plan(ctx, 1000, target, api.PlanRequest{Spec: cs, ContextDigest: digest, DropData: c.dropData, NoStart: c.noStart})
+			got, err := f.m.Plan(ctx, 1000, target, api.PlanRequest{Spec: cs, ContextDigest: digest,
+				BuildSecretsDigest: secretDigest, DropData: c.dropData, NoStart: c.noStart})
 			assert.Len(t, f.r.calls(), n, "a plan runs nothing")
 			assert.Equal(t, before, storeRow(t, f, w.ID), "a plan writes nothing")
 			if c.err != nil {

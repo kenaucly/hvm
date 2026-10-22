@@ -71,6 +71,9 @@ func ApplyUpdate(w store.Workspace, u store.SpecUpdate) store.Workspace {
 	return applyUpdate(w, u)
 }
 
+// SpecUpdateOf is specUpdateOf.
+func SpecUpdateOf(w store.Workspace) store.SpecUpdate { return specUpdateOf(w) }
+
 // CheckSnapshotQuota is m.checkSnapshotQuota.
 func CheckSnapshotQuota(m *Manager, ctx context.Context, w store.Workspace, request int) error {
 	return m.checkSnapshotQuota(ctx, w, request)
