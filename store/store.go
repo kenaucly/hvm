@@ -80,6 +80,9 @@ type Workspace struct {
 	// ContextDigest is the digest of the build context the root disk was
 	// built from, "" when not recorded.
 	ContextDigest string
+	// BuildSecretsDigest is the digest of the values of the secrets the
+	// Dockerfile mounted when the root disk was built, "" when not recorded.
+	BuildSecretsDigest string
 }
 
 // SpecUpdate is what a rebuild or resize writes back.
@@ -91,6 +94,7 @@ type SpecUpdate struct {
 	DefaultUser               string
 	Hooks                     api.Hooks
 	ContextDigest             string // "" clears the recorded digest
+	BuildSecretsDigest        string // "" clears the recorded digest
 }
 
 // Secret is one stored secret of a workspace. An empty value is stored as
@@ -114,7 +118,7 @@ type Store struct {
 // columns lists the workspaces columns in the order scan reads them.
 const columns = `id, name, owner_uid, idx, state, last_error, vcpus, memory_mib, disk_gib,
 	dns, image_tag, firecracker_version, kernel_path, created_at, updated_at, default_user, data_mount, data_gib,
-	snapshot_firecracker, snapshot_kernel, hooks, create_pending, context_digest`
+	snapshot_firecracker, snapshot_kernel, hooks, create_pending, context_digest, build_secrets_digest`
 
 // Open opens the database at path, creating it with mode 0600 if needed,
 // and migrates it to the current schema.
@@ -247,10 +251,10 @@ func insert(ctx context.Context, tx *sql.Tx, w Workspace) error {
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, "INSERT INTO workspaces ("+columns+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+	_, err = tx.ExecContext(ctx, "INSERT INTO workspaces ("+columns+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
 		w.ID, w.Name, w.OwnerUID, w.Idx, w.State, w.LastError, w.VCPUs, w.MemoryMiB, w.DiskGiB,
 		string(dns), w.ImageTag, w.FirecrackerVersion, w.KernelPath, stamp(w.CreatedAt), stamp(w.UpdatedAt), w.DefaultUser,
-		w.DataMount, w.DataGiB, w.SnapshotFirecracker, w.SnapshotKernel, hooks, w.CreatePending, w.ContextDigest)
+		w.DataMount, w.DataGiB, w.SnapshotFirecracker, w.SnapshotKernel, hooks, w.CreatePending, w.ContextDigest, w.BuildSecretsDigest)
 	return err
 }
 
@@ -386,9 +390,9 @@ func (s *Store) SetCreatePending(ctx context.Context, id string, pending bool) e
 		pending, stamp(time.Now()), id)
 }
 
-// UpdateSpec writes u to workspace id, its context digest included, and
-// bumps its updated_at, or returns ErrNotFound. It leaves create_pending
-// alone.
+// UpdateSpec writes u to workspace id, its context and build-secrets
+// digests included, and bumps its updated_at, or returns ErrNotFound. It
+// leaves create_pending alone.
 func (s *Store) UpdateSpec(ctx context.Context, id string, u SpecUpdate) error {
 	dns, err := json.Marshal(u.DNS)
 	if err != nil {
@@ -399,8 +403,8 @@ func (s *Store) UpdateSpec(ctx context.Context, id string, u SpecUpdate) error {
 		return err
 	}
 	return s.exec(ctx, `UPDATE workspaces SET vcpus = ?, memory_mib = ?, disk_gib = ?, dns = ?,
-		data_mount = ?, data_gib = ?, default_user = ?, hooks = ?, context_digest = ?, updated_at = ? WHERE id = ?`,
-		u.VCPUs, u.MemoryMiB, u.DiskGiB, string(dns), u.DataMount, u.DataGiB, u.DefaultUser, hooks, u.ContextDigest,
+		data_mount = ?, data_gib = ?, default_user = ?, hooks = ?, context_digest = ?, build_secrets_digest = ?, updated_at = ? WHERE id = ?`,
+		u.VCPUs, u.MemoryMiB, u.DiskGiB, string(dns), u.DataMount, u.DataGiB, u.DefaultUser, hooks, u.ContextDigest, u.BuildSecretsDigest,
 		stamp(time.Now()), id)
 }
 
@@ -453,7 +457,7 @@ func scan(r scanner) (Workspace, error) {
 	var created, updated, hooks string
 	err := r.Scan(&w.ID, &w.Name, &w.OwnerUID, &w.Idx, &w.State, &w.LastError, &w.VCPUs, &w.MemoryMiB, &w.DiskGiB,
 		&dns, &w.ImageTag, &w.FirecrackerVersion, &w.KernelPath, &created, &updated, &w.DefaultUser,
-		&w.DataMount, &w.DataGiB, &w.SnapshotFirecracker, &w.SnapshotKernel, &hooks, &w.CreatePending, &w.ContextDigest)
+		&w.DataMount, &w.DataGiB, &w.SnapshotFirecracker, &w.SnapshotKernel, &hooks, &w.CreatePending, &w.ContextDigest, &w.BuildSecretsDigest)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Workspace{}, ErrNotFound
 	}

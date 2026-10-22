@@ -91,14 +91,18 @@ type CreateSpec struct {
 	Hooks      Hooks     `json:"hooks,omitzero"` // left out when IsZero
 }
 
-// PlanRequest is the body of a plan request: the spec and build-context
-// digest hvm apply would converge the workspace to, and the flags that
-// allow a rebuild to drop the data disk and keep the workspace stopped.
+// PlanRequest is the body of a plan request: the spec, build-context digest
+// and build-secrets digest hvm apply would converge the workspace to, and
+// the flags that allow a rebuild to drop the data disk and keep the
+// workspace stopped.
 type PlanRequest struct {
 	Spec          CreateSpec `json:"spec"`
 	ContextDigest string     `json:"context_digest"`
-	DropData      bool       `json:"drop_data"`
-	NoStart       bool       `json:"no_start"`
+	// BuildSecretsDigest is image.SecretsDigest of the values of the
+	// secrets the Dockerfile mounts, "" when it mounts none.
+	BuildSecretsDigest string `json:"build_secrets_digest"`
+	DropData           bool   `json:"drop_data"`
+	NoStart            bool   `json:"no_start"`
 }
 
 // PlanStep is one step of a Plan: its op and, when there is one, why the
