@@ -25,7 +25,7 @@ checks it cites by number are in `docs/SMOKE-CHECKS.md`.
 | 6b | Consolidation after 6a: protocol 7, provisioning error, command line, test precision | Done 2026-10-16 |
 | 7a | Hooks and runtime extras: lifecycle hooks, secret copies at a path, optional secrets, `hvm secrets --check`, clock step on resume, protocol 8 | Done 2026-10-22 |
 | 7b | `hvm apply` with a dry run, a build-context digest, `hvm rebuild --drop-data` and a clearer dropped-disk error, unchanged secrets left alone | Done 2026-10-22 |
-| 7c | Build secrets through BuildKit's secret mount, with the cache skipped for the stages that mount one, and agent forwarding by default | Done 2026-10-22 |
+| 7c | Build secrets through BuildKit's secret mount, with the whole build run without the cache when the Dockerfile mounts one, and agent forwarding by default | Done 2026-10-22 |
 | 5 | Later: egress policies, `devcontainer.json`, prebuilt bases, multi-host | Not started |
 
 Each phase gets its own design spec under `docs/superpowers/specs/` and plan
@@ -506,15 +506,15 @@ only; a mount is `required=false` by default, and `required=true` fails
 the build with `secret NAME: not found`. A step that mounts a secret
 never runs from the cache: hvmd scans the Dockerfile's `RUN` instructions
 and passes `--no-cache` for the whole build when the Dockerfile mounts a
-secret in any stage. hvmd stores a
-digest of the mounted secrets' values beside the context digest at create
-and rebuild and carries it through snapshots, clones and restores;
-`hvm apply` sends the digest of the values it resolved, and the plan gains
-the rebuild reason `build secret changed`, after `image unknown` and
-`build context changed`. `hvm ssh`, `hvm forward` and the `hvm ssh-config`
-stanza forward the ssh agent by default, `-o ForwardAgent=yes` and
-`ForwardAgent yes`, and `hvm ssh NAME -- -a` turns it off (smoke checks 57,
-corrected, and 69 to 74).
+secret in any stage. hvmd stores a digest of the mounted secrets' values
+beside the context digest at create and rebuild and carries it through
+snapshots, clones and restores; `hvm apply` sends the digest of the values
+it resolved, and the plan gains the rebuild reason `build secret changed`,
+after `image unknown` and `build context changed`. `hvm ssh`,
+`hvm forward` and the `hvm ssh-config` stanza forward the ssh agent by
+default, `-o ForwardAgent=yes` and `ForwardAgent yes`, and
+`hvm ssh NAME -- -a` turns it off (smoke checks 57, corrected, and 69 to
+74).
 
 Decided during design:
 
