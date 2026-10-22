@@ -316,3 +316,120 @@ func TestBuildProvisioningFailureWithoutHVMLine(t *testing.T) {
 	assert.Equal(t, "build provisioning layer: exit status 1: #6 ERROR: apt-get failed", err.Error())
 	assert.ErrorIs(t, err, boom)
 }
+
+// secretsReq returns a keyed request for tag t with the secrets A=one and
+// B=two.
+func secretsReq() image.BuildRequest {
+	return keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar",
+		Secrets: []image.BuildSecret{{Name: "A", Value: []byte("one")}, {Name: "B", Value: []byte("two")}}})
+}
+
+func TestBuildPassesSecretsAndCacheFlags(t *testing.T) {
+	f := &run.Fake{Outputs: map[string]string{"docker run --rm --network none --entrypoint cat": osRelease}}
+	work := t.TempDir()
+	req := secretsReq()
+	req.NoCacheStages = []string{"priv", "base"}
+	_, _, err := image.DockerBuildx{Run: f, WorkDir: work, Agent: agentFile(t)}.Build(ctx, req)
+	require.NoError(t, err)
+	secrets := filepath.Join(work, "secrets")
+	require.Len(t, f.Calls, 4)
+	assert.Equal(t, "docker buildx build --builder default --load -t t:user -f /src/D"+
+		" --secret id=A,src="+filepath.Join(secrets, "A")+
+		" --secret id=B,src="+filepath.Join(secrets, "B")+
+		" --no-cache-filter=priv --no-cache-filter=base /src", f.Calls[0])
+	assert.Equal(t, "docker buildx build --builder default --output type=tar,dest=/o.tar "+filepath.Join(work, "provision"), f.Calls[3],
+		"the provisioning build gets neither the secrets nor the cache flags")
+	assert.NoDirExists(t, secrets)
+
+	f = &run.Fake{Outputs: map[string]string{"docker run --rm --network none --entrypoint cat": osRelease}}
+	work = t.TempDir()
+	req = secretsReq()
+	req.Secrets = req.Secrets[:1]
+	req.NoCache = true
+	_, _, err = image.DockerBuildx{Run: f, WorkDir: work, Agent: agentFile(t)}.Build(ctx, req)
+	require.NoError(t, err)
+	require.Len(t, f.Calls, 4)
+	assert.Equal(t, "docker buildx build --builder default --load -t t:user -f /src/D"+
+		" --secret id=A,src="+filepath.Join(work, "secrets", "A")+" --no-cache /src", f.Calls[0])
+	assert.Equal(t, "docker buildx build --builder default --output type=tar,dest=/o.tar "+filepath.Join(work, "provision"), f.Calls[3])
+	assert.NoDirExists(t, filepath.Join(work, "secrets"))
+
+	f = &run.Fake{Outputs: map[string]string{"docker run --rm --network none --entrypoint cat": osRelease}}
+	req = keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar",
+		NoCacheStages: []string{"priv"}, NoCache: true})
+	_, _, err = image.DockerBuildx{Run: f, WorkDir: t.TempDir(), Agent: agentFile(t)}.Build(ctx, req)
+	require.NoError(t, err)
+	assert.Equal(t, "docker buildx build --builder default --load -t t:user -f /src/D --no-cache /src", f.Calls[0],
+		"NoCache wins over the stage filters")
+}
+
+// peekRunner delegates to a run.Fake and, on the first docker buildx build,
+// records the content and mode of the secret file at path and the mode of
+// its directory.
+type peekRunner struct {
+	*run.Fake
+	path              string
+	seen              bool
+	content           string
+	fileMode, dirMode os.FileMode
+	err               error
+}
+
+func (p *peekRunner) Run(ctx context.Context, name string, args ...string) error {
+	if !p.seen && name == "docker" && len(args) > 1 && args[0] == "buildx" && args[1] == "build" {
+		p.seen = true
+		b, err := os.ReadFile(p.path)
+		if err != nil {
+			p.err = err
+		}
+		p.content = string(b)
+		if fi, err := os.Stat(p.path); err == nil {
+			p.fileMode = fi.Mode().Perm()
+		}
+		if di, err := os.Stat(filepath.Dir(p.path)); err == nil {
+			p.dirMode = di.Mode().Perm()
+		}
+	}
+	return p.Fake.Run(ctx, name, args...)
+}
+
+func TestBuildSecretFilesExistDuringTheBuild(t *testing.T) {
+	work := t.TempDir()
+	p := &peekRunner{Fake: &run.Fake{Outputs: map[string]string{"docker run --rm --network none --entrypoint cat": osRelease}},
+		path: filepath.Join(work, "secrets", "A")}
+	_, _, err := image.DockerBuildx{Run: p, WorkDir: work, Agent: agentFile(t)}.Build(ctx, secretsReq())
+	require.NoError(t, err)
+	require.True(t, p.seen)
+	require.NoError(t, p.err)
+	assert.Equal(t, "one", p.content)
+	assert.Equal(t, os.FileMode(0o600), p.fileMode)
+	assert.Equal(t, os.FileMode(0o700), p.dirMode)
+	assert.NoDirExists(t, filepath.Join(work, "secrets"))
+}
+
+func TestBuildRemovesSecretsAfterFailure(t *testing.T) {
+	for _, prefix := range []string{
+		"docker buildx build --builder default --load",
+		"docker buildx build --builder default --output",
+	} {
+		f := &run.Fake{
+			Outputs: map[string]string{"docker run --rm --network none --entrypoint cat": osRelease},
+			Fail:    map[string]error{prefix: errors.New("boom")},
+		}
+		work := t.TempDir()
+		_, _, err := image.DockerBuildx{Run: f, WorkDir: work, Agent: agentFile(t)}.Build(ctx, secretsReq())
+		require.ErrorContains(t, err, "boom", prefix)
+		assert.NoDirExists(t, filepath.Join(work, "secrets"), prefix)
+	}
+}
+
+func TestBuildSecretWriteFailure(t *testing.T) {
+	// A WorkDir that is a regular file: the secrets directory under it
+	// cannot be made, even as root.
+	work := filepath.Join(t.TempDir(), "work")
+	require.NoError(t, os.WriteFile(work, nil, 0o600))
+	f := &run.Fake{Outputs: map[string]string{"docker run --rm --network none --entrypoint cat": osRelease}}
+	_, _, err := image.DockerBuildx{Run: f, WorkDir: work, Agent: agentFile(t)}.Build(ctx, secretsReq())
+	require.ErrorContains(t, err, "write build secrets:")
+	assert.Empty(t, f.Calls, "no docker command runs")
+}

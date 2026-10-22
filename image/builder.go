@@ -22,6 +22,16 @@ type BuildRequest struct {
 	HostKey       []byte // the guest's ed25519 host private key, OpenSSH PEM
 	HostKeyPub    []byte // its public line
 	AuthorizedKey []byte // the owner's public line, authorized for root and the default user
+
+	Secrets       []BuildSecret // passed to the user build as BuildKit secrets
+	NoCacheStages []string      // stages of the user build to build without the cache
+	NoCache       bool          // build the whole user build without the cache
+}
+
+// BuildSecret is one secret the user build may mount by Name.
+type BuildSecret struct {
+	Name  string
+	Value []byte
 }
 
 // ErrNoKeys reports a BuildRequest without the three key files.
@@ -52,6 +62,10 @@ type DockerBuildx struct {
 // A provisioning stage that fails after printing an "hvm: " line, as the
 // Include and default-user checks do, is reported as
 // "build provisioning layer: <that line>", the runner's error wrapped.
+// The user build alone gets each of Secrets as --secret id=NAME,src=PATH,
+// its value written to a 0600 file under <WorkDir>/secrets for the build's
+// duration, then --no-cache when NoCache is set, else
+// --no-cache-filter=STAGE for each of NoCacheStages.
 func (b DockerBuildx) Build(ctx context.Context, req BuildRequest) (defaultUser, family string, err error) {
 	if len(req.HostKey) == 0 || len(req.HostKeyPub) == 0 || len(req.AuthorizedKey) == 0 {
 		return "", "", ErrNoKeys
@@ -59,9 +73,25 @@ func (b DockerBuildx) Build(ctx context.Context, req BuildRequest) (defaultUser,
 	if b.Agent == "" {
 		return "", "", ErrNoAgent
 	}
+	secretsDir := filepath.Join(b.WorkDir, "secrets")
+	defer os.RemoveAll(secretsDir)
+	if err := writeBuildSecrets(secretsDir, req.Secrets); err != nil {
+		return "", "", err
+	}
 	userRef := req.Tag + ":user"
-	if err := b.Run.Run(ctx, "docker", "buildx", "build", "--builder", "default",
-		"--load", "-t", userRef, "-f", req.Dockerfile, req.ContextDir); err != nil {
+	args := []string{"buildx", "build", "--builder", "default",
+		"--load", "-t", userRef, "-f", req.Dockerfile}
+	for _, s := range req.Secrets {
+		args = append(args, "--secret", "id="+s.Name+",src="+filepath.Join(secretsDir, s.Name))
+	}
+	if req.NoCache {
+		args = append(args, "--no-cache")
+	} else {
+		for _, stage := range req.NoCacheStages {
+			args = append(args, "--no-cache-filter="+stage)
+		}
+	}
+	if err := b.Run.Run(ctx, "docker", append(args, req.ContextDir)...); err != nil {
 		return "", "", fmt.Errorf("build user image: %w", err)
 	}
 	out, err := b.Run.Output(ctx, "docker", "image", "inspect", "--format", "{{.Config.User}}", userRef)
@@ -93,6 +123,23 @@ func (b DockerBuildx) Build(ctx context.Context, req BuildRequest) (defaultUser,
 		return "", "", fmt.Errorf("build provisioning layer: %w", err)
 	}
 	return defaultUser, f.Name, nil
+}
+
+// writeBuildSecrets makes dir with mode 0700, after removing what is there,
+// and writes each secret's value into it as a 0600 file named after it.
+func writeBuildSecrets(dir string, secrets []BuildSecret) error {
+	if err := os.RemoveAll(dir); err != nil {
+		return fmt.Errorf("write build secrets: %w", err)
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("write build secrets: %w", err)
+	}
+	for _, s := range secrets {
+		if err := writeFileMode(filepath.Join(dir, s.Name), s.Value, 0o600); err != nil {
+			return fmt.Errorf("write build secret %s: %w", s.Name, err)
+		}
+	}
+	return nil
 }
 
 // stageError names the hvm: line a failed provisioning stage printed and
