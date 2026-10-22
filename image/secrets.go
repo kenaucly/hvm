@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -18,7 +19,8 @@ type Mounts struct {
 
 // SecretMounts scans a Dockerfile for RUN --mount=type=secret flags. It
 // reads RUN instructions only, case-insensitive, after joining backslash
-// continuations and dropping blank and comment lines. A secret mount gives
+// continuations and dropping blank and comment lines. The bodies of the
+// here-documents a RUN, COPY or ADD opens are skipped. A secret mount gives
 // its id=, else the base name of its target= or dst=, and one with neither
 // is skipped. FROM ... AS name names the stage the instructions after it
 // belong to. The slices are sorted and unique, nil when empty.
@@ -63,7 +65,18 @@ func SecretMounts(dockerfile []byte) Mounts {
 	}
 
 	var joined strings.Builder
+	var bodies []heredoc
 	for _, line := range strings.Split(string(dockerfile), "\n") {
+		if len(bodies) > 0 {
+			line = strings.TrimSuffix(line, "\r")
+			if bodies[0].chomp {
+				line = strings.TrimLeft(line, "\t")
+			}
+			if line == bodies[0].word {
+				bodies = bodies[1:]
+			}
+			continue
+		}
 		line = strings.TrimSpace(line)
 		if line == "" || line[0] == '#' {
 			continue
@@ -75,6 +88,7 @@ func SecretMounts(dockerfile []byte) Mounts {
 		}
 		joined.WriteString(line)
 		instruction(joined.String())
+		bodies = heredocs(joined.String())
 		joined.Reset()
 	}
 	if joined.Len() > 0 {
@@ -84,6 +98,48 @@ func SecretMounts(dockerfile []byte) Mounts {
 	m.IDs = sortedUnique(m.IDs)
 	m.Stages = sortedUnique(m.Stages)
 	return m
+}
+
+// heredoc is one here-document an instruction opens: the word that ends
+// its body and whether leading tabs are stripped before the comparison.
+type heredoc struct {
+	word  string
+	chomp bool
+}
+
+// heredocMarker matches a <<WORD, <<-WORD, <<"WORD" or <<'WORD' field,
+// with an optional file descriptor before it as in 2<<EOF.
+var heredocMarker = regexp.MustCompile(`^[0-9]*<<(-?)([^<]+)$`)
+
+// heredocs returns the here-documents a RUN, COPY or ADD instruction opens,
+// in order. Their bodies follow the instruction's last line and are not
+// Dockerfile instructions.
+func heredocs(line string) []heredoc {
+	fields := strings.Fields(line)
+	if len(fields) == 0 {
+		return nil
+	}
+	switch strings.ToUpper(fields[0]) {
+	case "RUN", "COPY", "ADD":
+	default:
+		return nil
+	}
+	var docs []heredoc
+	for _, f := range fields[1:] {
+		sub := heredocMarker.FindStringSubmatch(f)
+		if sub == nil {
+			continue
+		}
+		word := sub[2]
+		if len(word) >= 2 && (word[0] == '"' || word[0] == '\'') && word[len(word)-1] == word[0] {
+			word = word[1 : len(word)-1]
+		}
+		if word == "" {
+			continue
+		}
+		docs = append(docs, heredoc{word: word, chomp: sub[1] == "-"})
+	}
+	return docs
 }
 
 // secretID returns the id a --mount= value names when its type is secret:

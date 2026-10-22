@@ -55,6 +55,25 @@ func TestSecretMounts(t *testing.T) {
 		{"sorted by bytes",
 			"FROM ubuntu\nRUN --mount=type=secret,id=b --mount=type=secret,id=A echo\n",
 			image.Mounts{IDs: []string{"A", "b"}, Unnamed: true}},
+		{"heredoc body with a python from as",
+			"FROM ubuntu\nRUN python3 <<EOF\nfrom os import path as p\nEOF\n" +
+				"RUN --mount=type=secret,id=T cmd\n",
+			image.Mounts{IDs: []string{"T"}, Unnamed: true}},
+		{"heredoc body with a secret mount",
+			"FROM ubuntu\nRUN sh <<EOF\nRUN --mount=type=secret,id=X echo\nEOF\n",
+			image.Mounts{}},
+		{"mount on the heredoc instruction",
+			"FROM ubuntu AS base\nRUN --mount=type=secret,id=T python3 <<EOF\nfrom os import path as p\nEOF\n",
+			image.Mounts{IDs: []string{"T"}, Stages: []string{"base"}}},
+		{"heredoc after a continuation",
+			"FROM ubuntu AS base\nRUN --mount=type=secret,id=V \\\n    sh <<EOF\nFROM x AS y\nEOF\n" +
+				"RUN --mount=type=secret,id=W echo\n",
+			image.Mounts{IDs: []string{"V", "W"}, Stages: []string{"base"}}},
+		{"two heredocs, chomped and quoted",
+			"FROM ubuntu AS base\nRUN <<-'A' <<\"B\"\n\techo \\\n\tA\n" +
+				"# --mount=type=secret,id=X\nFROM y AS z\nB\n" +
+				"RUN --mount=type=secret,id=U echo\n",
+			image.Mounts{IDs: []string{"U"}, Stages: []string{"base"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.want, image.SecretMounts([]byte(tc.dockerfile)))
