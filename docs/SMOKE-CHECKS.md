@@ -414,7 +414,8 @@ never changes. The README is the user manual.
     `sed -i 's|id=MISSING test|id=MISSING,required=true test|' Dockerfile.hvm`
     and the same apply fails with `secret MISSING: not found` in the build
     output and `apply stopped at rebuild`, exit 1, the workspace stopped.
-74. With an ssh agent holding a key where `hvm` runs,
+74. `hvm start demo`, which boots the disks the failed rebuild of check 73
+    kept. With an ssh agent holding a key where `hvm` runs,
     `hvm ssh demo -- ssh-add -l` lists the same key,
     `hvm ssh demo -- -a ssh-add -l` prints
     `Could not open a connection to your authentication agent.` and exits

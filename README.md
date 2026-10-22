@@ -571,7 +571,7 @@ a secret mount, and the value is the file `/run/secrets/NAME` during that
 step only:
 
 ```dockerfile
-RUN --mount=type=secret,id=GITHUB_TOKEN,required=true sh -c 'git clone https://$(cat /run/secrets/GITHUB_TOKEN)@github.com/org/repo'
+RUN --mount=type=secret,id=GITHUB_TOKEN,required=true sh -c 'git clone https://$(cat /run/secrets/GITHUB_TOKEN)@github.com/org/repo /repo && git -C /repo remote set-url origin https://github.com/org/repo'
 ```
 
 A mount is `required=false` by default, so an optional secret that was
@@ -579,7 +579,9 @@ skipped leaves the step without the file; `required=true` fails the build
 instead, with `secret NAME: not found` in the build output and the command
 failing as `build user image: ...`. Nothing from the mount reaches a layer
 unless the Dockerfile copies it out, which, as with `ARG`, puts the value
-in the image for anyone who has the image.
+in the image for anyone who has the image. A clone's `.git/config` is such
+a copy, since git keeps the URL it cloned from, token included, so the
+examples set it back to the bare URL with `remote set-url`.
 
 A step that mounts a secret never runs from the cache. BuildKit does not
 key a step by a secret's content, and the build cache is one per Docker
@@ -599,9 +601,6 @@ FROM ubuntu:24.04
 RUN apt-get update && apt-get install -y --no-install-recommends python3
 COPY --from=private /repo /srv/repo
 ```
-
-git keeps the URL it cloned from in `.git/config`, token included, so the
-example sets it back to the bare URL before the copy.
 
 hvmd keeps a digest of the values of the secrets the Dockerfile mounts, so
 a mounted secret whose value changed makes `hvm apply` plan
