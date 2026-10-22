@@ -213,6 +213,7 @@ func (m *Manager) toAPI(ctx context.Context, w store.Workspace) api.Workspace {
 		DefaultUser:   w.DefaultUser,
 		Hooks:         w.Hooks,
 		CreatePending: w.CreatePending,
+		ContextDigest: w.ContextDigest,
 	}
 	if out.DefaultUser == "" {
 		out.DefaultUser = "root"

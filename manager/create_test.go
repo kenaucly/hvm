@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/kenaucly/hvm/api"
+	"github.com/kenaucly/hvm/buildctx"
 	"github.com/kenaucly/hvm/image"
 	. "github.com/kenaucly/hvm/manager"
 	"github.com/kenaucly/hvm/storage"
@@ -576,4 +577,18 @@ func TestCreateRefusesHooksOverLimit(t *testing.T) {
 	assert.Empty(t, f.r.calls(), "nothing is built")
 	rows, _ := f.st.List(ctx, 0, true)
 	assert.Empty(t, rows)
+}
+
+func TestCreateStoresContextDigest(t *testing.T) {
+	f := newFixture(t)
+	raw, err := io.ReadAll(contextTar(t))
+	require.NoError(t, err)
+	want, err := buildctx.Digest(bytes.NewReader(raw), "Dockerfile.hvm")
+	require.NoError(t, err)
+	w := f.create(t, 1000, "demo")
+	assert.Equal(t, want, w.ContextDigest)
+	assert.Equal(t, want, storeRow(t, f, w.ID).ContextDigest)
+	got, err := f.m.Get(ctx, 1000, "demo")
+	require.NoError(t, err)
+	assert.Equal(t, want, got.ContextDigest, "hvm inspect shows it")
 }

@@ -473,3 +473,28 @@ func TestTakeSnapshotRecordsHooksAndCreatePending(t *testing.T) {
 	assert.Equal(t, hooks, sn.Hooks)
 	assert.False(t, sn.CreatePending)
 }
+
+func TestSnapshotCloneRestoreCarryContextDigest(t *testing.T) {
+	f := newFixture(t)
+	src := f.create(t, 1000, "src")
+	require.NotEmpty(t, src.ContextDigest)
+	sn := f.snapshotOf(t, src, "base")
+	assert.Equal(t, src.ContextDigest, sn.ContextDigest)
+	stored, err := f.st.GetSnapshot(ctx, 1000, "base")
+	require.NoError(t, err)
+	assert.Equal(t, src.ContextDigest, stored.ContextDigest)
+
+	clone, err := f.m.Clone(ctx, 1000, "base", "copy")
+	require.NoError(t, err)
+	assert.Equal(t, src.ContextDigest, clone.ContextDigest)
+	assert.Equal(t, src.ContextDigest, storeRow(t, f, clone.ID).ContextDigest)
+
+	w, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo"}, contextTarPlus(t, "app.py", "print(1)\n"), io.Discard)
+	require.NoError(t, err)
+	require.NotEmpty(t, w.ContextDigest)
+	require.NotEqual(t, src.ContextDigest, w.ContextDigest)
+	got, err := f.m.Restore(ctx, 1000, "demo", "base")
+	require.NoError(t, err)
+	assert.Equal(t, src.ContextDigest, got.ContextDigest)
+	assert.Equal(t, src.ContextDigest, storeRow(t, f, w.ID).ContextDigest)
+}

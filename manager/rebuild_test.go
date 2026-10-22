@@ -1,6 +1,8 @@
 package manager_test
 
 import (
+	"archive/tar"
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -587,4 +589,53 @@ func TestRebuildStoresHooksAndSetsCreatePending(t *testing.T) {
 	row := storeRow(t, f, w.ID)
 	assert.Equal(t, hooks, row.Hooks)
 	assert.True(t, row.CreatePending)
+}
+
+// contextTarPlus is contextTar with one more regular file, name holding
+// content.
+func contextTarPlus(t *testing.T, name, content string) io.Reader {
+	t.Helper()
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	writeFile(t, tw, "Dockerfile.hvm", "FROM ubuntu:24.04\n")
+	writeFile(t, tw, name, content)
+	require.NoError(t, tw.Close())
+	return &buf
+}
+
+func TestRebuildReplacesContextDigest(t *testing.T) {
+	f := newFixture(t)
+	w := f.create(t, 1000, "demo")
+	before := storeRow(t, f, w.ID).ContextDigest
+	require.NotEmpty(t, before)
+	got, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo"}, contextTarPlus(t, "app.py", "print(1)\n"), io.Discard)
+	require.NoError(t, err)
+	after := storeRow(t, f, w.ID).ContextDigest
+	assert.NotEmpty(t, after)
+	assert.NotEqual(t, before, after)
+	assert.Equal(t, after, got.ContextDigest)
+}
+
+func TestRebuildFailedBuildKeepsContextDigest(t *testing.T) {
+	f := newFixture(t)
+	w := f.createWithData(t, 1000, "demo", "/home", 20)
+	before := storeRow(t, f, w.ID).ContextDigest
+	require.NotEmpty(t, before)
+	f.r.fail("docker buildx build", errors.New("boom"))
+	_, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Resources: res(4, 4096, 12), Data: &api.DataSpec{SizeGiB: api.Int(30)}}, contextTarPlus(t, "app.py", "print(1)\n"), io.Discard)
+	assert.ErrorContains(t, err, "boom")
+	assert.Equal(t, before, storeRow(t, f, w.ID).ContextDigest)
+}
+
+func TestResizeKeepsContextDigest(t *testing.T) {
+	f := newFixture(t)
+	w := f.create(t, 1000, "demo")
+	before := storeRow(t, f, w.ID).ContextDigest
+	require.NotEmpty(t, before)
+	got, err := f.m.Resize(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Resources: api.Resources{MemoryMiB: api.Int(4096)}})
+	require.NoError(t, err)
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, 4096, row.MemoryMiB)
+	assert.Equal(t, before, row.ContextDigest)
+	assert.Equal(t, before, got.ContextDigest)
 }

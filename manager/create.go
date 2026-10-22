@@ -25,7 +25,8 @@ import (
 // output of the build commands goes to log, and nothing else does. With
 // cs.Data, the workspace also gets a data disk seeded from the image's
 // directory at its mount path; cs.Secrets are stored with the record, and
-// cs.Hooks with on_create pending, for the first start to run. An
+// cs.Hooks with on_create pending, for the first start to run. The record
+// carries the buildctx.Digest of buildCtx with cs's Dockerfile. An
 // invalid spec, secret list, build context or Dockerfile,
 // or a data mount path that is not a directory in the image, fails with an
 // error wrapping ErrInvalid; a disk too small for its contents with
@@ -73,7 +74,10 @@ func (m *Manager) Create(ctx context.Context, ownerUID int, cs api.CreateSpec, b
 		err = m.commit(m.dir(w.ID), res)
 	}
 	if err == nil {
-		err = m.st.SetDefaultUser(ctx, w.ID, res.DefaultUser)
+		// The row is inserted before the build, which is what reads the
+		// upload, so the default user and the digest are written after it.
+		w.DefaultUser, w.ContextDigest = res.DefaultUser, res.ContextDigest
+		err = m.st.UpdateSpec(ctx, w.ID, specUpdateOf(w))
 	}
 	if err != nil {
 		// Clean up even when the request's context is what failed.
@@ -88,7 +92,6 @@ func (m *Manager) Create(ctx context.Context, ownerUID int, cs api.CreateSpec, b
 		}
 		return api.Workspace{}, errors.Join(err, os.RemoveAll(m.dir(w.ID)), m.st.Delete(cleanup, w.ID))
 	}
-	w.DefaultUser = res.DefaultUser
 	return m.toAPI(ctx, w), nil
 }
 
@@ -219,18 +222,20 @@ func (m *Manager) checkSnapshotQuota(ctx context.Context, w store.Workspace, req
 
 // buildResult is what build leaves in <dir>/build.
 type buildResult struct {
-	DefaultUser string
-	Rootfs      string // <dir>/build/rootfs.ext4
-	Data        string // <dir>/build/data.ext4, "" when not seeded
+	DefaultUser   string
+	Rootfs        string // <dir>/build/rootfs.ext4
+	Data          string // <dir>/build/data.ext4, "" when not seeded
+	ContextDigest string // buildctx.Digest of the upload with the Dockerfile
 }
 
 // build builds w's image and root disk into <dir>/build, seeding a data
 // disk there too when seedData is set (w.DataMount and w.DataGiB say where
 // and how big). It leaves <dir>/build in place for commit or the caller to
-// remove, and makes it afresh, replacing any left by an earlier build. The
-// image carries w's ssh host key, generated at hostKeyPath(dir), and
-// authorizes its owner's key, generated at keyPath on the owner's first
-// create. res.DefaultUser is the image's default user as
+// remove, and makes it afresh, replacing any left by an earlier build. It
+// reads buildCtx once, extracting it and taking its buildctx.Digest with
+// dockerfile as res.ContextDigest. The image carries w's ssh host key,
+// generated at hostKeyPath(dir), and authorizes its owner's key, generated
+// at keyPath on the owner's first create. res.DefaultUser is the image's default user as
 // image.DockerBuildx.Build reports it, and the family Build detects from
 // the image's os-release is written to log as "family: <name>"; an image no
 // family supports fails with an error wrapping ErrInvalid and
@@ -251,7 +256,8 @@ func (m *Manager) build(ctx context.Context, w store.Workspace, dockerfile strin
 	if err := os.MkdirAll(ctxDir, 0o700); err != nil {
 		return buildResult{}, false, err
 	}
-	if err := buildctx.Extract(buildCtx, ctxDir, m.cfg.MaxContext); err != nil {
+	digest, err := buildctx.ExtractDigest(buildCtx, ctxDir, m.cfg.MaxContext, dockerfile)
+	if err != nil {
 		return buildResult{}, false, fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
 	if err := checkDockerfile(ctxDir, dockerfile); err != nil {
@@ -294,7 +300,7 @@ func (m *Manager) build(ctx context.Context, w store.Workspace, dockerfile strin
 	if err := storage.Finalize(root, storage.GuestIdentity{Hostname: w.Name, DNS: w.DNS}); err != nil {
 		return buildResult{}, true, err
 	}
-	res = buildResult{DefaultUser: defaultUser, Rootfs: filepath.Join(work, "rootfs.ext4")}
+	res = buildResult{DefaultUser: defaultUser, Rootfs: filepath.Join(work, "rootfs.ext4"), ContextDigest: digest}
 	if hasData(w) {
 		// The mount path's contents leave root before the root disk is made:
 		// they seed the data disk, or are dropped when the disk is kept.

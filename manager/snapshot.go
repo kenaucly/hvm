@@ -23,8 +23,8 @@ import (
 // labelled label and returns it ready, which it is once the root disk, the
 // data disk when the workspace has one and the ssh host key pair are copied
 // to <DataDir>/snapshots/<id> and the row, holding the workspace's spec,
-// default user, secrets, hooks and whether on_create is pending, is recorded
-// ready. The checks run in this order: a label that does not match
+// default user, secrets, hooks, context digest and whether on_create is
+// pending, is recorded ready. The checks run in this order: a label that does not match
 // spec.NamePattern fails with ErrInvalid; a workspace other than running,
 // stopped or suspended fails with ErrState, and a stopped one whose previous
 // unit outlived its kill and is still active with ErrStuck, one whose unit
@@ -108,8 +108,8 @@ func (m *Manager) TakeSnapshot(ctx context.Context, ownerUID int, name, label st
 // reserveLabel checks a snapshot of w against its owner's quota and inserts
 // its row, creating, under label, both under createMu, so that the row
 // holds its place in the quota against a concurrent take or suspend by the
-// same owner. The row carries w's spec, default user, secrets, hooks and
-// whether on_create is pending.
+// same owner. The row carries w's spec, default user, secrets, hooks,
+// context digest and whether on_create is pending.
 func (m *Manager) reserveLabel(ctx context.Context, w store.Workspace, label string) (store.Snapshot, error) {
 	secrets, err := m.st.Secrets(ctx, w.ID)
 	if err != nil {
@@ -126,7 +126,7 @@ func (m *Manager) reserveLabel(ctx context.Context, w store.Workspace, label str
 		OwnerUID: w.OwnerUID, Label: label, Source: w.Name,
 		VCPUs: w.VCPUs, MemoryMiB: w.MemoryMiB, DiskGiB: w.DiskGiB, DNS: w.DNS,
 		DataMount: w.DataMount, DataGiB: w.DataGiB, DefaultUser: w.DefaultUser,
-		Hooks: w.Hooks, CreatePending: w.CreatePending,
+		Hooks: w.Hooks, CreatePending: w.CreatePending, ContextDigest: w.ContextDigest,
 	}, secrets)
 	if err != nil {
 		return store.Snapshot{}, labelled(label, err)
@@ -259,6 +259,7 @@ func snapshotToAPI(sn store.Snapshot) api.Snapshot {
 		SizeGiB: sn.DiskGiB + sn.DataGiB, CreatedAt: sn.CreatedAt,
 		VCPUs: sn.VCPUs, MemoryMiB: sn.MemoryMiB, DiskGiB: sn.DiskGiB, DNS: sn.DNS,
 		DataMount: sn.DataMount, DataGiB: sn.DataGiB, DefaultUser: sn.DefaultUser,
+		ContextDigest: sn.ContextDigest,
 	}
 }
 
