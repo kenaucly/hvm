@@ -23,9 +23,10 @@ import (
 // An unknown name plans create then start, since create carries the whole
 // spec. Otherwise the rebuild reason is the first that holds of an empty
 // recorded digest, a digest other than req's, a data disk the spec adds, a
-// data disk the spec drops, whose mount is then DropsData whether or not
-// req.DropData is set, and a data.ext4 missing from the workspace's
-// directory. Without a rebuild, the fields Resize would change make a
+// data disk the spec drops and a data.ext4 missing from the workspace's
+// directory. DropsData is the row's mount whenever the spec drops its data
+// disk, whatever the reason and whether or not req.DropData is set, so
+// apply can refuse before it stops anything. Without a rebuild, the fields Resize would change make a
 // resize step. A running or suspended workspace is stopped before either,
 // and one with on_create pending is stopped and started again; a suspended
 // one with nothing to change is left as it is. The secrets step is planned
@@ -121,7 +122,8 @@ func (m *Manager) Plan(ctx context.Context, ownerUID int, name string, req api.P
 
 // resizeChanges lists the fields u changes in w as Resize compares them, in
 // the order vcpus, memory_mib, disk_gib, data.size_gib, data.mount, dns and
-// hooks, joined by ", ", or "" when none changes. The data disk fields count
+// hooks, joined by ", ", or "" when none changes: the sizes and the mount as
+// "name old to new", dns and hooks by name. The data disk fields count
 // only when both have a disk: any other data change is a rebuild.
 func resizeChanges(w store.Workspace, u store.SpecUpdate) string {
 	var out []string
@@ -136,7 +138,7 @@ func resizeChanges(w store.Workspace, u store.SpecUpdate) string {
 	if hasData(w) && u.DataMount != "" {
 		num("data.size_gib", w.DataGiB, u.DataGiB)
 		if w.DataMount != u.DataMount {
-			out = append(out, "data.mount")
+			out = append(out, "data.mount "+w.DataMount+" to "+u.DataMount)
 		}
 	}
 	if !slices.Equal(w.DNS, u.DNS) {

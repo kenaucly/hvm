@@ -86,6 +86,10 @@ func TestPlan(t *testing.T) {
 		{name: "drops the data disk", spec: func() api.CreateSpec { return api.CreateSpec{Name: "demo"} },
 			want:  []api.PlanStep{{Op: "rebuild", Reason: "data disk dropped; /home will be lost"}, start},
 			drops: "/home"},
+		{name: "drops the data disk on a changed context", state: store.StateRunning, digest: "E",
+			spec:  func() api.CreateSpec { return api.CreateSpec{Name: "demo"} },
+			want:  []api.PlanStep{{Op: "stop", Reason: "workspace is running"}, {Op: "rebuild", Reason: "build context changed"}, start},
+			drops: "/home"},
 		{name: "drops the data disk with the flag", dropData: true, spec: func() api.CreateSpec { return api.CreateSpec{Name: "demo"} },
 			want:  []api.PlanStep{{Op: "rebuild", Reason: "data disk dropped; /home will be lost"}, start},
 			drops: "/home"},
@@ -104,7 +108,7 @@ func TestPlan(t *testing.T) {
 					Hooks:   api.Hooks{OnStart: []string{"true"}}}
 			},
 			want: []api.PlanStep{{Op: "stop", Reason: "workspace is running"},
-				{Op: "resize", Reason: "vcpus 2 to 4, memory_mib 2048 to 4096, disk_gib 10 to 20, data.size_gib 10 to 20, data.mount, dns, hooks"}, start}},
+				{Op: "resize", Reason: "vcpus 2 to 4, memory_mib 2048 to 4096, disk_gib 10 to 20, data.size_gib 10 to 20, data.mount /home to /srv, dns, hooks"}, start}},
 		{name: "resize dns and hooks",
 			spec: func() api.CreateSpec {
 				cs := demoSpec()
