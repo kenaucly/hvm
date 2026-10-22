@@ -419,12 +419,18 @@ func TestWriteSecretsRefusesPathUnderRoot(t *testing.T) {
 	_, err := os.Stat(root)
 	assert.ErrorIs(t, err, os.ErrNotExist, "nothing is written")
 
-	// The record of copies is one path per line: a newline would split it.
-	split := filepath.Join(t.TempDir(), "a\n/etc/shadow")
+	// The record of copies is one path per line: a newline would split it,
+	// and the next Setup would remove the second line as a dropped copy.
+	// The victim is a file of this test's own, never a real path: the
+	// suite runs as root on development hosts.
+	victim := filepath.Join(t.TempDir(), "victim")
+	require.NoError(t, os.WriteFile(victim, []byte("keep"), 0o600))
+	split := filepath.Join(t.TempDir(), "a\n"+victim)
 	err = sw.WriteSecrets("dev", []wire.Secret{{Name: "k", Value: []byte("v"), Path: split}})
 	assert.EqualError(t, err, fmt.Sprintf("secret k: path %q contains a newline", split))
 	_, err = os.Stat(root)
 	assert.ErrorIs(t, err, os.ErrNotExist, "nothing is written")
+	assert.Equal(t, "keep", readString(t, victim), "the second line is untouched")
 
 	// A sibling whose name only starts with the root's is not inside it.
 	sibling := root + "x"
