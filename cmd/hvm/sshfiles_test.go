@@ -31,7 +31,7 @@ func TestStanzaEscapesPaths(t *testing.T) {
 	dir := "/home/a b/%x"
 	out := stanza("hvm --socket '/s %p' dial-guest demo", "demo.default.hvm",
 		dir+"/known_hosts", dir+"/id_ed25519", "vscode")
-	assert.Contains(t, out, "    IdentityFile \"/home/a b/%%x/id_ed25519\"\n")
+	assert.Contains(t, out, "    IdentityFile \"/home/a b/%%x/id_ed25519\"\n    ForwardAgent yes\n")
 	assert.Contains(t, out, "    UserKnownHostsFile \"/home/a b/%%x/known_hosts\"\n")
 	assert.Contains(t, out, "    ProxyCommand hvm --socket '/s %p' dial-guest demo\n",
 		"the proxy is escaped by proxyCommand, not again")
@@ -81,7 +81,7 @@ func TestSSHArgsEscapePaths(t *testing.T) {
 		"-o", "HostKeyAlias=demo.default.hvm",
 		"-o", "UserKnownHostsFile=" + esc(known),
 		"-o", "StrictHostKeyChecking=yes", "-o", "IdentitiesOnly=yes",
-		"-o", "IdentityFile=" + esc(identity),
+		"-o", "IdentityFile=" + esc(identity), "-o", "ForwardAgent=yes",
 		"-l", "vscode", "demo.default.hvm"}, rec.argv)
 	assert.NotContains(t, rec.argv, "-i", "-i takes no quotes and no %% escape")
 }
@@ -94,7 +94,7 @@ func TestSSHConfigEscapesPaths(t *testing.T) {
 	esc := func(p string) string { return `"` + strings.ReplaceAll(p, "%", "%%") + `"` }
 	assert.Contains(t, out, "    ProxyCommand "+strings.ReplaceAll(hvm, "%", "%%")+" --socket '"+strings.ReplaceAll(sock, "%", "%%")+"' dial-guest demo\n")
 	assert.Contains(t, out, "    UserKnownHostsFile "+esc(filepath.Join(cfgDir, "ssh", "known_hosts"))+"\n")
-	assert.Contains(t, out, "    IdentityFile "+esc(filepath.Join(cfgDir, "ssh", "default", "id_ed25519"))+"\n")
+	assert.Contains(t, out, "    IdentityFile "+esc(filepath.Join(cfgDir, "ssh", "default", "id_ed25519"))+"\n    ForwardAgent yes\n")
 }
 
 func TestWriteKnownHostConcurrent(t *testing.T) {

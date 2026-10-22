@@ -54,7 +54,8 @@ func TestForwardComposesCommand(t *testing.T) {
 		"-o", "HostKeyAlias=demo.default.hvm",
 		"-o", "UserKnownHostsFile=" + known,
 		"-o", "StrictHostKeyChecking=yes", "-o", "IdentitiesOnly=yes",
-		"-o", "IdentityFile=" + identity, "-l", "vscode",
+		"-o", "IdentityFile=" + identity, "-o", "ForwardAgent=yes",
+		"-l", "vscode",
 		"-L", "127.0.0.1:8080:127.0.0.1:3000",
 		"-L", "127.0.0.1:9000:127.0.0.1:9000",
 		"demo.default.hvm", "-v"}, rec.argv)

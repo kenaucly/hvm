@@ -90,7 +90,8 @@ func TestSSHComposesCommand(t *testing.T) {
 		"-o", "HostKeyAlias=demo.default.hvm",
 		"-o", "UserKnownHostsFile=" + known,
 		"-o", "StrictHostKeyChecking=yes", "-o", "IdentitiesOnly=yes",
-		"-o", "IdentityFile=" + identity, "-l", "vscode", "demo.default.hvm", "-v", "id"}, rec.argv)
+		"-o", "IdentityFile=" + identity, "-o", "ForwardAgent=yes",
+		"-l", "vscode", "demo.default.hvm", "-v", "id"}, rec.argv)
 	b, err := os.ReadFile(identity)
 	require.NoError(t, err)
 	assert.Equal(t, testKey.Private, string(b))
@@ -108,6 +109,20 @@ func TestSSHComposesCommand(t *testing.T) {
 	assert.Equal(t, int32(1), atomic.LoadInt32(&fetches), "the key is fetched once")
 	assert.Equal(t, "bob", rec.argv[slices.Index(rec.argv, "-l")+1])
 	assert.Equal(t, "demo.default.hvm", rec.argv[len(rec.argv)-1])
+}
+
+// The arguments after -- follow the options, so hvm ssh demo -- -a turns
+// agent forwarding off: ssh takes -a over an earlier -o ForwardAgent=yes.
+func TestSSHExtraArgsFollowTheOptions(t *testing.T) {
+	getenv, _, sock := sshEnv(t, demoWS, testKey, new(int32), nil)
+	fakeSSH(t, "exit0", "")
+	rec := recordExec(t)
+	code, _, errb := runHVM(getenv, "--socket", sock, "ssh", "demo", "--", "-a")
+	require.Equal(t, 0, code, errb)
+	require.GreaterOrEqual(t, len(rec.argv), 2)
+	assert.Equal(t, []string{"demo.default.hvm", "-a"}, rec.argv[len(rec.argv)-2:])
+	require.Contains(t, rec.argv, "ForwardAgent=yes")
+	assert.Less(t, slices.Index(rec.argv, "ForwardAgent=yes"), slices.Index(rec.argv, "-a"))
 }
 
 func TestSSHKnownHostsRewrite(t *testing.T) {
@@ -177,7 +192,7 @@ func TestSSHOwnerIsPassedToTheProxy(t *testing.T) {
 	known := filepath.Join(cfgDir, "hvm", "ssh", "known_hosts")
 	assert.Equal(t, "ProxyCommand="+hvm+" --socket "+sock+" --owner 1000 dial-guest demo", rec.argv[2])
 	assert.Equal(t, "HostKeyAlias=demo.default_1000.hvm", rec.argv[4])
-	assert.Equal(t, "IdentityFile="+identity, rec.argv[slices.Index(rec.argv, "-l")-1])
+	assert.Equal(t, "IdentityFile="+identity, rec.argv[slices.Index(rec.argv, "-l")-3])
 	assert.Equal(t, "demo.default_1000.hvm", rec.argv[len(rec.argv)-1])
 	assert.FileExists(t, identity)
 	b, _ := os.ReadFile(known)
@@ -244,7 +259,8 @@ func TestSSHConfigPrintsStanzas(t *testing.T) {
 		"    UserKnownHostsFile "+known+"\n"+
 		"    StrictHostKeyChecking yes\n"+
 		"    IdentitiesOnly yes\n"+
-		"    IdentityFile "+identity+"\n", out)
+		"    IdentityFile "+identity+"\n"+
+		"    ForwardAgent yes\n", out)
 	assert.FileExists(t, identity)
 	b, _ := os.ReadFile(known)
 	assert.Equal(t, "demo.default.hvm ssh-ed25519 AAAAHOST hvm host 1a2b\n", string(b))

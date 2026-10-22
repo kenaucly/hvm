@@ -179,9 +179,10 @@ func proxyCommand(hvm string, ep *endpoint, name string) string {
 // sshArgs returns the ssh options for alias: -o ProxyCommand=..., -o
 // HostKeyAlias=alias, -o UserKnownHostsFile=knownHosts, -o
 // StrictHostKeyChecking=yes, -o IdentitiesOnly=yes, -o
-// IdentityFile=identity, -l user, in that order, the two paths through
-// sshPath. The identity is an option rather than -i, which ssh takes
-// unquoted yet still expands % tokens in, so no escape fits it.
+// IdentityFile=identity, -o ForwardAgent=yes, -l user, in that order, the
+// two paths through sshPath. The identity is an option rather than -i, which
+// ssh takes unquoted yet still expands % tokens in, so no escape fits it.
+// The agent is forwarded by default; a -a after the options turns it off.
 func sshArgs(proxy, alias, knownHosts, identity, user string) []string {
 	return []string{
 		"-o", "ProxyCommand=" + proxy,
@@ -190,14 +191,15 @@ func sshArgs(proxy, alias, knownHosts, identity, user string) []string {
 		"-o", "StrictHostKeyChecking=yes",
 		"-o", "IdentitiesOnly=yes",
 		"-o", "IdentityFile=" + sshPath(identity),
+		"-o", "ForwardAgent=yes",
 		"-l", user,
 	}
 }
 
-// stanza returns the ~/.ssh/config block: "Host alias\n" then seven
+// stanza returns the ~/.ssh/config block: "Host alias\n" then eight
 // four-space-indented lines (User, ProxyCommand, HostKeyAlias,
-// UserKnownHostsFile, StrictHostKeyChecking, IdentitiesOnly, IdentityFile),
-// newline-terminated, the two paths through sshPath.
+// UserKnownHostsFile, StrictHostKeyChecking, IdentitiesOnly, IdentityFile,
+// ForwardAgent), newline-terminated, the two paths through sshPath.
 func stanza(proxy, alias, knownHosts, identity, user string) string {
 	return "Host " + alias + "\n" +
 		"    User " + user + "\n" +
@@ -206,5 +208,6 @@ func stanza(proxy, alias, knownHosts, identity, user string) string {
 		"    UserKnownHostsFile " + sshPath(knownHosts) + "\n" +
 		"    StrictHostKeyChecking yes\n" +
 		"    IdentitiesOnly yes\n" +
-		"    IdentityFile " + sshPath(identity) + "\n"
+		"    IdentityFile " + sshPath(identity) + "\n" +
+		"    ForwardAgent yes\n"
 }
