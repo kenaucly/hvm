@@ -135,8 +135,8 @@ never changes. The README is the user manual.
     `hvm exec demo -- curl -sS -m 5 -o /dev/null http://archive.ubuntu.com/`
     right after exits 0, the guest reaching the internet through its gateway
     at once, and `hvm exec demo -- date` is within a few seconds of the host's
-    on a host whose clocksource is `tsc`, and otherwise behind by the
-    suspended time.
+    whatever the host's clocksource, the agent stepping the guest clock
+    forward at resume as check 56 shows.
 31. `hvm exec demo -- sh -c 'echo kept > /home/ubuntu/kept; sync'` with a data
     disk from check 20, `hvm suspend demo`, `hvm stop demo` prints nothing,
     `hvm ls` shows `stopped` and the `snapshot/` directory is gone;
