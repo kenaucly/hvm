@@ -15,6 +15,27 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
+// ErrPassphrase is ParsePrivate's error for a key under a passphrase.
+var ErrPassphrase = errors.New("key has a passphrase; decrypt it with a command source or ssh-keygen -p on a copy")
+
+// ErrNotKey is ParsePrivate's error for anything that is not a private key.
+var ErrNotKey = errors.New("not an openssh private key")
+
+// ParsePrivate parses value as an unencrypted private key, returning the key
+// ssh.ParseRawPrivateKey returns. A key under a passphrase fails with
+// ErrPassphrase and anything else that does not parse with ErrNotKey.
+func ParsePrivate(value []byte) (any, error) {
+	key, err := ssh.ParseRawPrivateKey(value)
+	var missing *ssh.PassphraseMissingError
+	switch {
+	case errors.As(err, &missing):
+		return nil, ErrPassphrase
+	case err != nil:
+		return nil, ErrNotKey
+	}
+	return key, nil
+}
+
 // Generate returns a new ed25519 keypair: the private key as OpenSSH PEM
 // carrying comment, the public key as one authorized-keys line
 // "ssh-ed25519 AAAA... comment\n".

@@ -2,12 +2,16 @@ package sshkey_test
 
 import (
 	"bytes"
+	"crypto/ed25519"
+	"crypto/rsa"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync"
 	"testing"
 
 	"github.com/kenaucly/hvm/internal/sshkey"
+	"github.com/kenaucly/hvm/internal/sshkey/sshkeytest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/ssh"
@@ -86,5 +90,39 @@ func TestEnsureConcurrentCallsAgree(t *testing.T) {
 			require.NoError(t, errs[i])
 			assert.Equal(t, string(pubs[0]), string(pubs[i]))
 		}
+	}
+}
+
+func TestParsePrivate(t *testing.T) {
+	pem, pub := sshkeytest.Ed25519(t)
+	key, err := sshkey.ParsePrivate(pem)
+	require.NoError(t, err)
+	switch key.(type) {
+	case *ed25519.PrivateKey, ed25519.PrivateKey:
+	default:
+		t.Fatalf("ed25519 key parsed as %T", key)
+	}
+
+	key, err = sshkey.ParsePrivate(sshkeytest.RSA(t))
+	require.NoError(t, err)
+	assert.IsType(t, &rsa.PrivateKey{}, key)
+
+	_, err = sshkey.ParsePrivate(bytes.TrimRight(pem, "\n"))
+	assert.NoError(t, err, "no trailing newline")
+	_, err = sshkey.ParsePrivate(bytes.ReplaceAll(pem, []byte("\n"), []byte("\r\n")))
+	assert.NoError(t, err, "crlf line endings")
+
+	_, err = sshkey.ParsePrivate(sshkeytest.Encrypted(t))
+	assert.True(t, errors.Is(err, sshkey.ErrPassphrase), "%v", err)
+	assert.EqualError(t, err, "key has a passphrase; decrypt it with a command source or ssh-keygen -p on a copy")
+
+	for name, value := range map[string][]byte{
+		"token":       []byte("ghp_token"),
+		"nil":         nil,
+		"public line": ssh.MarshalAuthorizedKey(pub),
+	} {
+		_, err := sshkey.ParsePrivate(value)
+		assert.True(t, errors.Is(err, sshkey.ErrNotKey), "%s: %v", name, err)
+		assert.EqualError(t, err, "not an openssh private key", name)
 	}
 }
