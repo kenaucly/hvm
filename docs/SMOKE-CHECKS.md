@@ -421,3 +421,68 @@ never changes. The README is the user manual.
     `Could not open a connection to your authentication agent.` and exits
     2, and `hvm ssh-config demo` prints a `    ForwardAgent yes` line after
     `IdentityFile`.
+75. From the repository root, `hvm rm --force demo` if it exists,
+    `rm -rf /tmp/hvm-build && cp -r examples/ubuntu /tmp/hvm-build && cd /tmp/hvm-build`,
+    `rm -f /tmp/hvm-agent-key* && ssh-keygen -q -t ed25519 -N '' -f /tmp/hvm-agent-key`,
+    then
+    `printf '  - name: git_ssh_key\n    ssh_key: true\n    file: /tmp/hvm-agent-key\n' >> hvm.yaml`.
+    `GITHUB_TOKEN=x hvm create -f hvm.yaml && hvm start demo`;
+    `hvm exec demo -- ssh-add -l` prints one line whose `SHA256:`
+    fingerprint equals the one `ssh-keygen -lf /tmp/hvm-agent-key.pub`
+    prints and which ends in `git_ssh_key (ED25519)`;
+    `hvm exec demo -- sh -c 'echo $SSH_AUTH_SOCK'` prints
+    `/run/hvm/ssh/agent.sock`;
+    `hvm exec demo -- stat -c '%a %U' /run/hvm/ssh /run/hvm/ssh/agent.sock`
+    prints `700 root` and `600 root`;
+    `hvm exec demo -- grep -rlF "$(sed -n 5p /tmp/hvm-agent-key)" /etc /usr /srv /root /home /var /opt`,
+    the line of the key that holds its private half, prints nothing and
+    exits 1; `hvm inspect demo` shows `"ssh_key": true` on `git_ssh_key`
+    and none on `GITHUB_TOKEN`.
+76. With an ssh agent holding a key where `hvm` runs,
+    `hvm ssh demo -- 'bash -l -c "echo \$SSH_AUTH_SOCK; echo \$SSH_AUTH_SOCK_FORWARDED"'`
+    prints `/run/hvm/ssh/agent.sock` and a `/tmp/ssh-` path;
+    `hvm ssh demo -- 'bash -l -c "ssh-add -l"'` lists `git_ssh_key` alone;
+    `hvm ssh demo -- 'bash -l -c "SSH_AUTH_SOCK=\$SSH_AUTH_SOCK_FORWARDED ssh-add -l"'`
+    lists the laptop's key; `hvm ssh demo -- ssh-add -l`, a non-login
+    shell, lists the laptop's key.
+77. `hvm exec demo -- sh -c 'apt-get update -qq && apt-get install -y -qq tmux >/dev/null'`,
+    then
+    `hvm ssh demo -- 'bash -l -c "tmux new -d -s keep \"while sleep 2; do ssh-add -l >> /tmp/keep.log 2>&1; done\""'`
+    and
+    `hvm ssh demo -- 'tmux new -d -s fwd "while sleep 2; do ssh-add -l >> /tmp/fwd.log 2>&1; done"'`;
+    both ssh sessions have ended. After `sleep 6`,
+    `hvm exec demo -- tail -n 1 /tmp/keep.log` prints the `git_ssh_key`
+    line and `hvm exec demo -- tail -n 1 /tmp/fwd.log` prints
+    `Error connecting to agent: No such file or directory`: the process
+    started from a login shell kept its keys when its ssh session died,
+    the one on the forwarded socket did not, sshd having removed the
+    socket. `hvm exec demo -- tmux kill-server`.
+78. `ssh-keygen -q -t ed25519 -N '' -f /tmp/hvm-agent-key2 && sed -i 's|/tmp/hvm-agent-key$|/tmp/hvm-agent-key2|' hvm.yaml`,
+    then `GITHUB_TOKEN=x hvm secrets -f hvm.yaml` prints
+    `secrets of demo updated` and `delivered`, and
+    `hvm exec demo -- ssh-add -l` lists the fingerprint
+    `ssh-keygen -lf /tmp/hvm-agent-key2.pub` prints, alone.
+    `ssh-keygen -q -t ed25519 -N pass -f /tmp/hvm-agent-key3 && sed -i 's|/tmp/hvm-agent-key2$|/tmp/hvm-agent-key3|' hvm.yaml`:
+    `GITHUB_TOKEN=x hvm secrets -f hvm.yaml` fails with
+    `hvm: secret git_ssh_key: key has a passphrase; decrypt it with a command source or ssh-keygen -p on a copy`,
+    exit 1, and `GITHUB_TOKEN=x hvm secrets --check -f hvm.yaml` prints
+    that text after `missing: ` in the `STATUS` column of `git_ssh_key`,
+    exit 1;
+    `echo nope > /tmp/hvm-agent-key4 && sed -i 's|/tmp/hvm-agent-key3$|/tmp/hvm-agent-key4|' hvm.yaml`
+    fails the same two commands with `not an openssh private key` in
+    place of the passphrase text; `hvm exec demo -- ssh-add -l` still
+    lists key2. `sed -i 's|/tmp/hvm-agent-key4$|/tmp/hvm-agent-key2|' hvm.yaml`.
+79. `hvm suspend demo && hvm start demo`, then
+    `hvm exec demo -- ssh-add -l` lists key2 and
+    `hvm exec demo -- sh -c 'echo $SSH_AUTH_SOCK'` prints
+    `/run/hvm/ssh/agent.sock`.
+80. `sed -i '/^    ssh_key: true$/d' hvm.yaml`, then
+    `GITHUB_TOKEN=x hvm secrets -f hvm.yaml` prints
+    `secrets of demo updated` and `delivered`;
+    `hvm exec demo -- ssh-add -l` prints
+    `Could not open a connection to your authentication agent.` and exits
+    2; `hvm exec demo -- test ! -e /run/hvm/ssh` succeeds;
+    `hvm exec demo -- cat /run/hvm/secrets/git_ssh_key | cmp - /tmp/hvm-agent-key2`
+    passes; with an ssh agent holding a key where `hvm` runs,
+    `hvm ssh demo -- 'bash -l -c "ssh-add -l; echo \${SSH_AUTH_SOCK_FORWARDED-unset}"'`
+    lists the laptop's key and prints `unset`.

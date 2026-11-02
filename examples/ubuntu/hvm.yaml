@@ -66,10 +66,10 @@ network:
 
 # The secrets the workspace needs, by name. A name is letters, digits and _,
 # not starting with a digit, at most 64 bytes, and not PATH, HOME, USER, LANG,
-# TERM, HVM_WORKSPACE or HVM_HOOK. In the guest each one is the file
-# /run/hvm/secrets/NAME, mode 0400, owned by the image's USER; export: true
-# also puts it in login shells and hvm exec as a variable. A value is at most
-# 64 KiB and all of them 1 MiB.
+# TERM, HVM_WORKSPACE, HVM_HOOK, SSH_AUTH_SOCK or SSH_AUTH_SOCK_FORWARDED. In
+# the guest each one is the file /run/hvm/secrets/NAME, mode 0400, owned by the
+# image's USER; export: true also puts it in login shells and hvm exec as a
+# variable. A value is at most 64 KiB and all of them 1 MiB.
 #
 # An entry may carry one source as the default for everyone using this file:
 # env reads a variable, file reads a file, command runs sh -c in this
@@ -105,3 +105,6 @@ secrets:
   #   path: ~/.ssh/id_ed25519  # a copy for ssh in the guest
   #   owner: root         # default the image's USER
   #   mode: "0600"        # default 0600
+  # - name: git_ssh_key
+  #   ssh_key: true       # loaded into an ssh agent in the guest; must be an unencrypted OpenSSH key
+  #   file: ~/.ssh/id_ed25519_work

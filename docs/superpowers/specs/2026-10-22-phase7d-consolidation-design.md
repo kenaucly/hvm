@@ -288,6 +288,13 @@ whole-build rule and on the one-pair unquoting; the 7b spec on the
 sections for 7e, agent forwarding into exec and hooks with protocol 9 and
 one lock across every apply step, and 7f, `hvm validate`, `hvm init`,
 presets and a Dockerfile lint, each with its scope and why it waits.
+Amended in 7e: 7e shipped before 7d as the in-guest ssh agent,
+`2026-11-02-phase7e-in-guest-ssh-agent-design.md`, with protocol 9, and
+has its roadmap row and section; the agent relay into `hvm exec` and hooks
+and the one lock across every `hvm apply` step move to a later phase,
+which gets their row when it is designed. 7d's migration becomes 11 and
+its smoke checks 81 to 88, since 7e took migration 10 and checks 75 to
+80, and the `agent_protocol` its last check shows is 9.
 
 ## Execution
 
@@ -299,7 +306,11 @@ subagent-driven as 7a to 7c were; no tag until Dmitry asks.
 - 7e: agent forwarding into `hvm exec` and hooks, which needs an agent
   relay session in the wire protocol and a bump to protocol 9, and one lock
   held across every `hvm apply` step, which needs a lease or an apply route
-  in hvmd.
+  in hvmd. Amended in 7e: 7e shipped as the in-guest ssh agent, which
+  gives `hvm exec` and hooks the keys the workspace holds; the relay and
+  the apply lock move to a later phase, and 7d's migration becomes 11 and
+  its smoke checks 81 to 88, since 7e took migration 10 and checks 75 to
+  80.
 - 7f: `hvm validate`, `hvm init`, presets and a Dockerfile lint, new CLI
   surface with its own design.
 - The double pack of the build context in `hvm apply`.

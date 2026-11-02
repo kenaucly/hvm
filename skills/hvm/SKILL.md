@@ -93,6 +93,8 @@ secrets:                      # names only, never values
     path: ~/.ssh/id_ed25519   # also a copy here; absolute or ~/, not under /run/hvm /var/lib/hvm /proc /sys /dev, one secret per path, ~/ per owner
     owner: dev                # default the default user; needs path
     mode: "0600"              # default 0600, 0400 to 0777; needs path
+  - name: git_ssh_key
+    ssh_key: true             # loaded into an in-guest ssh agent on /run/hvm/ssh/agent.sock; unencrypted OpenSSH key only
 ```
 
 ```yaml
@@ -133,7 +135,8 @@ needs either, a clone with a secret key or a dependency install, in an
 | Rotate a secret | `hvm secrets -f hvm.yaml` (running workspaces get it at once and run `on_secrets`; open shells keep old values); the same values print `secrets of NAME unchanged` and deliver and run nothing |
 | Secret a program reads at a fixed path | `path: ~/.ssh/id_ed25519` on the entry, with `owner` and `mode` if needed; the copy rests on disk, unlike `/run/hvm/secrets` |
 | Optional secret | `optional: true` on the entry: an unresolved source prints `secret NAME: not set, skipped` and the secret is left out |
-| Use the laptop's ssh keys in the guest | `hvm ssh NAME -- CMD` forwards the agent by default, as do `hvm forward` and the `hvm ssh-config` stanza; `hvm ssh NAME -- -a CMD` turns it off; hooks and `hvm exec` get none |
+| Use the laptop's ssh keys in the guest | `hvm ssh NAME -- CMD` forwards the agent by default, as do `hvm forward` and the `hvm ssh-config` stanza; `hvm ssh NAME -- -a CMD` turns it off; hooks and `hvm exec` get the in-guest agent when the workspace holds a flagged key, never the laptop's |
+| Keys that survive a laptop sleep | `ssh_key: true` on the secret's entry, then `hvm secrets -f hvm.yaml` or `hvm apply`: the key is loaded into an agent in the guest, and `ssh-add -l` there names it after the secret; login shells, `hvm exec` and hooks use it, so a process started from an `hvm ssh` login keeps its keys when the laptop sleeps; such a login keeps the forwarded agent as `SSH_AUTH_SOCK_FORWARDED`, and non-login shells, `hvm ssh NAME -- cmd` among them, keep the forwarded one |
 | Secret the Dockerfile needs | declare it in `hvm.yaml` as any secret, then `RUN --mount=type=secret,id=NAME,required=true CMD` reads it at `/run/secrets/NAME` during that step only; without `required=true` a skipped optional secret leaves the step without the file. A Dockerfile that mounts a secret builds with `--no-cache`, every step run again, so put the step in a named stage, `FROM IMAGE AS private`, that is left behind, and `COPY --from=private` its result, never the secret; a changed value makes `hvm apply` plan `rebuild: build secret changed`, while `hvm secrets` alone leaves the image as built |
 | Dockerfile changed | `hvm apply -f hvm.yaml` plans `rebuild: build context changed`, or `rebuild: build secret changed` when a secret the Dockerfile mounts has a new value, between a stop and a start (data disk kept); by hand `hvm stop NAME && hvm rebuild -f hvm.yaml && hvm start NAME`; a `touch` alone changes nothing |
 | More memory or disk | edit `resources` or `data.size_gib`, `hvm apply -f hvm.yaml`: stop, `resize: memory_mib 2048 to 4096`, start, seconds, no build; by hand `hvm stop NAME && hvm resize -f hvm.yaml` |

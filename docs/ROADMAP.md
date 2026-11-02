@@ -26,6 +26,7 @@ checks it cites by number are in `docs/SMOKE-CHECKS.md`.
 | 7a | Hooks and runtime extras: lifecycle hooks, secret copies at a path, optional secrets, `hvm secrets --check`, clock step on resume, protocol 8 | Done 2026-10-22 |
 | 7b | `hvm apply` with a dry run, a build-context digest, `hvm rebuild --drop-data` and a clearer dropped-disk error, unchanged secrets left alone | Done 2026-10-22 |
 | 7c | Build secrets through BuildKit's secret mount, with the whole build run without the cache when the Dockerfile mounts one, and agent forwarding by default | Done 2026-10-22 |
+| 7e | In-guest ssh agent: a secret flagged `ssh_key` is loaded into an agent inside `hvm-agent` on `/run/hvm/ssh/agent.sock`, protocol 9, the forwarded agent kept as `SSH_AUTH_SOCK_FORWARDED` | Done 2026-11-02 |
 | 5 | Later: egress policies, `devcontainer.json`, prebuilt bases, multi-host | Not started |
 
 Each phase gets its own design spec under `docs/superpowers/specs/` and plan
@@ -560,12 +561,87 @@ Deferred to later:
 - Ssh mounts in the build, `--mount=type=ssh`.
 - A build-only secret, kept out of the store and the guest; it would make
   `hvm apply` carry values on every run to detect a change.
-- Agent forwarding into `hvm exec` and hooks.
+- Agent forwarding into `hvm exec` and hooks. Amended in 7e: exec and
+  hooks get the in-guest agent for the keys the workspace holds; see 7e
+  below. A relayed laptop agent stays deferred.
 - The 7b leftovers: a row flag recording a failed delivery, so a retry of
   `hvm secrets` redelivers, and the orphan `data.ext4` a failed drop
   leaves; the per-step lock, the double pack and the agent-version
   check of apply; a Dockerfile lint, `hvm validate`, `hvm init` and
   presets.
+
+### 7e: in-guest ssh agent
+
+Done; spec at
+`docs/superpowers/specs/2026-11-02-phase7e-in-guest-ssh-agent-design.md`,
+plan at `docs/superpowers/plans/2026-11-02-phase7e-in-guest-ssh-agent.md`.
+Cut from a daily pain: a process started over `hvm ssh` inherits that
+session's forwarded agent socket, which sshd removes when the laptop
+sleeps and the session dies, so a long-running process such as a Claude
+session goes keyless. A secret gains `ssh_key: true`, which takes an
+unencrypted OpenSSH private key: the CLI and hvmd refuse any other value
+with `secret NAME: not an openssh private key`, or with
+`secret NAME: key has a passphrase; decrypt it with a command source or ssh-keygen -p on a copy`,
+which `hvm secrets --check` shows after `missing:`. At every start,
+resume and delivery the agent's `Setup` loads the flagged secrets into an
+in-memory keyring inside `hvm-agent`, each named after its secret, served
+on `/run/hvm/ssh/agent.sock`, 0600 in a 0700 directory owned by the
+default user, which exists exactly while a key is loaded, and exports
+`SSH_AUTH_SOCK` in `/run/hvm/env` meanwhile, so login shells, `hvm exec`
+and hooks sign with the workspace's own keys; the profile snippet keeps a
+forwarded agent as `SSH_AUTH_SOCK_FORWARDED`, and non-login shells keep
+the forwarded socket. Store migration 10 adds the flag to secrets and
+snapshot secrets, carried by snapshots and clones, while a restore keeps
+the workspace's own secrets, flag included; `SSH_AUTH_SOCK` and
+`SSH_AUTH_SOCK_FORWARDED` become reserved secret names; protocol 9
+carries the flag, so every workspace built before it needs one
+`hvm rebuild` (smoke checks 75 to 80).
+
+Decided during design:
+
+- The key may leave the laptop: it is a secret like every other, resolved
+  on the machine running `hvm`, stored in hvmd's root-only database and
+  delivered at every start, so a start needs no laptop. A user whose keys
+  must stay in the laptop's agent keeps forwarding.
+- The agent is an in-memory keyring inside `hvm-agent`,
+  `golang.org/x/crypto/ssh/agent`, not the guest's `ssh-agent` binary:
+  nothing to install in the image and no child process to supervise. The
+  agent protocol has no key export, so a process in the guest can sign
+  with the key, not copy it.
+- The in-guest agent wins over a forwarded one in login shells, `hvm exec`
+  and hooks, since OpenSSH cannot chain agents and the other order would
+  leave a process started from a login on the dying socket; the forwarded
+  socket stays reachable as `SSH_AUTH_SOCK_FORWARDED`.
+- One boolean on the secret entry, `ssh_key`, in `hvm.yaml` only; no new
+  command and no new flag, `hvm ssh` forwarding by default as before.
+- A passphrase-protected key is refused, not prompted for; certificates
+  are out of scope.
+- The socket exists exactly while a key is loaded, so a workspace without
+  one is untouched and no empty agent shadows a forwarded one.
+- The 7d spec's 7e, agent forwarding into `hvm exec` and hooks through a
+  relay session, moves to a later phase: the keys the workspace holds are
+  what exec and hooks needed, and a relay would not survive a sleeping
+  laptop either.
+
+Decided during implementation: a restore keeps the workspace's own
+secrets, as the 5b spec says, so the flag survives a restore rather than
+coming from the snapshot, while a clone takes the snapshot's secrets, flag
+included; and the CLI, hvmd and the agent parse a flagged value through
+one function, `internal/sshkey.ParsePrivate`, so the three refuse it with
+the same words.
+
+Deferred to later:
+
+- A relayed laptop agent into `hvm exec` and hooks.
+- A passphrase, or a `passphrase:` secret, for an encrypted key.
+- Ssh certificates; key lifetimes and confirmation; an agent socket the
+  user chooses.
+- Feeding 7d's ssh mounts from this keyring rather than from the secret's
+  value, since the build runs on the host, where the keyring does not.
+- 7d, the consolidation designed in
+  `docs/superpowers/specs/2026-10-22-phase7d-consolidation-design.md` and
+  not yet implemented, is the phase that follows, its migration renumbered
+  11 and its smoke checks 81 to 88.
 
 ### 5: later
 

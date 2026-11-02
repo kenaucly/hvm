@@ -18,6 +18,8 @@ remedy; `hvm inspect NAME` shows `last_error` for a failed start.
 | `apply stopped at STEP; run hvm apply again to continue` (exit 1, 125 when the connection to hvmd was lost) | the `hvm:` line above it is the failed step's own, as its command prints it; fix that, then `hvm apply` again plans from the workspace's state now and carries on |
 | `secret NAME: variable VAR is not set` | the source did not resolve on this machine; set it or fix `hvm.secrets.yaml` |
 | `hvm.secrets.yaml: secret NAME is not declared in hvm.yaml` | declare it under `secrets` or remove the entry |
+| `secret NAME: not an openssh private key` | a secret flagged `ssh_key: true` holds something other than an OpenSSH private key; point its source at the private key, not the `.pub`; `hvm secrets --check` shows it as `missing: not an openssh private key` |
+| `secret NAME: key has a passphrase; decrypt it with a command source or ssh-keygen -p on a copy` | a flagged key is encrypted and is never prompted for; give the entry a `command:` source that prints the decrypted key, or run `ssh-keygen -p` on a copy and point `file:` at the copy |
 | `secret NAME: not set, skipped` (stderr, no `hvm:`) | an `optional: true` secret did not resolve; the command went on without it |
 | `hvm.yaml: hooks.on_create[1]: command is empty`, `... command is longer than 4096 bytes`, `hooks.on_start: 65 commands is over the limit of 64` | fix the hook list; an unknown hook name is the YAML decoder's `field on_stop not found in type api.Hooks` |
 | `hvm.yaml: secrets[0].path: "etc/key" is not absolute; use /... or ~/...` | give `/abs/path` or `~/path` |
@@ -44,7 +46,7 @@ remedy; `hvm inspect NAME` shows `last_error` for a failed start.
 | `agent: setup did not answer within 30s` | the agent answered but its setup hung; `hvm logs NAME` shows the boot |
 | `read os-release: ...` | the image has no `/etc/os-release`, as one `FROM scratch`; use a supported base |
 | `data.ext4 is 25 GiB on disk; refusing to shrink it to 22 GiB; set size_gib to at least 25` | a cut-off grow left the file larger than the YAML; raise the size as told |
-| `agent: protocol N not supported; run hvm rebuild` | the workspace was built by an older agent; `hvm stop`, `hvm rebuild -f hvm.yaml`, `hvm start` |
+| `agent: protocol N not supported; run hvm rebuild` | the workspace was built by an older agent, as `agent: protocol 8 not supported; run hvm rebuild` for one built before the in-guest ssh agent; `hvm stop`, `hvm rebuild -f hvm.yaml`, `hvm start` |
 | `guest unreachable: protocol N not supported; run hvm rebuild` | same, on a workspace that was running during the upgrade |
 | `connection to guest lost` (exit 125) | the workspace stopped, suspended or hvmd restarted during the session; the command in the guest is terminated |
 | `secrets stored; delivery failed: ...; they apply at the next start` | values saved; the running guest did not take them; `hvm stop && hvm start` delivers them, while `hvm secrets` with the same values only prints `secrets of NAME unchanged` |
@@ -74,12 +76,19 @@ remedy; `hvm inspect NAME` shows `last_error` for a failed start.
   delivery after the secret or its `path` leaves the set (the agent lists
   the copies in `/var/lib/hvm/paths`; a rebuild loses the list, so a copy
   on the data disk dropped with a rebuild stays until removed by hand).
+  A secret flagged `ssh_key: true` is also loaded into an ssh agent in the
+  guest on `/run/hvm/ssh/agent.sock`, which exists only while a key is
+  loaded; `/run/hvm/env` then exports `SSH_AUTH_SOCK` as that socket, so
+  login shells, `hvm exec` and hooks use it, and a login with a forwarded
+  agent keeps that one as `SSH_AUTH_SOCK_FORWARDED`. A non-login shell,
+  `hvm ssh NAME -- cmd` among them, keeps the forwarded socket.
 - Hooks run in the guest through hvmd, not through the CLI: after the
   boot, the data disk mount and the secrets, as `/bin/sh -c CMD`, default
   user, home directory, no terminal, stdin closed, the exported secrets
-  and `HVM_HOOK` in the environment, no timeout, no ssh agent. Output
-  streams through `hvm start` after `hvm: on_create 1/2: CMD` marker lines.
-  `on_create` runs at the first start after `create` or `rebuild` and until
+  and `HVM_HOOK` in the environment, no timeout, the in-guest ssh agent
+  when a key is flagged, never the laptop's. Output streams through
+  `hvm start` after `hvm: on_create 1/2: CMD` marker lines. `on_create`
+  runs at the first start after `create` or `rebuild` and until
   it succeeds; `on_start` at every boot, never on a resume; `on_secrets`
   after `hvm secrets` delivers to a running workspace. If hvmd restarts
   mid-hook the command is terminated and the workspace stays `running`; a
@@ -126,9 +135,9 @@ remedy; `hvm inspect NAME` shows `last_error` for a failed start.
   Removing `data` takes `hvm rebuild --drop-data`, which removes the data
   disk after the new root disk is in place; its contents are gone, and
   only a `hvm restore` of an earlier snapshot brings them back.
-- `hvm secrets` with the names, values, export flags, paths, owners and
-  modes hvmd already holds prints `secrets of NAME unchanged`: nothing is
-  stored or delivered and `on_secrets` does not run.
+- `hvm secrets` with the names, values, export and `ssh_key` flags, paths,
+  owners and modes hvmd already holds prints `secrets of NAME unchanged`:
+  nothing is stored or delivered and `on_secrets` does not run.
 - `hvm snapshot take` on a running workspace pauses it for the copy
   (processes and sessions stall and continue; new sessions refused). It
   holds disks, spec, default user, secrets and host key, no memory. A
