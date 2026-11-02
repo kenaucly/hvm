@@ -546,6 +546,18 @@ func TestSecretsCheckTable(t *testing.T) {
 	assert.Equal(t, 0, code, errb.String())
 	assert.Equal(t, want, out.String())
 	assert.Empty(t, errb.String())
+
+	// A flagged value that is not a key is missing, and never printed.
+	dir = writeCheckSpec(t, checkA+"  - name: K\n    ssh_key: true\n    env: K\n")
+	want = fmt.Sprintf("%-6s%-8s%s\n", "NAME", "SOURCE", "STATUS") +
+		fmt.Sprintf("%-6s%-8s%s\n", "A", "env A", "ok") +
+		fmt.Sprintf("%-6s%-8s%s\n", "K", "env K", "missing: not an openssh private key")
+	out.Reset()
+	code = run(ctx, []string{"secrets", "--check", "-f", filepath.Join(dir, "hvm.yaml")}, &out, &errb, envWith(sock, map[string]string{"A": "secret-a", "K": "nope"}))
+	assert.Equal(t, 1, code)
+	assert.Equal(t, want, out.String())
+	assert.Empty(t, errb.String())
+	assert.NotContains(t, out.String(), "nope")
 }
 
 func TestSecretsCheckNeverCallsServer(t *testing.T) {

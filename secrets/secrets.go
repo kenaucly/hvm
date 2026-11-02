@@ -13,6 +13,7 @@ import (
 	"os/exec"
 
 	"github.com/kenaucly/hvm/api"
+	"github.com/kenaucly/hvm/internal/sshkey"
 	"github.com/kenaucly/hvm/spec"
 )
 
@@ -79,7 +80,7 @@ func Resolve(dir string, decls []spec.Secret, overrides map[string]spec.Source, 
 		case err != nil:
 			return nil, nil, fmt.Errorf("secret %s: %w", d.Name, err)
 		}
-		list = append(list, api.Secret{Name: d.Name, Export: d.Export, Path: d.Path, Owner: d.Owner, Mode: d.Mode, Value: v})
+		list = append(list, api.Secret{Name: d.Name, Export: d.Export, SSHKey: d.SSHKey, Path: d.Path, Owner: d.Owner, Mode: d.Mode, Value: v})
 	}
 	if err := Check(list); err != nil {
 		return nil, nil, err
@@ -90,7 +91,10 @@ func Resolve(dir string, decls []spec.Secret, overrides map[string]spec.Source, 
 // Status is whether one declared secret resolves on this machine, as Report
 // gives it: never the value. Source is "env NAME", "file /abs/path",
 // "command" or "value"; Err is nil when the source resolves, else the
-// resolve error without the "secret NAME: " prefix.
+// resolve error without the "secret NAME: " prefix. For a secret flagged
+// ssh_key whose source resolves, Err is the sentinel of sshkey.ParsePrivate
+// when the value does not parse, and Optional is then false, as Resolve
+// fails on it whether or not the declaration is optional.
 type Status struct {
 	Name     string
 	Source   string
@@ -109,8 +113,14 @@ func Report(dir string, decls []spec.Secret, overrides map[string]spec.Source, e
 	list := make([]Status, 0, len(decls))
 	for _, d := range decls {
 		src := source(d, overrides)
-		_, err := resolveOne(src, dir, env, run)
-		list = append(list, Status{Name: d.Name, Source: describe(src), Optional: d.Optional, Err: err})
+		v, err := resolveOne(src, dir, env, run)
+		optional := d.Optional
+		if err == nil && d.SSHKey {
+			if _, err = sshkey.ParsePrivate(v); err != nil {
+				optional = false
+			}
+		}
+		list = append(list, Status{Name: d.Name, Source: describe(src), Optional: optional, Err: err})
 	}
 	return list, nil
 }
@@ -175,7 +185,8 @@ func resolveOne(src spec.Source, dir string, env func(string) string, run Runner
 }
 
 // Check validates names, uniqueness, reserved names, the target fields and
-// their uniqueness, the NUL rule for exported values and both size limits;
+// their uniqueness, the NUL rule for exported values, that a value flagged
+// ssh_key is an unencrypted openssh private key, and both size limits;
 // the CLI and hvmd both call it.
 func Check(list []api.Secret) error {
 	var errs []error
@@ -196,6 +207,11 @@ func Check(list []api.Secret) error {
 		}
 		if s.Export && bytes.IndexByte(s.Value, 0) >= 0 {
 			errs = append(errs, fmt.Errorf("secret %s: exported value contains a NUL byte", s.Name))
+		}
+		if s.SSHKey {
+			if _, err := sshkey.ParsePrivate(s.Value); err != nil {
+				errs = append(errs, fmt.Errorf("secret %s: %w", s.Name, err))
+			}
 		}
 		if len(s.Value) > MaxValue {
 			errs = append(errs, fmt.Errorf("secret %s: %d KiB is over the %d KiB limit", s.Name, (len(s.Value)+1023)/1024, MaxValue>>10))

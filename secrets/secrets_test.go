@@ -16,6 +16,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kenaucly/hvm/api"
+	"github.com/kenaucly/hvm/internal/sshkey"
+	"github.com/kenaucly/hvm/internal/sshkey/sshkeytest"
 	"github.com/kenaucly/hvm/spec"
 )
 
@@ -276,6 +278,23 @@ func TestCheck(t *testing.T) {
 		"secret my-token: exported value contains a NUL byte",
 		"secret BIG: 65 KiB is over the 64 KiB limit",
 	}, "\n"))
+
+	// A flagged value must be an unencrypted openssh private key.
+	ed, _ := sshkeytest.Ed25519(t)
+	require.NoError(t, Check([]api.Secret{{Name: "K", SSHKey: true, Value: ed}}))
+	require.NoError(t, Check([]api.Secret{{Name: "K", SSHKey: true, Value: sshkeytest.RSA(t)}}))
+	err = Check([]api.Secret{{Name: "K", SSHKey: true, Value: []byte("ghp_x")}})
+	require.EqualError(t, err, "secret K: not an openssh private key")
+	assert.ErrorIs(t, err, sshkey.ErrNotKey)
+	err = Check([]api.Secret{{Name: "K", SSHKey: true, Value: sshkeytest.Encrypted(t)}})
+	require.EqualError(t, err, "secret K: key has a passphrase; decrypt it with a command source or ssh-keygen -p on a copy")
+	assert.ErrorIs(t, err, sshkey.ErrPassphrase)
+	require.NoError(t, Check([]api.Secret{{Name: "K", Value: []byte("ghp_x")}}), "an unflagged value is not parsed")
+	err = Check([]api.Secret{{Name: "K", SSHKey: true, Value: []byte("ghp_x")}, {Name: "L", SSHKey: true, Value: sshkeytest.Encrypted(t)}})
+	require.EqualError(t, err, strings.Join([]string{
+		"secret K: not an openssh private key",
+		"secret L: key has a passphrase; decrypt it with a command source or ssh-keygen -p on a copy",
+	}, "\n"))
 }
 
 func TestResolveSkipsOptional(t *testing.T) {
@@ -327,6 +346,17 @@ func TestResolveCarriesTarget(t *testing.T) {
 	assert.Equal(t, []api.Secret{{Name: "git_ssh_key", Path: "~/.ssh/id_ed25519", Owner: "alice", Mode: "0400", Value: []byte("k")}}, list)
 }
 
+func TestResolveCarriesSSHKey(t *testing.T) {
+	ed, _ := sshkeytest.Ed25519(t)
+	decls := []spec.Secret{{Name: "K", SSHKey: true}}
+	list, _, err := Resolve(t.TempDir(), decls, map[string]spec.Source{"K": {Value: string(ed)}}, fakeEnv(nil), noRunner(t))
+	require.NoError(t, err)
+	assert.Equal(t, []api.Secret{{Name: "K", SSHKey: true, Value: ed}}, list)
+
+	_, _, err = Resolve(t.TempDir(), decls, map[string]spec.Source{"K": {Value: "x"}}, fakeEnv(nil), noRunner(t))
+	require.EqualError(t, err, "secret K: not an openssh private key")
+}
+
 func TestCheckTarget(t *testing.T) {
 	require.EqualError(t, Check([]api.Secret{{Name: "k", Mode: "0600"}}), "secrets[0].mode: needs path")
 	require.NoError(t, Check([]api.Secret{{Name: "k", Path: "/etc/k", Owner: "root", Mode: "0600"}}))
@@ -356,4 +386,25 @@ func TestReport(t *testing.T) {
 	assert.Equal(t, []Status{{Name: "A", Source: "value"}}, got)
 	_, err = Report(dir, decls, map[string]spec.Source{"OTHER": {Value: "v"}}, fakeEnv(nil), noRunner(t))
 	require.EqualError(t, err, "hvm.secrets.yaml: secret OTHER is not declared in hvm.yaml")
+
+	// A flagged value that resolves is parsed; one that does not keeps the
+	// resolve error and its optional flag; an optional one that resolves
+	// but does not parse is not optional, as Resolve fails on it.
+	ed, _ := sshkeytest.Ed25519(t)
+	flagged := []spec.Secret{
+		{Name: "K", SSHKey: true, Source: spec.Source{Value: "x"}},
+		{Name: "L", SSHKey: true, Source: spec.Source{Value: string(sshkeytest.Encrypted(t))}},
+		{Name: "M", SSHKey: true, Source: spec.Source{Value: string(ed)}},
+		{Name: "N", SSHKey: true, Optional: true, Source: spec.Source{File: missing}},
+		{Name: "O", SSHKey: true, Optional: true, Source: spec.Source{Value: "x"}},
+	}
+	got, err = Report(dir, flagged, nil, fakeEnv(nil), noRunner(t))
+	require.NoError(t, err)
+	require.Len(t, got, 5)
+	assert.Equal(t, Status{Name: "K", Source: "value", Err: sshkey.ErrNotKey}, got[0])
+	assert.Equal(t, Status{Name: "L", Source: "value", Err: sshkey.ErrPassphrase}, got[1])
+	assert.Equal(t, Status{Name: "M", Source: "value"}, got[2])
+	assert.Equal(t, Status{Name: "N", Source: "file " + missing, Optional: true, Err: got[3].Err}, got[3])
+	assert.EqualError(t, got[3].Err, "open "+missing+": no such file or directory")
+	assert.Equal(t, Status{Name: "O", Source: "value", Err: sshkey.ErrNotKey}, got[4])
 }

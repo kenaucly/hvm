@@ -102,10 +102,23 @@ func TestValidateSecrets(t *testing.T) {
 		Secret{Name: "d", Path: "~/.k", Owner: "alice"}, Secret{Name: "e", Path: "~/.k", Owner: "bob"})
 	assert.NoError(t, w.Validate(), "paths are compared as written: the CLI cannot know homes")
 	assert.Contains(t, ReservedNames, "HVM_HOOK", "hooks see HVM_HOOK after the secrets")
+	assert.Contains(t, ReservedNames, "SSH_AUTH_SOCK")
+	assert.Contains(t, ReservedNames, "SSH_AUTH_SOCK_FORWARDED")
 	for _, n := range ReservedNames {
 		w := base(Secret{Name: n})
 		assert.EqualError(t, w.Validate(), "secrets[0].name: "+n+" is reserved")
 	}
+}
+
+func TestLoadSecretsListSSHKey(t *testing.T) {
+	w := load(t, "name: demo\nsecrets:\n  - name: git_ssh_key\n    ssh_key: true\n    path: ~/.ssh/id_ed25519\n")
+	assert.Equal(t, []Secret{{Name: "git_ssh_key", SSHKey: true, Path: "~/.ssh/id_ed25519"}}, w.Secrets)
+
+	w = load(t, "name: demo\nsecrets:\n  - {name: k, ssh_key: true, export: true, path: ~/.k, owner: dev, mode: \"0600\"}\n")
+	assert.Equal(t, []Secret{{Name: "k", SSHKey: true, Export: true, Path: "~/.k", Owner: "dev", Mode: "0600"}}, w.Secrets)
+
+	_, err := loadErr(t, "name: demo\nsecrets:\n  - name: k\n    ssh_key: true\n    agent: true\n")
+	assert.ErrorContains(t, err, "field agent not found in type spec.Secret")
 }
 
 func TestLoadSecretsListRefusesValue(t *testing.T) {

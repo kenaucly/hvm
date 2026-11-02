@@ -13,10 +13,10 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// ReservedNames are the variables the agent sets for every exec, and
-// HVM_HOOK, which it sets after the secrets for a hook; a secret may not
-// take one of these names.
-var ReservedNames = []string{"PATH", "HOME", "USER", "LANG", "TERM", "HVM_WORKSPACE", "HVM_HOOK"}
+// ReservedNames are the variables the agent sets for every exec, HVM_HOOK,
+// which it sets after the secrets for a hook, and the two variables of the
+// in-guest ssh agent; a secret may not take one of these names.
+var ReservedNames = []string{"PATH", "HOME", "USER", "LANG", "TERM", "HVM_WORKSPACE", "HVM_HOOK", "SSH_AUTH_SOCK", "SSH_AUTH_SOCK_FORWARDED"}
 
 // SecretNamePattern is what a secret name must match.
 var SecretNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
@@ -177,7 +177,8 @@ func (s *Source) UnmarshalYAML(node *yaml.Node) error {
 
 // Secret is one entry of hvm.yaml's secrets list. Optional skips a source
 // that does not resolve instead of failing; Path is where the guest keeps a
-// copy of the value, owned by Owner with permissions Mode.
+// copy of the value, owned by Owner with permissions Mode. SSHKey says the
+// value is an unencrypted openssh private key for the in-guest ssh agent.
 type Secret struct {
 	Name     string `yaml:"name"`
 	Export   bool   `yaml:"export"`
@@ -185,6 +186,7 @@ type Secret struct {
 	Path     string `yaml:"path"`
 	Owner    string `yaml:"owner"`
 	Mode     string `yaml:"mode"`
+	SSHKey   bool   `yaml:"ssh_key"`
 	Source   `yaml:",inline"`
 }
 
@@ -198,6 +200,7 @@ func (s *Secret) UnmarshalYAML(node *yaml.Node) error {
 		Path     string `yaml:"path"`
 		Owner    string `yaml:"owner"`
 		Mode     string `yaml:"mode"`
+		SSHKey   bool   `yaml:"ssh_key"`
 		Env      string `yaml:"env"`
 		File     string `yaml:"file"`
 		Command  string `yaml:"command"`
@@ -206,12 +209,12 @@ func (s *Secret) UnmarshalYAML(node *yaml.Node) error {
 	if err := node.Decode(&raw); err != nil {
 		return err
 	}
-	if err := knownKeys(node, "spec.Secret", "name", "export", "optional", "path", "owner", "mode", "env", "file", "command", "value"); err != nil {
+	if err := knownKeys(node, "spec.Secret", "name", "export", "optional", "path", "owner", "mode", "ssh_key", "env", "file", "command", "value"); err != nil {
 		return err
 	}
 	*s = Secret{
 		Name: raw.Name, Export: raw.Export, Optional: raw.Optional,
-		Path: raw.Path, Owner: raw.Owner, Mode: raw.Mode,
+		Path: raw.Path, Owner: raw.Owner, Mode: raw.Mode, SSHKey: raw.SSHKey,
 		Source: Source{Env: raw.Env, File: raw.File, Command: raw.Command, Value: raw.Value},
 	}
 	return nil
