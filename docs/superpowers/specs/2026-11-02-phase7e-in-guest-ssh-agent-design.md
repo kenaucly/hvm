@@ -29,7 +29,7 @@ Out of scope, deferred or discarded: a relayed laptop agent into `hvm exec` and 
 
 ## Store (`store`) and hvmd (`manager`)
 
-- Migration 10 adds `ssh_key INTEGER NOT NULL DEFAULT 0` to `secrets` and `snapshot_secrets`. `store.Secret` gains `SSHKey bool`; `ReplaceSecrets`, `Secrets`, `TakeSnapshot`, `Clone` and `Restore` carry it as they carry `export`, so a snapshot's clone and a restore deliver the same keys.
+- Migration 10 adds `ssh_key INTEGER NOT NULL DEFAULT 0` to `secrets` and `snapshot_secrets`. `store.Secret` gains `SSHKey bool`; `ReplaceSecrets`, `Secrets`, `TakeSnapshot`, `Clone` and `Restore` carry it as they carry `export`, so a snapshot's clone and a restore deliver the same keys. Amended in 7e: hvm restore keeps the workspace's own secrets, as the 5b spec says, so a flagged row survives a restore while a clone takes the snapshot's keys.
 - `secretsEqual` compares the flag, so flipping it alone is a changed set that `hvm secrets` stores and delivers, and the same set with it unchanged still prints `secrets of demo unchanged`.
 - `setupFromRows` in `manager` copies the flag into `wire.Secret`. Nothing else in hvmd changes: the keys ride on the `Setup` that already runs at every start, every resume and every delivery, and `on_secrets` runs after a delivery as today, now with the agent in its environment.
 - A flagged secret is also a build secret as every secret is, `--secret id=NAME` for the user's Dockerfile build; nothing in `image` changes.
