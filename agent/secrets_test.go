@@ -15,6 +15,7 @@ import (
 
 	"github.com/kenaucly/hvm/agent"
 	"github.com/kenaucly/hvm/agent/wire"
+	"github.com/kenaucly/hvm/internal/sshkey/sshkeytest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -95,7 +96,7 @@ func secretsLogged(t *testing.T) (agent.RunSecrets, string, *fakeLookup, *bytes.
 	l := &fakeLookup{home: t.TempDir()}
 	var logs bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&logs, nil))
-	return agent.NewRunSecrets(root, recordUnder(t), yes, l.lookup, l.chown, log), root, l, &logs
+	return agent.NewRunSecrets(root, recordUnder(t), yes, l.lookup, l.chown, log, nil), root, l, &logs
 }
 
 // recordUnder returns a record of copies in a directory that does not
@@ -204,14 +205,14 @@ func TestWriteSecretsNotTmpfs(t *testing.T) {
 	l := &fakeLookup{home: t.TempDir()}
 	var asked string
 	no := func(dir string) (bool, error) { asked = dir; return false, nil }
-	err := agent.NewRunSecrets(root, recordUnder(t), no, l.lookup, l.chown, nil).WriteSecrets("dev", []wire.Secret{{Name: "TOKEN", Value: []byte("t")}})
+	err := agent.NewRunSecrets(root, recordUnder(t), no, l.lookup, l.chown, nil, nil).WriteSecrets("dev", []wire.Secret{{Name: "TOKEN", Value: []byte("t")}})
 	assert.EqualError(t, err, "/run is not a tmpfs")
 	assert.Equal(t, filepath.Dir(root), asked, "the check is on Root's parent")
 	_, err = os.Stat(root)
 	assert.ErrorIs(t, err, os.ErrNotExist, "nothing is created")
 
 	failing := func(string) (bool, error) { return false, errors.New("statfs /run: permission denied") }
-	err = agent.NewRunSecrets(root, recordUnder(t), failing, l.lookup, l.chown, nil).WriteSecrets("dev", nil)
+	err = agent.NewRunSecrets(root, recordUnder(t), failing, l.lookup, l.chown, nil, nil).WriteSecrets("dev", nil)
 	assert.EqualError(t, err, "statfs /run: permission denied")
 	_, err = os.Stat(root)
 	assert.ErrorIs(t, err, os.ErrNotExist)
@@ -220,7 +221,7 @@ func TestWriteSecretsNotTmpfs(t *testing.T) {
 func TestWriteSecretsUnknownUser(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "hvm")
 	// The real lookup, through the test host's passwd file.
-	err := agent.NewRunSecrets(root, recordUnder(t), yes, nil, nil, nil).WriteSecrets("nobody2", []wire.Secret{{Name: "TOKEN", Value: []byte("t")}})
+	err := agent.NewRunSecrets(root, recordUnder(t), yes, nil, nil, nil, nil).WriteSecrets("nobody2", []wire.Secret{{Name: "TOKEN", Value: []byte("t")}})
 	assert.EqualError(t, err, "user nobody2: unknown user")
 	_, err = os.Stat(root)
 	assert.ErrorIs(t, err, os.ErrNotExist, "nothing is created")
@@ -279,7 +280,7 @@ func TestWriteSecretsWriteErrorLeavesNoTemp(t *testing.T) {
 		}
 		return errors.New("chown: operation not permitted")
 	}
-	err := agent.NewRunSecrets(root, recordUnder(t), yes, l.lookup, chown, nil).WriteSecrets("dev", []wire.Secret{{Name: "A", Value: []byte("a")}})
+	err := agent.NewRunSecrets(root, recordUnder(t), yes, l.lookup, chown, nil, nil).WriteSecrets("dev", []wire.Secret{{Name: "A", Value: []byte("a")}})
 	assert.EqualError(t, err, "secret A: write: chown: operation not permitted")
 	assert.Empty(t, names(t, filepath.Join(root, "secrets")), "no temporary file is left")
 }
@@ -292,7 +293,7 @@ func TestWriteSecretsRealChown(t *testing.T) {
 	l := &fakeLookup{home: t.TempDir()}
 	// The fake lookup, the real default chown.
 	record := recordUnder(t)
-	require.NoError(t, agent.NewRunSecrets(root, record, yes, l.lookup, nil, nil).WriteSecrets("dev", []wire.Secret{{Name: "TOKEN", Export: true, Value: []byte("t"), Path: "~/.ssh/t"}}))
+	require.NoError(t, agent.NewRunSecrets(root, record, yes, l.lookup, nil, nil, nil).WriteSecrets("dev", []wire.Secret{{Name: "TOKEN", Export: true, Value: []byte("t"), Path: "~/.ssh/t"}}))
 	home := filepath.Join(l.home, "dev")
 	for path, want := range map[string][2]uint32{
 		filepath.Join(root, "secrets"):          {devUID, devGID},
@@ -715,4 +716,158 @@ func TestStatfsTmpfs(t *testing.T) {
 	assert.True(t, tmpfs, "/dev/shm is a tmpfs")
 	_, err = agent.StatfsTmpfs("/nonexistent-hvm")
 	assert.EqualError(t, err, "statfs /nonexistent-hvm: no such file or directory")
+}
+
+// pathChown is the fake lookup's chown adapted to the path signature of a
+// Keyring: it records the owner set on path in the same list.
+func (l *fakeLookup) pathChown(path string, uid, gid int) error {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	c := chownCall{dir: path, uid: uid, gid: gid}
+	if !fi.IsDir() {
+		c.dir, c.file = filepath.Dir(path), true
+	}
+	l.mu.Lock()
+	l.chowns = append(l.chowns, c)
+	l.mu.Unlock()
+	return nil
+}
+
+// secretsWithKeys is secretsUnder with a Keyring under root/ssh whose
+// chowns the fake lookup records, closed when t ends.
+func secretsWithKeys(t *testing.T) (agent.RunSecrets, string, *fakeLookup, *agent.Keyring) {
+	t.Helper()
+	skipWithoutUnixSocket(t)
+	root := filepath.Join(t.TempDir(), "hvm")
+	l := &fakeLookup{home: t.TempDir()}
+	k := agent.NewKeyring(filepath.Join(root, "ssh"), l.pathChown)
+	t.Cleanup(func() { k.Close() })
+	return agent.NewRunSecrets(root, recordUnder(t), yes, l.lookup, l.chown, nil, k), root, l, k
+}
+
+// sockLine is the env file line exporting the socket of k.
+func sockLine(k *agent.Keyring) string {
+	return agent.EnvLine("SSH_AUTH_SOCK", []byte(k.Socket()))
+}
+
+func TestWriteSecretsLoadsSSHKey(t *testing.T) {
+	sw, root, l, k := secretsWithKeys(t)
+	ed, pub := sshkeytest.Ed25519(t)
+	require.NoError(t, sw.WriteSecrets("dev", []wire.Secret{
+		{Name: "git_ssh_key", Value: ed, SSHKey: true},
+		{Name: "TOKEN", Export: true, Value: []byte("t")},
+	}))
+
+	assert.Equal(t, string(ed), readString(t, filepath.Join(root, "secrets", "git_ssh_key")), "the key is a secret file too")
+	assert.Equal(t, filepath.Join(root, "ssh", "agent.sock"), k.Socket())
+	assert.Equal(t, agent.EnvLine("TOKEN", []byte("t"))+sockLine(k), readString(t, filepath.Join(root, "env")))
+
+	keys, err := dialAgent(t, k.Socket()).List()
+	require.NoError(t, err)
+	require.Len(t, keys, 1)
+	assert.Equal(t, "git_ssh_key", keys[0].Comment)
+	assert.Equal(t, pub.Marshal(), keys[0].Marshal())
+
+	secrets, ssh := filepath.Join(root, "secrets"), filepath.Join(root, "ssh")
+	assert.Equal(t, []chownCall{
+		{dir: secrets, uid: devUID, gid: devGID},
+		{dir: secrets, file: true, uid: devUID, gid: devGID},
+		{dir: secrets, file: true, uid: devUID, gid: devGID},
+		{dir: root, file: true, uid: 0, gid: devGID},
+		{dir: ssh, uid: devUID, gid: devGID},
+		{dir: ssh, file: true, uid: devUID, gid: devGID},
+	}, l.chowns, "the keyring, loaded last, has its directory and socket dev's")
+}
+
+func TestWriteSecretsEnvFileForKeyAlone(t *testing.T) {
+	sw, root, l, k := secretsWithKeys(t)
+	ed, _ := sshkeytest.Ed25519(t)
+	require.NoError(t, sw.WriteSecrets("dev", []wire.Secret{{Name: "git_ssh_key", Value: ed, SSHKey: true}}))
+
+	env := filepath.Join(root, "env")
+	assert.Equal(t, sockLine(k), readString(t, env), "the socket line alone")
+	assertMode(t, env, 0o440)
+	assert.Contains(t, l.chowns, chownCall{dir: root, file: true, uid: 0, gid: devGID}, "root's, group dev")
+}
+
+func TestWriteSecretsNoKeyNoSocketLine(t *testing.T) {
+	sw, root, _, k := secretsWithKeys(t)
+	ed, _ := sshkeytest.Ed25519(t)
+	require.NoError(t, sw.WriteSecrets("dev", []wire.Secret{
+		{Name: "git_ssh_key", Value: ed, SSHKey: true},
+		{Name: "TOKEN", Export: true, Value: []byte("t")},
+	}))
+	require.FileExists(t, k.Socket())
+
+	require.NoError(t, sw.WriteSecrets("dev", []wire.Secret{{Name: "TOKEN", Export: true, Value: []byte("t")}}))
+	assert.Equal(t, agent.EnvLine("TOKEN", []byte("t")), readString(t, filepath.Join(root, "env")), "no SSH_AUTH_SOCK line")
+	assert.NoDirExists(t, filepath.Join(root, "ssh"), "the socket and its directory are gone")
+	assert.NoFileExists(t, filepath.Join(root, "ssh"))
+
+	require.NoError(t, sw.WriteSecrets("dev", []wire.Secret{{Name: "git_ssh_key", Value: ed, SSHKey: true}}))
+	require.FileExists(t, k.Socket())
+	require.NoError(t, sw.WriteSecrets("dev", []wire.Secret{{Name: "A", Value: []byte("a")}}))
+	assert.NoFileExists(t, filepath.Join(root, "env"), "nothing exported and no key: no env file")
+	assert.NoDirExists(t, filepath.Join(root, "ssh"))
+}
+
+func TestWriteSecretsRefusesBadKey(t *testing.T) {
+	sw, root, l, k := secretsWithKeys(t)
+	err := sw.WriteSecrets("dev", []wire.Secret{{Name: "A", Value: []byte("1")}, {Name: "K", Value: []byte("x"), SSHKey: true}})
+	assert.EqualError(t, err, "secret K: not an openssh private key")
+	_, err = os.Stat(root)
+	assert.ErrorIs(t, err, os.ErrNotExist, "nothing is written")
+	assert.NoFileExists(t, k.Socket())
+	assert.Empty(t, l.names, "the keys are parsed before the user is looked up")
+
+	err = sw.WriteSecrets("dev", []wire.Secret{{Name: "A", Value: []byte("1")}, {Name: "K", Value: sshkeytest.Encrypted(t), SSHKey: true}})
+	assert.EqualError(t, err, "secret K: key has a passphrase; decrypt it with a command source or ssh-keygen -p on a copy")
+	_, err = os.Stat(root)
+	assert.ErrorIs(t, err, os.ErrNotExist, "nothing is written")
+	assert.NoFileExists(t, k.Socket())
+}
+
+func TestWriteSecretsKeyWithPath(t *testing.T) {
+	sw, _, l, k := secretsWithKeys(t)
+	home := devHome(t, l)
+	ed, _ := sshkeytest.Ed25519(t)
+	require.NoError(t, sw.WriteSecrets("dev", []wire.Secret{{Name: "git_ssh_key", Value: ed, SSHKey: true, Path: "~/.ssh/id"}}))
+
+	assert.Equal(t, string(ed), readString(t, filepath.Join(home, ".ssh", "id")))
+	keys, err := dialAgent(t, k.Socket()).List()
+	require.NoError(t, err)
+	require.Len(t, keys, 1)
+	assert.Equal(t, "git_ssh_key", keys[0].Comment)
+}
+
+func TestWriteSecretsKeyringFailureAfterFiles(t *testing.T) {
+	sw, root, l, k := secretsWithKeys(t)
+	home := devHome(t, l)
+	// The keyring's directory is a regular file: it cannot be made.
+	require.NoError(t, os.MkdirAll(root, 0o755))
+	require.NoError(t, os.WriteFile(k.Dir, nil, 0o600))
+	ed, _ := sshkeytest.Ed25519(t)
+	err := sw.WriteSecrets("dev", []wire.Secret{
+		{Name: "git_ssh_key", Value: ed, SSHKey: true, Path: "~/.ssh/id"},
+		{Name: "TOKEN", Export: true, Value: []byte("t")},
+	})
+	require.Error(t, err)
+	assert.True(t, strings.HasPrefix(err.Error(), "ssh agent: "), err.Error())
+
+	assert.Equal(t, string(ed), readString(t, filepath.Join(root, "secrets", "git_ssh_key")))
+	assert.Equal(t, "t", readString(t, filepath.Join(root, "secrets", "TOKEN")))
+	assert.Equal(t, agent.EnvLine("TOKEN", []byte("t"))+sockLine(k), readString(t, filepath.Join(root, "env")))
+	assert.Equal(t, string(ed), readString(t, filepath.Join(home, ".ssh", "id")), "the copies are placed before the keyring loads")
+}
+
+func TestWriteSecretsNilKeysWithoutKeyTouchesNothing(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "hvm")
+	l := &fakeLookup{home: t.TempDir()}
+	sw := agent.NewRunSecrets(root, recordUnder(t), yes, l.lookup, l.chown, nil, nil)
+	require.NoError(t, sw.WriteSecrets("dev", []wire.Secret{{Name: "TOKEN", Export: true, Value: []byte("t")}}))
+	assert.NoDirExists(t, filepath.Join(root, "ssh"))
+	assert.NoFileExists(t, filepath.Join(root, "ssh"))
+	assert.Equal(t, agent.EnvLine("TOKEN", []byte("t")), readString(t, filepath.Join(root, "env")))
 }

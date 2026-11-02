@@ -10,8 +10,10 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/kenaucly/hvm/agent/wire"
+	"github.com/kenaucly/hvm/internal/sshkey"
 	"golang.org/x/sys/unix"
 )
 
@@ -33,14 +35,25 @@ var errNotTmpfs = errors.New("/run is not a tmpfs")
 // errUnknownUser is what lookupIDs wraps for a name the guest does not have.
 var errUnknownUser = errors.New("unknown user")
 
+// packageKeys is the keyring of every RunSecrets whose Keys is nil, made
+// once by packageKeysOnce under the Root of the first set that holds a key.
+// Both are only touched under setupMu.
+var (
+	packageKeysOnce sync.Once
+	packageKeys     *Keyring
+)
+
 // SecretWriter writes a Setup's secret set for a user.
 type SecretWriter interface {
 	// WriteSecrets makes the secret files match secrets exactly, the env
-	// file hold the exported ones and each secret with a path have its
-	// copy there; user "" is root. Errors read "/run is not a tmpfs",
-	// "user dev: unknown user", "secret npmrc: write: <os error>",
-	// "secret k: owner alice: unknown user" or
-	// "secret k: path /run/hvm/x is inside /run/hvm".
+	// file hold the exported ones, each secret with a path have its copy
+	// there and the ssh agent serve the keys among them; user "" is root.
+	// Errors read "/run is not a tmpfs", "user dev: unknown user",
+	// "secret K: not an openssh private key",
+	// "secret npmrc: write: <os error>",
+	// "secret k: owner alice: unknown user",
+	// "secret k: path /run/hvm/x is inside /run/hvm" or
+	// "ssh agent: <error>".
 	WriteSecrets(user string, secrets []wire.Secret) error
 }
 
@@ -52,6 +65,10 @@ type RunSecrets struct {
 	// Record is the file listing the copies written at the secrets'
 	// paths; "" means /var/lib/hvm/paths.
 	Record string
+	// Keys is the ssh agent that serves the keys among the secrets; nil
+	// means one keyring for the package, made under Root/ssh at the first
+	// set that holds a key.
+	Keys *Keyring
 	// isTmpfs reports whether dir is on a tmpfs; nil means statfs.
 	isTmpfs func(dir string) (bool, error)
 	// lookup resolves a user to its uid, gid and home directory, wrapping
@@ -69,20 +86,28 @@ type RunSecrets struct {
 }
 
 // WriteSecrets checks that Root's parent is a tmpfs before anything else,
-// then that every name is valid, that user exists and that every copy's
-// path and owner resolve, so a refused set writes nothing. It makes Root
-// 0755, Root/secrets 0700 owned by user and one 0400 file per secret in it,
-// owned by user, each replaced by rename so a rotated value is never
+// then that every name is valid, that every secret flagged SSHKey parses
+// through sshkey.ParsePrivate, else "secret K: not an openssh private key"
+// or "secret K: key has a passphrase; ...", that user exists and that every
+// copy's path and owner resolve, so a refused set writes nothing. It makes
+// Root 0755, Root/secrets 0700 owned by user and one 0400 file per secret in
+// it, owned by user, each replaced by rename so a rotated value is never
 // missing or half-written. Regular files in Root/secrets the set does not
 // name are removed; directories and symlinks are left alone. The exported
 // secrets go to Root/env, one EnvLine each, owned by root with user's group
 // and mode 0440: user reads and sources it but cannot change it, since root
 // login shells source it and every exec, root's included, takes its
-// variables. With none, Root/env is removed. An empty set creates and
-// chowns no directory; it only removes Root/env and sweeps Root/secrets
-// when an earlier set left it. The copies at the secrets' paths follow, as
-// placeCopies writes them. A failure partway leaves a mixed set until the
-// next Setup. It holds setupMu for its whole run.
+// variables. When the set holds a key, Root/env also exports SSH_AUTH_SOCK
+// as the socket of Keys, after the secrets' lines, even with no exported
+// secret. With neither, Root/env is removed. An empty set creates and chowns
+// no directory; it only removes Root/env and sweeps Root/secrets when an
+// earlier set left it. The copies at the secrets' paths follow, as
+// placeCopies writes them, and last Keys loads the set's keys, each under
+// its secret's name, with its socket owned by user; with none it removes the
+// socket. A nil Keys is the package's keyring under Root/ssh, made at the
+// first set that holds a key; until then a set without one touches no
+// keyring. A failure partway leaves a mixed set until the next Setup. It
+// holds setupMu for its whole run.
 func (s RunSecrets) WriteSecrets(user string, secrets []wire.Secret) error {
 	setupMu.Lock()
 	defer setupMu.Unlock()
@@ -127,6 +152,24 @@ func (s RunSecrets) WriteSecrets(user string, secrets []wire.Secret) error {
 			return fmt.Errorf("secret %q: not a valid name", sec.Name)
 		}
 	}
+	var loaded []LoadedKey
+	for _, sec := range secrets {
+		if !sec.SSHKey {
+			continue
+		}
+		key, err := sshkey.ParsePrivate(sec.Value)
+		if err != nil {
+			return fmt.Errorf("secret %s: %w", sec.Name, err)
+		}
+		loaded = append(loaded, LoadedKey{Name: sec.Name, Key: key})
+	}
+	keys := s.Keys
+	if keys == nil {
+		if len(loaded) > 0 {
+			packageKeysOnce.Do(func() { packageKeys = &Keyring{Dir: filepath.Join(root, "ssh")} })
+		}
+		keys = packageKeys
+	}
 	uid, gid, home, err := lookup(user)
 	if err != nil {
 		return err
@@ -160,6 +203,9 @@ func (s RunSecrets) WriteSecrets(user string, secrets []wire.Secret) error {
 			env.WriteString(EnvLine(sec.Name, sec.Value))
 		}
 	}
+	if len(loaded) > 0 {
+		env.WriteString(EnvLine("SSH_AUTH_SOCK", []byte(keys.Socket())))
+	}
 
 	if env.Len() > 0 {
 		if err := replaceFile(root, "env", []byte(env.String()), 0o440, func(f *os.File) error { return chown(f, 0, gid) }); err != nil {
@@ -172,7 +218,13 @@ func (s RunSecrets) WriteSecrets(user string, secrets []wire.Secret) error {
 	if err := sweepSecrets(dir, keep); err != nil {
 		return err
 	}
-	return placeCopies(record, secrets, targets, chown, unlink, log)
+	if err := placeCopies(record, secrets, targets, chown, unlink, log); err != nil {
+		return err
+	}
+	if keys == nil {
+		return nil
+	}
+	return keys.Load(loaded, uid, gid)
 }
 
 // sweepSecrets removes the regular files in dir, Root/secrets, that keep
