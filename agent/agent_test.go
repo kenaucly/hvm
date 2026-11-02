@@ -182,7 +182,7 @@ func serveIdentifier(t *testing.T, ctx context.Context, r agent.Runner, m agent.
 	var hello wire.Hello
 	require.NoError(t, f.Unmarshal(&hello))
 	assert.Equal(t, wire.Protocol, hello.Protocol)
-	assert.Equal(t, 8, hello.Protocol)
+	assert.Equal(t, 9, hello.Protocol)
 	assert.Equal(t, "test", hello.Version)
 	return host, enc, dec, done
 }

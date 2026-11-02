@@ -29,9 +29,9 @@ import (
 
 const (
 	// Protocol is the compatibility contract the agent announces in Hello.
-	// 8 adds a secret's copy at a path, the host's time in Thaw and the
-	// hook name of an exec, which an agent of 7 would silently ignore.
-	Protocol = 8
+	// 9 adds a secret's ssh_key flag, which an agent of 8 would silently
+	// ignore.
+	Protocol = 9
 	// Port is the agent's vsock port.
 	Port uint32 = 1024
 	// MaxPayload is the longest payload a Decoder accepts or an Encoder
@@ -189,7 +189,8 @@ type Identity struct {
 // shells and exec sessions. With Path, an absolute path or one starting
 // with ~/ for Owner's home, the agent also writes a copy there, owned by
 // Owner, "" meaning the Setup's User, with the permission bits Mode, 0
-// meaning 0600.
+// meaning 0600. With SSHKey, the value is an unencrypted OpenSSH private
+// key the agent also loads into its ssh agent under the secret's name.
 type Secret struct {
 	Name   string `json:"name"`
 	Export bool   `json:"export"`
@@ -197,6 +198,7 @@ type Secret struct {
 	Path   string `json:"path,omitempty"`
 	Owner  string `json:"owner,omitempty"`
 	Mode   uint32 `json:"mode,omitempty"`
+	SSHKey bool   `json:"ssh_key,omitempty"`
 }
 
 // Freeze asks the agent to flush every filesystem and freeze the ones at
