@@ -99,11 +99,11 @@ func (m *Manager) SetSecrets(ctx context.Context, ownerUID int, name string, lis
 
 // secretsEqual reports whether the secret rows a and b, each in name order,
 // are the same set: the same names with the same value bytes, a nil and an
-// empty value alike, export flag, path, owner and mode.
+// empty value alike, export flag, ssh_key flag, path, owner and mode.
 func secretsEqual(a, b []store.Secret) bool {
 	return slices.EqualFunc(a, b, func(x, y store.Secret) bool {
 		return x.Name == y.Name && bytes.Equal(x.Value, y.Value) && x.Export == y.Export &&
-			x.Path == y.Path && x.Owner == y.Owner && x.Mode == y.Mode
+			x.SSHKey == y.SSHKey && x.Path == y.Path && x.Owner == y.Owner && x.Mode == y.Mode
 	})
 }
 
@@ -165,7 +165,7 @@ func setupFromRows(w store.Workspace, rows []store.Secret) wire.Setup {
 				mode = 0
 			}
 		}
-		req.Secrets = append(req.Secrets, wire.Secret{Name: s.Name, Export: s.Export, Value: s.Value, Path: s.Path, Owner: s.Owner, Mode: uint32(mode)})
+		req.Secrets = append(req.Secrets, wire.Secret{Name: s.Name, Export: s.Export, SSHKey: s.SSHKey, Value: s.Value, Path: s.Path, Owner: s.Owner, Mode: uint32(mode)})
 	}
 	return req
 }
@@ -185,7 +185,7 @@ func secretRows(list []api.Secret) ([]store.Secret, error) {
 	}
 	rows := make([]store.Secret, len(list))
 	for i, s := range list {
-		rows[i] = store.Secret{Name: s.Name, Export: s.Export, Value: s.Value, Path: s.Path, Owner: s.Owner, Mode: s.Mode}
+		rows[i] = store.Secret{Name: s.Name, Export: s.Export, SSHKey: s.SSHKey, Value: s.Value, Path: s.Path, Owner: s.Owner, Mode: s.Mode}
 	}
 	return rows, nil
 }
@@ -199,7 +199,7 @@ func (m *Manager) secretInfos(ctx context.Context, id string) ([]api.SecretInfo,
 	}
 	out := make([]api.SecretInfo, len(rows))
 	for i, s := range rows {
-		out[i] = api.SecretInfo{Name: s.Name, Export: s.Export, Path: s.Path, Owner: s.Owner, Mode: s.Mode}
+		out[i] = api.SecretInfo{Name: s.Name, Export: s.Export, SSHKey: s.SSHKey, Path: s.Path, Owner: s.Owner, Mode: s.Mode}
 	}
 	return out, nil
 }

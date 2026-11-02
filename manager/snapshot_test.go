@@ -13,6 +13,7 @@ import (
 	"github.com/kenaucly/hvm/agent/wire"
 	"github.com/kenaucly/hvm/api"
 	"github.com/kenaucly/hvm/guest/guesttest"
+	"github.com/kenaucly/hvm/internal/sshkey/sshkeytest"
 	. "github.com/kenaucly/hvm/manager"
 	"github.com/kenaucly/hvm/store"
 	"github.com/kenaucly/hvm/vmm"
@@ -520,4 +521,27 @@ func TestSnapshotCloneRestoreCarryBuildSecretsDigest(t *testing.T) {
 	_, err = f.m.Restore(ctx, 1000, "demo", "base")
 	require.NoError(t, err)
 	assert.Equal(t, want, storeRow(t, f, w.ID).BuildSecretsDigest)
+}
+
+func TestSnapshotCarriesSSHKey(t *testing.T) {
+	f := newFixture(t)
+	key, _ := sshkeytest.Ed25519(t)
+	src := f.createWithSecrets(t, 1000, "src", []api.Secret{{Name: "K", Value: key, SSHKey: true}})
+	want := []store.Secret{{Name: "K", Value: key, SSHKey: true}}
+	require.Equal(t, want, secretRows(t, f, src.ID))
+	f.snapshotOf(t, src, "base")
+
+	clone, err := f.m.Clone(ctx, 1000, "base", "copy")
+	require.NoError(t, err)
+	assert.Equal(t, want, secretRows(t, f, clone.ID))
+	assert.Equal(t, []api.SecretInfo{{Name: "K", SSHKey: true}}, clone.Secrets)
+
+	// Restore keeps the workspace's own secrets, so its own flagged row
+	// survives, flag and all.
+	own, _ := sshkeytest.Ed25519(t)
+	w := f.createWithSecrets(t, 1000, "demo", []api.Secret{{Name: "OWN", Value: own, SSHKey: true}})
+	got, err := f.m.Restore(ctx, 1000, "demo", "base")
+	require.NoError(t, err)
+	assert.Equal(t, []store.Secret{{Name: "OWN", Value: own, SSHKey: true}}, secretRows(t, f, w.ID))
+	assert.Equal(t, []api.SecretInfo{{Name: "OWN", SSHKey: true}}, got.Secrets)
 }

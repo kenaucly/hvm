@@ -13,6 +13,7 @@ import (
 	"github.com/kenaucly/hvm/agent/wire"
 	"github.com/kenaucly/hvm/api"
 	"github.com/kenaucly/hvm/guest/guesttest"
+	"github.com/kenaucly/hvm/internal/sshkey/sshkeytest"
 	. "github.com/kenaucly/hvm/manager"
 	"github.com/kenaucly/hvm/store"
 	"github.com/stretchr/testify/assert"
@@ -110,6 +111,10 @@ func TestSetupFromRows(t *testing.T) {
 	w = store.Workspace{DefaultUser: "dev"}
 	assert.Equal(t, wire.Setup{User: "dev", Identity: IdentityOf(w)}, SetupFromRows(w, nil),
 		"no data disk and no rows")
+	key, _ := sshkeytest.Ed25519(t)
+	assert.Equal(t, []wire.Secret{{Name: "K", Value: key, SSHKey: true, Path: "~/.ssh/id"}},
+		SetupFromRows(w, []store.Secret{{Name: "K", Value: key, SSHKey: true, Path: "~/.ssh/id"}}).Secrets,
+		"the ssh_key flag")
 }
 
 func TestSetupCarriesTargets(t *testing.T) {
@@ -275,4 +280,43 @@ func TestSetSecretsUnchangedEmptyValue(t *testing.T) {
 	_, unchanged, err := f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "E", Value: []byte{}}}, io.Discard)
 	require.NoError(t, err)
 	assert.True(t, unchanged)
+}
+
+// A changed ssh_key flag over the same value is a changed set: it is stored
+// and reported, and the same flagged set again is unchanged.
+func TestSetSecretsSSHKeyFlagChangeStores(t *testing.T) {
+	f := newFixture(t)
+	key, _ := sshkeytest.Ed25519(t)
+	w := f.createWithSecrets(t, 1000, "demo", []api.Secret{{Name: "K", Value: key}})
+	flagged := []api.Secret{{Name: "K", Value: key, SSHKey: true}}
+	got, unchanged, err := f.m.SetSecrets(ctx, 1000, "demo", flagged, io.Discard)
+	require.NoError(t, err)
+	assert.False(t, unchanged)
+	assert.Equal(t, []store.Secret{{Name: "K", Value: key, SSHKey: true}}, secretRows(t, f, w.ID))
+	assert.Equal(t, []api.SecretInfo{{Name: "K", SSHKey: true}}, got.Secrets)
+	_, unchanged, err = f.m.SetSecrets(ctx, 1000, "demo", flagged, io.Discard)
+	require.NoError(t, err)
+	assert.True(t, unchanged)
+}
+
+func TestStartCarriesSSHKey(t *testing.T) {
+	f := newFixture(t)
+	f.withAgent(t, guesttest.Mounting(t, wire.Hello{Protocol: wire.Protocol}))
+	key, _ := sshkeytest.Ed25519(t)
+	f.createWithSecrets(t, 1000, "demo", []api.Secret{{Name: "K", Value: key, SSHKey: true}})
+	f.r.show = []string{showActive}
+	_, err := f.m.Start(ctx, 1000, "demo", io.Discard)
+	require.NoError(t, err)
+	got := f.agent.Setups()
+	require.NotEmpty(t, got)
+	assert.Equal(t, []wire.Secret{{Name: "K", Value: key, SSHKey: true}}, got[len(got)-1].Secrets)
+}
+
+func TestCreateRefusesBadSSHKey(t *testing.T) {
+	f := newFixture(t)
+	_, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo", Secrets: []api.Secret{{Name: "K", SSHKey: true, Value: []byte("x")}}}, contextTar(t), io.Discard)
+	assert.ErrorIs(t, err, ErrInvalid)
+	assert.ErrorContains(t, err, "secret K: not an openssh private key")
+	_, err = f.st.Get(ctx, 1000, "demo")
+	assert.ErrorIs(t, err, store.ErrNotFound)
 }
