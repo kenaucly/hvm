@@ -107,6 +107,9 @@ type Secret struct {
 	// Path, Owner and Mode place the secret as a file in the guest, ""
 	// when not declared; Mode is the octal string as declared.
 	Path, Owner, Mode string
+	// SSHKey marks a secret whose value is an ssh private key to load
+	// into the workspace's in-guest ssh agent.
+	SSHKey bool
 }
 
 // Store is the workspace database.
@@ -266,13 +269,17 @@ func insertSecrets(ctx context.Context, tx *sql.Tx, table, column, id string, se
 		if sec.Export {
 			export = 1
 		}
+		sshKey := 0
+		if sec.SSHKey {
+			sshKey = 1
+		}
 		value := sec.Value
 		if value == nil {
 			value = []byte{}
 		}
 		if _, err := tx.ExecContext(ctx,
-			"INSERT INTO "+table+" ("+column+", name, export, value, path, owner, mode) VALUES (?,?,?,?,?,?,?)",
-			id, sec.Name, export, value, sec.Path, sec.Owner, sec.Mode); err != nil {
+			"INSERT INTO "+table+" ("+column+", name, export, value, path, owner, mode, ssh_key) VALUES (?,?,?,?,?,?,?,?)",
+			id, sec.Name, export, value, sec.Path, sec.Owner, sec.Mode, sshKey); err != nil {
 			return fmt.Errorf("secret %s: %w", sec.Name, err)
 		}
 	}
@@ -316,7 +323,7 @@ func (s *Store) Secrets(ctx context.Context, id string) ([]Secret, error) {
 // querySecrets returns the rows of table whose column is id in name order,
 // an empty slice when there are none.
 func (s *Store) querySecrets(ctx context.Context, table, column, id string) ([]Secret, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT name, export, value, path, owner, mode FROM "+table+" WHERE "+column+" = ? ORDER BY name", id)
+	rows, err := s.db.QueryContext(ctx, "SELECT name, export, value, path, owner, mode, ssh_key FROM "+table+" WHERE "+column+" = ? ORDER BY name", id)
 	if err != nil {
 		return nil, err
 	}
@@ -324,11 +331,12 @@ func (s *Store) querySecrets(ctx context.Context, table, column, id string) ([]S
 	out := []Secret{}
 	for rows.Next() {
 		var sec Secret
-		var export int
-		if err := rows.Scan(&sec.Name, &export, &sec.Value, &sec.Path, &sec.Owner, &sec.Mode); err != nil {
+		var export, sshKey int
+		if err := rows.Scan(&sec.Name, &export, &sec.Value, &sec.Path, &sec.Owner, &sec.Mode, &sshKey); err != nil {
 			return nil, err
 		}
 		sec.Export = export != 0
+		sec.SSHKey = sshKey != 0
 		out = append(out, sec)
 	}
 	return out, rows.Err()

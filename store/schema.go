@@ -48,6 +48,8 @@ ALTER TABLE snapshot_secrets ADD COLUMN mode TEXT NOT NULL DEFAULT '';`,
 ALTER TABLE snapshots ADD COLUMN context_digest TEXT NOT NULL DEFAULT '';`,
 	`ALTER TABLE workspaces ADD COLUMN build_secrets_digest TEXT NOT NULL DEFAULT '';
 ALTER TABLE snapshots ADD COLUMN build_secrets_digest TEXT NOT NULL DEFAULT '';`,
+	`ALTER TABLE secrets ADD COLUMN ssh_key INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE snapshot_secrets ADD COLUMN ssh_key INTEGER NOT NULL DEFAULT 0;`,
 }
 
 // migrate applies every migration newer than the database's schema version,

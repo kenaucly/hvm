@@ -50,7 +50,7 @@ func TestOpenMigratesAndIsIdempotent(t *testing.T) {
 	require.NoError(t, err)
 	v, err := s.schemaVersion(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, 9, v)
+	assert.Equal(t, 10, v)
 	var mode string
 	require.NoError(t, s.db.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&mode))
 	assert.Equal(t, "wal", mode)
@@ -182,7 +182,7 @@ func TestMigrationAddsDefaultUser(t *testing.T) {
 	defer s.Close()
 	v, err := s.schemaVersion(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, 9, v)
+	assert.Equal(t, 10, v)
 	w, err := s.GetByID(ctx, "abc")
 	require.NoError(t, err)
 	assert.Equal(t, "", w.DefaultUser, "existing rows have no default user")
@@ -224,7 +224,7 @@ func TestMigrationAddsDataDisk(t *testing.T) {
 	defer s.Close()
 	v, err := s.schemaVersion(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, 9, v)
+	assert.Equal(t, 10, v)
 	w, err := s.Get(ctx, 1000, "old")
 	require.NoError(t, err)
 	assert.Equal(t, "", w.DataMount, "existing rows have no data disk")
@@ -281,7 +281,7 @@ func TestMigrationAddsSecrets(t *testing.T) {
 	defer s.Close()
 	v, err := s.schemaVersion(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, 9, v)
+	assert.Equal(t, 10, v)
 	w, err := s.Get(ctx, 1000, "old")
 	require.NoError(t, err)
 	assert.Equal(t, "abc", w.ID)
@@ -390,7 +390,7 @@ func TestMigrationAddsSnapshot(t *testing.T) {
 	defer s.Close()
 	v, err := s.schemaVersion(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, 9, v)
+	assert.Equal(t, 10, v)
 	w, err := s.Get(ctx, 1000, "old")
 	require.NoError(t, err)
 	assert.Equal(t, "abc", w.ID)
@@ -464,7 +464,7 @@ func TestMigrationAddsSnapshots(t *testing.T) {
 	defer s.Close()
 	v, err := s.schemaVersion(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, 9, v)
+	assert.Equal(t, 10, v)
 	w, err := s.Get(ctx, 1000, "old")
 	require.NoError(t, err)
 	assert.Equal(t, "abc", w.ID)
@@ -519,7 +519,7 @@ func TestMigrationAddsHooksAndTargets(t *testing.T) {
 	defer s.Close()
 	v, err := s.schemaVersion(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, 9, v)
+	assert.Equal(t, 10, v)
 	w, err := s.Get(ctx, 1000, "old")
 	require.NoError(t, err)
 	assert.True(t, w.Hooks.IsZero())
@@ -638,7 +638,7 @@ func TestMigrationAddsContextDigest(t *testing.T) {
 	defer s.Close()
 	v, err := s.schemaVersion(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, 9, v)
+	assert.Equal(t, 10, v)
 	w, err := s.Get(ctx, 1000, "old")
 	require.NoError(t, err)
 	assert.Equal(t, "", w.ContextDigest)
@@ -710,7 +710,7 @@ func TestMigrationAddsBuildSecretsDigest(t *testing.T) {
 	defer s.Close()
 	v, err := s.schemaVersion(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, 9, v)
+	assert.Equal(t, 10, v)
 	w, err := s.Get(ctx, 1000, "old")
 	require.NoError(t, err)
 	assert.Equal(t, "", w.BuildSecretsDigest)
@@ -755,4 +755,70 @@ func TestBuildSecretsDigestRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, list, 1)
 	assert.Equal(t, "sha256:cc", list[0].BuildSecretsDigest)
+}
+
+func TestMigrationAddsSSHKey(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hvm.db")
+	db, err := sql.Open("sqlite", path)
+	require.NoError(t, err)
+	for _, m := range migrations[:9] {
+		_, err = db.ExecContext(ctx, m)
+		require.NoError(t, err)
+	}
+	for _, stmt := range []string{
+		"INSERT INTO schema_version (version) VALUES (9)",
+		`INSERT INTO workspaces (id, name, owner_uid, idx, state, last_error, vcpus, memory_mib, disk_gib,
+		dns, image_tag, firecracker_version, kernel_path, created_at, updated_at, default_user, data_mount, data_gib,
+		snapshot_firecracker, snapshot_kernel, hooks, create_pending, context_digest, build_secrets_digest)
+		VALUES ('abc', 'old', 1000, 0, 'stopped', '', 2, 2048, 10, '["1.1.1.1"]', 'hvm/1000/old', 'v', '/k', '2026-11-02T00:00:00Z', '2026-11-02T00:00:00Z', 'dev', '/home', 20, '', '', '', 0, '', '')`,
+		"INSERT INTO secrets (workspace_id, name, export, value, path, owner, mode) VALUES ('abc', 'KEY', 0, x'6b', '~/.ssh/id', '', '')",
+		`INSERT INTO snapshots (id, owner_uid, label, source, state, vcpus, memory_mib, disk_gib,
+		dns, data_mount, data_gib, default_user, created_at, hooks, create_pending, context_digest, build_secrets_digest)
+		VALUES ('def', 1000, 'clean', 'old', 'ready', 2, 2048, 10, '["1.1.1.1"]', '/home', 20, 'dev', '2026-11-02T00:00:00Z', '', 0, '', '')`,
+		"INSERT INTO snapshot_secrets (snapshot_id, name, export, value, path, owner, mode) VALUES ('def', 'KEY', 0, x'6b', '~/.ssh/id', '', '')",
+	} {
+		_, err = db.ExecContext(ctx, stmt)
+		require.NoError(t, err)
+	}
+	require.NoError(t, db.Close())
+
+	s, err := Open(path)
+	require.NoError(t, err)
+	defer s.Close()
+	v, err := s.schemaVersion(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 10, v)
+	want := []Secret{{Name: "KEY", Value: []byte("k"), Path: "~/.ssh/id"}}
+	sec, err := s.Secrets(ctx, "abc")
+	require.NoError(t, err)
+	assert.Equal(t, want, sec)
+	assert.False(t, sec[0].SSHKey)
+	sec, err = s.SnapshotSecrets(ctx, "def")
+	require.NoError(t, err)
+	assert.Equal(t, want, sec)
+	assert.False(t, sec[0].SSHKey)
+}
+
+func TestSecretsSSHKeyRoundTrip(t *testing.T) {
+	s := open(t)
+	in := []Secret{{Name: "A", Value: []byte("1")}, {Name: "K", Value: []byte("k"), SSHKey: true, Path: "~/.ssh/id"}}
+	w, err := s.Create(ctx, demo("demo", 1000), in)
+	require.NoError(t, err)
+	got, err := s.Secrets(ctx, w.ID)
+	require.NoError(t, err)
+	assert.Equal(t, in, got)
+
+	cleared := []Secret{{Name: "A", Value: []byte("1")}, {Name: "K", Value: []byte("k"), Path: "~/.ssh/id"}}
+	require.NoError(t, s.ReplaceSecrets(ctx, w.ID, cleared))
+	got, err = s.Secrets(ctx, w.ID)
+	require.NoError(t, err)
+	assert.Equal(t, cleared, got)
+	assert.False(t, got[1].SSHKey)
+
+	sn, err := s.CreateSnapshot(ctx, demoSnapshot("clean", 1000), in)
+	require.NoError(t, err)
+	got, err = s.SnapshotSecrets(ctx, sn.ID)
+	require.NoError(t, err)
+	assert.Equal(t, in, got)
+	assert.True(t, got[1].SSHKey)
 }
