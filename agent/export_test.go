@@ -63,3 +63,9 @@ func NewFSFreezer(sync func(), ioctl func(path string, req uint) error, now func
 func NewOSIdentifier(root string, kernelHostname func() (string, error), sethostname func(name string) error) *OSIdentifier {
 	return &OSIdentifier{root: root, kernelHostname: kernelHostname, sethostname: sethostname}
 }
+
+// NewKeyring returns a Keyring over dir using chown in place of the real
+// one; nil keeps the real one.
+func NewKeyring(dir string, chown func(path string, uid, gid int) error) *Keyring {
+	return &Keyring{Dir: dir, chown: chown}
+}
