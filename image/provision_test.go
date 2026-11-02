@@ -1,11 +1,15 @@
 package image_test
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/kenaucly/hvm/image"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestProvisionDockerfileRunsAsRoot(t *testing.T) {
@@ -37,6 +41,49 @@ func TestProvisionDockerfileInstallsSSHD(t *testing.T) {
 func TestProvisionDockerfileInstallsSecretsSnippet(t *testing.T) {
 	df := image.ProvisionDockerfile(image.Debian(), "hvm-build/demo:user", "")
 	assert.Contains(t, df, "COPY hvm.conf /etc/ssh/sshd_config.d/hvm.conf\nCOPY hvm-secrets.sh /etc/profile.d/hvm-secrets.sh\n")
+}
+
+func TestSecretsProfileSocketPrecedence(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("needs sh")
+	}
+	const inGuest = "export SSH_AUTH_SOCK='/run/hvm/ssh/agent.sock'\n"
+	cases := []struct {
+		name      string
+		env       string
+		forwarded string
+		want      string
+	}{
+		{"in-guest wins over forwarded", inGuest, "/tmp-fwd/agent.1", "/run/hvm/ssh/agent.sock|/tmp-fwd/agent.1"},
+		{"in-guest without forwarded", inGuest, "", "/run/hvm/ssh/agent.sock|unset"},
+		{"no key keeps forwarded", "export TOKEN='t'\n", "/tmp-fwd/agent.1", "/tmp-fwd/agent.1|unset"},
+		{"no env file keeps forwarded", "", "/tmp-fwd/agent.1", "/tmp-fwd/agent.1|unset"},
+		{"same path is not forwarded", inGuest, "/run/hvm/ssh/agent.sock", "/run/hvm/ssh/agent.sock|unset"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			envPath := filepath.Join(dir, "env")
+			if c.env != "" {
+				require.NoError(t, os.WriteFile(envPath, []byte(c.env), 0o600))
+			}
+			script := filepath.Join(dir, "hvm-secrets.sh")
+			require.NoError(t, os.WriteFile(script, []byte(strings.ReplaceAll(string(image.SecretsProfile), "/run/hvm/env", envPath)), 0o644))
+			env := []string{"PATH=" + os.Getenv("PATH")}
+			if c.forwarded != "" {
+				env = append(env, "SSH_AUTH_SOCK="+c.forwarded)
+			}
+			run := func(body string) string {
+				cmd := exec.Command("sh", "-c", ". "+script+"; "+body)
+				cmd.Env = env
+				out, err := cmd.CombinedOutput()
+				require.NoError(t, err, string(out))
+				return string(out)
+			}
+			assert.Equal(t, c.want, run(`printf "%s|%s" "${SSH_AUTH_SOCK-unset}" "${SSH_AUTH_SOCK_FORWARDED-unset}"`))
+			assert.Equal(t, "unset", run(`printf "%s" "${_hvm_sock-unset}"`), "the snippet leaves no _hvm_sock behind")
+		})
+	}
 }
 
 func TestProvisionDockerfileAuthorizesDefaultUser(t *testing.T) {

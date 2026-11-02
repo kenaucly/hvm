@@ -206,7 +206,7 @@ func TestBuildWritesKeyFiles(t *testing.T) {
 		"ssh_host_ed25519_key":     {"PRIV\n", 0o600},
 		"ssh_host_ed25519_key.pub": {"ssh-ed25519 HOST\n", 0o644},
 		"authorized_key":           {"ssh-ed25519 OWNER\n", 0o644},
-		"hvm-secrets.sh":           {"# hvm: exported secrets, written by hvm-agent at every start\n[ -r /run/hvm/env ] && . /run/hvm/env\n", 0o644},
+		"hvm-secrets.sh":           {"# hvm: exported secrets, written by hvm-agent at every start\nif [ -r /run/hvm/env ]; then\n  _hvm_sock=${SSH_AUTH_SOCK:-}\n  . /run/hvm/env\n  if [ -n \"$_hvm_sock\" ] && [ \"$_hvm_sock\" != \"${SSH_AUTH_SOCK:-}\" ]; then\n    export SSH_AUTH_SOCK_FORWARDED=$_hvm_sock\n  fi\n  unset _hvm_sock\nfi\n", 0o644},
 	} {
 		b, err := os.ReadFile(filepath.Join(work, "provision", name))
 		require.NoError(t, err, name)
