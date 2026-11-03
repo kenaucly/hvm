@@ -259,10 +259,9 @@ and `HVM_WORKSPACE` of the default user, the image's `ENV` entries and the
 YAML's entries before it in name order; an unknown name expands to
 nothing, and a `~` is kept as it is, so `$HOME` is the way to name the
 home. `workdir` is where hooks and `hvm exec` start, in place of the
-image's `WORKDIR`: an absolute, clean path, or one starting with `~/` for a
-directory under the home of the user a command runs as. `~/` alone is
-refused, so the home itself is given as its absolute path. A refused entry
-reads as `hvm.yaml: env.HOME: name is reserved`,
+image's `WORKDIR`: an absolute, clean path, or `~/` for the home of the
+user a command runs as, as `~/app` for a directory under it. A refused
+entry reads as `hvm.yaml: env.HOME: name is reserved`,
 `env.NAME: name must match [A-Za-z_][A-Za-z0-9_]*`,
 `env.X: value is longer than 4096 bytes`,
 `env: 65 entries is over the limit of 64` or

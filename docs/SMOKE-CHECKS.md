@@ -632,18 +632,18 @@ never changes. The README is the user manual.
     `hvm ssh demo -- 'bash -l -c "echo \$TOOLS"'`, a login shell, prints
     `/opt/tools`; `hvm inspect demo` shows `"image_workdir": "/srv/app"`
     and `"TOOLS=/opt/tools"` under `image_env`.
-94. `hvm exec demo -- mkdir /root/proj`, then
-    `printf 'env:\n  PATH: $HOME/.local/bin:$PATH\n  GREETING: hi $USER\nworkdir: ~/proj\n' >> hvm.yaml`,
+94. `printf 'env:\n  PATH: $HOME/.local/bin:$PATH\n  GREETING: hi $USER\nworkdir: ~/\n' >> hvm.yaml`,
     then `hvm apply -f hvm.yaml` plans `stop: workspace is running`,
     `resize: env, workdir`, `secrets: 1 declared` and `start`;
     `hvm exec demo -- sh -c 'echo $GREETING'` prints `hi root`,
     `hvm exec demo -- sh -c 'echo $PATH'` starts with
     `/root/.local/bin:/opt/tools:`, `hvm exec demo -- pwd` prints
-    `/root/proj`, `hvm exec demo -- tool` still prints `tool ok`,
+    `/root` in place of the image's `/srv/app`, `hvm exec demo -- tool`
+    still prints `tool ok`,
     `hvm exec demo -- cat /etc/hvm/env` shows `export GREETING='hi root'`
-    and `hvm exec demo -- cat /etc/hvm/workdir` prints `~/proj`;
-    `hvm inspect demo` shows `"workdir": "~/proj"`.
-95. `sed -i 's|^workdir: ~/proj$|workdir: /nowhere|' hvm.yaml`, then
+    and `hvm exec demo -- cat /etc/hvm/workdir` prints `~/`;
+    `hvm inspect demo` shows `"workdir": "~/"`.
+95. `sed -i 's|^workdir: ~/$|workdir: /nowhere|' hvm.yaml`, then
     `hvm apply -f hvm.yaml` plans `stop: workspace is running`,
     `resize: workdir`, `secrets: 1 declared` and `start`;
     `hvm exec demo -- pwd` prints `/root` and

@@ -71,6 +71,10 @@ func TestWorkDirConfigured(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(home, "file"), nil, 0o644))
 
 	assert.Equal(t, filepath.Join(home, "app"), resolveHome("~/app", home))
+	assert.Equal(t, home, resolveHome("~/", home), "~/ alone is the home")
+	start, err := workDir("", resolveHome("~/", home), "/")
+	require.NoError(t, err)
+	assert.Equal(t, home, start, "a configured ~/ starts in the home, not the fallback")
 	other := filepath.Join(t.TempDir(), "~", "x")
 	assert.Equal(t, other, resolveHome(other, home), "only a leading ~/ is the home")
 	for _, tc := range []struct{ configured, want string }{

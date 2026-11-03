@@ -26,7 +26,7 @@ remedy; `hvm inspect NAME` shows `last_error` for a failed start.
 | `hvm.yaml: env.NAME: name must match [A-Za-z_][A-Za-z0-9_]*` | an `env` name is letters, digits and `_`, not starting with a digit |
 | `hvm.yaml: env.HOME: name is reserved` | `HOME`, `USER`, `HVM_WORKSPACE`, `HVM_HOOK`, `SSH_AUTH_SOCK` and `SSH_AUTH_SOCK_FORWARDED` are the agent's; `PATH`, `LANG` and `TERM` may be set |
 | `hvm.yaml: env.X: value is longer than 4096 bytes`, `env: 65 entries is over the limit of 64` | shorten the value or the list; a long value belongs in a file the Dockerfile copies in, and a private one in `secrets` |
-| `hvm.yaml: workdir: must be an absolute path or start with ~/` | give `/abs/dir` or `~/dir`, clean, no trailing `/`; `~/` alone is refused, so the home is given as its absolute path |
+| `hvm.yaml: workdir: must be an absolute path or start with ~/` | give `/abs/dir`, `~/` for the home or `~/dir`, clean, no trailing `/` after a directory and no `..` |
 | `hvm.yaml: hooks.timeout: must be a positive duration such as 10m` | `timeout` takes a Go duration above zero, `30s`, `10m`, `1h30m`; leave it out for no limit |
 | `hvm.yaml: secrets[0]: build_only takes no export, path, owner, mode or ssh_key` | a build-only secret never reaches the guest; drop the other keys, or drop `build_only` |
 | `hvm.yaml: secrets[0].path: "etc/key" is not absolute; use /... or ~/...` | give `/abs/path` or `~/path` |

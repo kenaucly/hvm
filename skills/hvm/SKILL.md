@@ -89,7 +89,7 @@ data:                         # omit the key for no data disk; data: {} takes de
 env:                          # over the image's ENV, for hooks, hvm exec and login shells; at most 64; never secrets
   PATH: $HOME/.local/bin:$PATH  # $NAME expands against the default user's PATH HOME USER LANG HVM_WORKSPACE, the image's ENV, earlier entries by name; ~ is kept
                               # reserved: HOME USER HVM_WORKSPACE HVM_HOOK SSH_AUTH_SOCK SSH_AUTH_SOCK_FORWARDED; a value at most 4096 bytes
-workdir: ~/app                # where hooks and hvm exec start, over the image's WORKDIR; absolute or ~/DIR; missing: falls back to the home
+workdir: ~/app                # where hooks and hvm exec start, over the image's WORKDIR; absolute, ~/ or ~/DIR; missing: falls back to the home
 hooks:                        # each a list of sh -c commands, run as the default user in the workdir, else its home
   timeout: 10m                # each command's limit, a Go duration; absent means no limit
   on_create: [curl -fsSL https://example.com/install-tools | sh]  # once per root disk: first start after create or rebuild

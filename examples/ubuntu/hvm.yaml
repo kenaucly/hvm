@@ -56,8 +56,8 @@ resources:
 # written, so name the home as $HOME. Every user in the guest can read these
 # and hvm inspect shows them: a value that must stay private belongs in
 # secrets. The workdir is where hooks and hvm exec start, in place of the
-# image's WORKDIR: an absolute, clean path, or one starting with ~/ for a
-# directory under the user's home; one that does not exist yet falls back
+# image's WORKDIR: an absolute, clean path, or ~/ for the user's home, as
+# ~/app for a directory under it; one that does not exist yet falls back
 # to the home. hvm resize or hvm apply applies a change without a build.
 # env:
 #   PATH: $HOME/.local/bin:$PATH

@@ -288,7 +288,9 @@ func TestLoadEnvAndWorkdir(t *testing.T) {
 	assert.Empty(t, w.Workdir)
 
 	const msg = "workdir: must be an absolute path or start with ~/"
-	for _, p := range []string{"app", "/srv/../app", "/srv/app/", `"~"`, "~/a/../b", "/" + strings.Repeat("a", 4096)} {
+	assert.Equal(t, "~/", load(t, "name: demo\nworkdir: ~/\n").Workdir, "~/ alone names the home")
+	assert.NoError(t, CheckWorkdir("~/a/b"))
+	for _, p := range []string{"app", "/srv/../app", "/srv/app/", `"~"`, "~/a/../b", "~/app/", "~//a", "~/..", "~/../x", "~/.", "/" + strings.Repeat("a", 4096)} {
 		_, err := loadErr(t, "name: demo\nworkdir: "+p+"\n")
 		assert.ErrorContains(t, err, msg, p)
 	}

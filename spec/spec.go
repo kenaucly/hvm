@@ -346,15 +346,34 @@ func validateEnv(env map[string]string) []error {
 	return errs
 }
 
-// CheckWorkdir returns the workdir violation for p, or nil: p must be an
-// absolute path or start with ~/, be clean, hold no NUL and be at most
-// MaxWorkdir bytes.
+// CheckWorkdir returns the workdir violation for p, or nil: p must hold no
+// NUL, be at most MaxWorkdir bytes and be either a clean absolute path or
+// ~/ followed by nothing, which names the home, or by a clean relative path
+// that stays under the home, as ~/app.
 func CheckWorkdir(p string) error {
-	if strings.ContainsRune(p, 0) || len(p) > MaxWorkdir ||
-		!(filepath.IsAbs(p) || strings.HasPrefix(p, "~/")) || filepath.Clean(p) != p {
+	if strings.ContainsRune(p, 0) || len(p) > MaxWorkdir || !workdirClean(p) {
 		return errors.New("workdir: must be an absolute path or start with ~/")
 	}
 	return nil
+}
+
+// workdirClean reports whether p is a clean absolute path, ~/ alone, or ~/
+// and a clean relative path other than "." that does not climb out with
+// "..".
+func workdirClean(p string) bool {
+	if filepath.IsAbs(p) {
+		return filepath.Clean(p) == p
+	}
+	rest, ok := strings.CutPrefix(p, "~/")
+	switch {
+	case !ok:
+		return false
+	case rest == "":
+		return true
+	case filepath.IsAbs(rest) || rest == "." || rest == ".." || strings.HasPrefix(rest, "../"):
+		return false
+	}
+	return "~/"+filepath.Clean(rest) == p
 }
 
 // CheckMount returns the data.mount violation for p, or nil.
