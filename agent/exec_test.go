@@ -232,7 +232,7 @@ func TestExecInjectsGoodLinesAndLogs(t *testing.T) {
 	assert.Equal(t, "1 2\n", r.stdout, "the good lines are injected")
 
 	assert.Equal(t, 1, strings.Count(logs.String(), "level=WARN"), logs.String())
-	assert.Contains(t, logs.String(), `msg="env file" path=`+envFile+" line=2", logs.String())
+	assert.Contains(t, logs.String(), `msg="secrets env file" path=`+envFile+" line=2", logs.String())
 }
 
 func TestExecRunnerSignalIs128Plus(t *testing.T) {

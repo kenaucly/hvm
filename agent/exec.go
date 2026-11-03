@@ -43,7 +43,8 @@ type ExecRunner struct {
 // it does not exist or when req.User is neither root nor in the file's
 // group, then HVM_HOOK when req.Hook is set, a later entry replacing an
 // earlier one of its name in place. A bare argv[0] is looked up along the
-// PATH that results. The command runs in a process group of its own on
+// PATH of the base and the env file, before the secrets are read, since a
+// secret never names PATH. The command runs in a process group of its own on
 // pipes or, with req.Pty, in a session of its own on a new pty with TERM
 // set last. ctx is not tied to the command: Serve ends it with its own
 // SIGTERM, SIGKILL sequence.
@@ -66,12 +67,6 @@ func (r ExecRunner) Start(_ context.Context, req wire.ExecRequest) (Process, err
 	if err != nil {
 		return nil, err
 	}
-	gs := groups(u)
-	secrets, err := readEnvFile(r.EnvFile, uint32(uid), uint32(gid), gs)
-	if err != nil {
-		return nil, fmt.Errorf("secrets env: %w", err)
-	}
-
 	hostname := r.Hostname
 	if r.Identity != nil {
 		hostname = r.Identity.Hostname()
@@ -87,16 +82,21 @@ func (r ExecRunner) Start(_ context.Context, req wire.ExecRequest) (Process, err
 	for _, e := range fileEnv {
 		env = setEnv(env, e)
 	}
+	searchPath, _ := getEnv(env, "PATH")
+	path, err := findCommand(req.Argv[0], searchPath)
+	if err != nil {
+		return nil, err
+	}
+	gs := groups(u)
+	secrets, err := readEnvFile(r.EnvFile, uint32(uid), uint32(gid), gs)
+	if err != nil {
+		return nil, fmt.Errorf("secrets env: %w", err)
+	}
 	for _, e := range secrets {
 		env = setEnv(env, e)
 	}
 	if req.Hook != "" {
 		env = setEnv(env, "HVM_HOOK="+req.Hook)
-	}
-	searchPath, _ := getEnv(env, "PATH")
-	path, err := findCommand(req.Argv[0], searchPath)
-	if err != nil {
-		return nil, err
 	}
 
 	// The command is built from the resolved path, which has a slash, so
@@ -173,7 +173,7 @@ func readEnvFile(path string, uid, gid uint32, groups []uint32) ([]string, error
 		return nil, err
 	}
 	for _, n := range bad {
-		slog.Warn("env file", "path", path, "line", n)
+		slog.Warn("secrets env file", "path", path, "line", n)
 	}
 	return vars, nil
 }
