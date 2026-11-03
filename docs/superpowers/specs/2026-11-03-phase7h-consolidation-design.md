@@ -95,7 +95,7 @@ user's home, which serves `hvm exec --workdir ~/x` as well, and keeps the
 rule that a `Dir` which is not a directory fails the command: the agent
 refuses the exec before it runs, so the hook fails with `runHook`'s guest
 error, `on_create 1/2: guest unreachable: <message>` wrapping `ErrGuest`,
-the message the agent's `dir /x: no such file or directory`, the pending
+the message the agent's `dir /x: stat /x: no such file or directory`, the pending
 flag kept. The environment order becomes the base,
 the entries of `/etc/hvm/env`, the exported secrets, the request's `Env`,
 `HVM_HOOK`, then `TERM` under a pty. Each `Env` entry's value is expanded

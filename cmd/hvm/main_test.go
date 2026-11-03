@@ -547,7 +547,8 @@ func TestSuspendPrintsNothing(t *testing.T) {
 
 func TestInspectJSON(t *testing.T) {
 	mux := http.NewServeMux()
-	ws := api.Workspace{ID: "1a2b3c4d5e6f", Name: "demo", OwnerUID: 1000, State: "running", DNS: []string{"1.1.1.1"}}
+	ws := api.Workspace{ID: "1a2b3c4d5e6f", Name: "demo", OwnerUID: 1000, State: "running", DNS: []string{"1.1.1.1"},
+		Hooks: api.Hooks{OnCreate: []string{"true"}, Env: map[string]string{"PATH": "$HOME/.local/bin:$PATH"}, Workdir: "~/app"}}
 	mux.HandleFunc("GET /v1/workspaces/{name}", func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(ws)
 	})
@@ -556,6 +557,15 @@ func TestInspectJSON(t *testing.T) {
 	want, err := json.MarshalIndent(ws, "", "  ")
 	require.NoError(t, err)
 	assert.Equal(t, string(want)+"\n", out.String())
+	assert.Contains(t, out.String(), `"hooks": {
+    "on_create": [
+      "true"
+    ],
+    "env": {
+      "PATH": "$HOME/.local/bin:$PATH"
+    },
+    "workdir": "~/app"
+  }`)
 }
 
 func TestLogsFollow(t *testing.T) {

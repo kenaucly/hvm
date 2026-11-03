@@ -495,7 +495,8 @@ hooks:
     - cd ~/app && poetry install
   on_start:                     # after every boot, after on_create and on_data_create
     - ~/app/scripts/warm-cache
-  on_secrets:                   # after hvm secrets delivers to a running workspace
+  on_secrets:                   # after hvm secrets delivers to a running workspace, and at
+                                # the next start, after the others, when that one failed
     - ~/app/scripts/reload-secrets
 ```
 
@@ -540,7 +541,8 @@ hooks:
 A hook command's environment is built in the order "Start, exec and ssh"
 gives: the agent's base, the image's `ENV` and the YAML's `env`, the
 exported secrets, then the `hooks.env` entries in name order, then
-`HVM_HOOK`, a later entry replacing an earlier one of its name. Each
+`HVM_HOOK`, a later entry replacing an earlier one of its name; `HVM_HOOK`
+comes after the hook's entries, so a `hooks.env` value cannot expand it. Each
 `hooks.env` value is expanded in the guest as the command starts, `$NAME`
 and `${NAME}` against the environment built so far, the earlier
 `hooks.env` entries included, so the `$PATH` above is the one the image
