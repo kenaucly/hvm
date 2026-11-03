@@ -35,6 +35,11 @@ func TestPlan(t *testing.T) {
 			require.NoError(t, f.st.UpdateSpec(ctx, row.ID, SpecUpdateOf(row)))
 		}
 	}
+	// secretsPending sets the row's secrets_pending flag, as a delivery that
+	// failed leaves it.
+	secretsPending := func(t *testing.T, f *fixture, row store.Workspace) {
+		require.NoError(t, f.st.SetSecretsPending(ctx, row.ID, true))
+	}
 	// defaultDNS points the manager at an hvmd run with --default-dns
 	// 10.0.0.2, demo's row keeping the 1.1.1.1 it was created with.
 	defaultDNS := func(t *testing.T, f *fixture, _ store.Workspace) {
@@ -79,6 +84,10 @@ func TestPlan(t *testing.T) {
 			want: []api.PlanStep{{Op: "secrets", Reason: "none declared, 2 stored"}}},
 		{name: "stopped, two stored, none declared", stored: two,
 			want: []api.PlanStep{{Op: "secrets", Reason: "none declared, 2 stored"}, start}},
+		{name: "running, none stored, secrets pending", state: store.StateRunning, setup: secretsPending,
+			want: []api.PlanStep{{Op: "secrets", Reason: "none declared, delivery pending"}}},
+		{name: "running, two stored, secrets pending", state: store.StateRunning, stored: two, setup: secretsPending,
+			want: []api.PlanStep{{Op: "secrets", Reason: "none declared, 2 stored"}}},
 		{name: "two stored, none declared, context changed", state: store.StateRunning, stored: two, digest: "E",
 			want: []api.PlanStep{{Op: "stop", Reason: "workspace is running"}, {Op: "rebuild", Reason: "build context changed"}, start}},
 		{name: "running with secrets", state: store.StateRunning,

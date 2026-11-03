@@ -40,8 +40,11 @@ import (
 // change is left as it is. When no create or rebuild carries them, the
 // secrets step is planned with the reason "N declared" when the spec declares
 // any, and "none declared, N stored" when it declares none and the workspace
-// stores N rows, which the step clears. Start is planned unless req.NoStart
-// when the workspace is stopped now or a stop is planned.
+// stores N rows, which the step clears, else "none declared, delivery
+// pending" when the workspace stores none and its secrets_pending flag is
+// set, so an apply whose clearing failed at delivery or in on_secrets
+// retries it. Start is planned unless req.NoStart when the workspace is
+// stopped now or a stop is planned.
 //
 // A workspace in a transient state fails with ErrState; an invalid spec, a
 // spec naming another workspace and a shrink of either disk with an error
@@ -134,6 +137,8 @@ func (m *Manager) Plan(ctx context.Context, ownerUID int, name string, req api.P
 		}
 		if len(rows) > 0 {
 			steps = append(steps, api.PlanStep{Op: "secrets", Reason: "none declared, " + strconv.Itoa(len(rows)) + " stored"})
+		} else if w.SecretsPending {
+			steps = append(steps, api.PlanStep{Op: "secrets", Reason: "none declared, delivery pending"})
 		}
 	}
 	if stopped && !req.NoStart {
