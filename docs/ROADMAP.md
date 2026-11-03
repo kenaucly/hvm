@@ -790,6 +790,10 @@ Deferred to later:
   across every `hvm apply` step. See 7f below.
 - `hvm validate`, `hvm init`, presets and a Dockerfile lint. See 7f
   below.
+- A secrets step when the runtime list becomes empty: a YAML whose
+  secrets are all `build_only`, or that drops its last secret, plans none,
+  so the stored rows stay until a rebuild or `hvm secrets`. A 7f
+  candidate.
 - A cache for the steps that mount a secret; feeding the ssh mounts from
   the in-guest keyring rather than from the secret's value, since the
   build runs on the host.

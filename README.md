@@ -990,6 +990,11 @@ cp -r skills/hvm path/to/project/.claude/skills/hvm   # from a clone, for one pr
   resolve on every build: its source has to be present wherever
   `hvm apply`, `hvm create` or `hvm rebuild` runs, and `hvm secrets`
   resolves it too, though it sends nothing of it.
+- When every secret left in `hvm.yaml` is `build_only`, or the YAML drops
+  its last secret, `hvm apply` plans no secrets step, so a runtime secret
+  hvmd already stores stays stored and delivered at every start until a
+  rebuild, or an explicit `hvm secrets -f hvm.yaml`, which sends the empty
+  runtime list and removes it.
 - A suspend whose freeze does not answer within 60 s is abandoned with the
   workspace running; a thaw that does not reach the agent either can leave
   the data mount frozen until `hvm stop` then `hvm start`, or a retried
