@@ -800,6 +800,23 @@ Deferred to later:
 - Hooks as another user or with a pty, `hvm cp`, persisted paths instead
   of a whole data mount, the Windows context client, the OpenAPI document.
 
+Deferred from the 7d final review, all judged minor:
+
+- A rebuild leaves `secrets_pending` as it was, so after a failed
+  `on_secrets` an apply that rebuilds runs the hook once more at its next
+  `secrets` step, for a set the rebuild already delivered.
+- A delivery refused by an old agent in `SetSecrets` does not record the
+  agent's protocol the way a refused start does, so a pre-7d workspace left
+  running across the upgrade needs a stop and a refused start before
+  `agent outdated` is planned.
+- `hvm secrets` on a stopped workspace with the flag set prints `updated`
+  for an equal set, by design.
+- `store.SpecUpdate.AgentProtocol` is a plain int where 0 clears, so a
+  future writer that omits it resets the column; a `*int` would be safer.
+- The plan runs the `secrets` step before `start` on a stopped workspace,
+  so a fixed `on_secrets` runs at the second apply, the pending flag making
+  that apply correct.
+
 ### 7f: validate, init, presets and lint
 
 Not started; no spec yet. The scope, from the 7d spec's out-of-scope list
@@ -812,6 +829,8 @@ and the items 7e moved out:
   workspace rebuilds once.
 - One lock held across every `hvm apply` step, which needs a lease or an
   apply route in hvmd.
+- The minors deferred from the 7d final review, listed at the end of the
+  7d section above.
 
 It waits because none of it closes a gap in what shipped: 7e gave
 `hvm exec` and hooks the workspace's own keys, so a relay would add only

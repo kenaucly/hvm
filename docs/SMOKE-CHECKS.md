@@ -445,7 +445,8 @@ never changes. The README is the user manual.
     `hvm ssh demo -- 'bash -l -c "SSH_AUTH_SOCK=\$SSH_AUTH_SOCK_FORWARDED ssh-add -l"'`
     lists the laptop's key; `hvm ssh demo -- ssh-add -l`, a non-login
     shell, lists the laptop's key.
-77. `hvm exec demo -- sh -c 'apt-get update -qq && apt-get install -y -qq tmux >/dev/null'`,
+77. With an ssh agent holding a key where `hvm` runs,
+    `hvm exec demo -- sh -c 'apt-get update -qq && apt-get install -y -qq tmux >/dev/null'`,
     then
     `hvm ssh demo -- 'bash -l -c "tmux new -d -s keep \"while sleep 2; do ssh-add -l >> /tmp/keep.log 2>&1; done\""'`
     and

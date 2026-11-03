@@ -28,11 +28,11 @@ import (
 // workspace has none. The hooks are cs's, and on_create is pending again for
 // the new root disk, written in the same UpdateSpec as the spec. The row
 // records the digest of buildCtx with cs's Dockerfile and wire.Protocol as
-// its agent protocol; a failed build keeps the old ones. A workspace that
-// has no data disk after the rebuild loses a data.ext4 left in its directory
-// before the build, an orphan the row does not name; the removal is logged,
-// and a failed one fails the rebuild as "remove orphan data disk: <error>"
-// before anything is built.
+// its agent protocol; a failed build keeps the old ones. A workspace whose
+// row names no data disk before the rebuild loses a data.ext4 left in its
+// directory before the build, an orphan the row does not name; the removal
+// is logged, and a failed one fails the rebuild as
+// "remove orphan data disk: <error>" before anything is built.
 //
 // A suspended workspace fails with ErrState as "workspace is suspended; run
 // hvm stop first", a workspace in any other state with ErrState; one whose

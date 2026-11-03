@@ -738,9 +738,11 @@ BuildKit serves the key through an agent at `SSH_AUTH_SOCK`, so `git` and
 that is not a private key fails the build with
 `failed to parse DEPLOY_KEY: ssh: no key found` in the build output, and a
 mount with `required=true` and no secret of that id, as an optional one
-that was skipped, fails it with `unset ssh forward key DEPLOY_KEY`. A
-rotated key makes `hvm apply` plan `rebuild: build secret changed`, as a
-mounted secret does.
+that was skipped, fails it with `unset ssh forward key DEPLOY_KEY`. A key
+under a passphrase fails the build too, since buildx's ssh provider has no
+terminal to ask on: decrypt a copy with `ssh-keygen -p -f COPY` and point
+`file:` at it, as for `ssh_key` above. A rotated key makes `hvm apply` plan
+`rebuild: build secret changed`, as a mounted secret does.
 
 `build_only: true`, as on the key above, keeps a secret's value in the
 build: hvmd passes it to the Dockerfile build and to nothing else. It is

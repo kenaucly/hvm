@@ -629,11 +629,11 @@ func TestSetSecretsHookTimesOut(t *testing.T) {
 	f := newFixture(t)
 	a := newHookAgent(t, map[string]hookScript{"sleep 300": {hang: true}})
 	f.withAgent(t, a.Server)
-	w := f.createWithHooks(t, 1000, "demo", api.Hooks{Timeout: "200ms", OnSecrets: []string{"sleep 300"}})
+	w := f.createWithHooks(t, 1000, "demo", api.Hooks{Timeout: "1s", OnSecrets: []string{"sleep 300"}})
 	_, _, err := f.startLogged(t, 1000, "demo")
 	require.NoError(t, err)
 	_, _, err = f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "TOKEN", Value: []byte("t1")}}, io.Discard)
-	require.EqualError(t, err, "on_secrets 1/1: timed out after 200ms; secrets delivered")
+	require.EqualError(t, err, "on_secrets 1/1: timed out after 1s; secrets delivered")
 	assert.ErrorIs(t, err, ErrHook)
 	assert.True(t, storeRow(t, f, w.ID).SecretsPending)
 	select {

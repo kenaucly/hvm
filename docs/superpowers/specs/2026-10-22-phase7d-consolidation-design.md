@@ -169,7 +169,10 @@ change for `hvm resize`, `hvm rebuild` and `hvm apply`.
   when non-nil in the same statement. `Rebuild` sets it to true and
   `Restore` to the snapshot's value in their single `UpdateSpec`, and the
   separate `SetCreatePending` calls there go; `runHooks` keeps its own
-  `SetCreatePending(false)`.
+  `SetCreatePending(false)`. Amended in 7d: `Restore`'s single
+  `UpdateSpec` is the reserving write before the disk copy, so a failed
+  copy's write-back also restores the row's own `create_pending`, which the
+  separate `SetCreatePending` after the copy used to leave untouched.
 
 ## Agent protocol (`store`, `manager`, `api`)
 
