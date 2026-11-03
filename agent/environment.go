@@ -32,8 +32,11 @@ type Environment interface {
 }
 
 // OSEnvironment is the real Environment over an os.Root on /: its zero
-// value is real; the fields replace parts of it in tests.
+// value is real; the unexported fields replace parts of it in tests.
 type OSEnvironment struct {
+	// Identity names the workspace for HVM_WORKSPACE in the base the YAML's
+	// entries expand against; nil means no name, so it expands to "".
+	Identity Identifier
 	// root is the tree holding etc, "" meaning /.
 	root string
 	// lookup resolves the user the YAML's entries expand for.
@@ -41,7 +44,8 @@ type OSEnvironment struct {
 }
 
 // Write merges imageEnv and env with MergeEnv against the base an exec of
-// user starts from, PATH, HOME, USER and LANG, then writes etc/hvm/env as
+// user starts from, PATH, HOME, USER, LANG and HVM_WORKSPACE, the last
+// Identity's Hostname, which Serve has applied by then, then writes etc/hvm/env as
 // one EnvLine per merged entry and etc/hvm/workdir as workdir and a
 // newline, root-owned with mode 0644 in a directory of mode 0755, through
 // storage.WriteFile, which replaces whatever is there. An empty merge
@@ -61,7 +65,11 @@ func (o *OSEnvironment) Write(name string, imageEnv, env []string, workdir strin
 		if err != nil {
 			return err
 		}
-		base = []string{"PATH=" + commandPath, "HOME=" + u.HomeDir, "USER=" + u.Username, "LANG=C.UTF-8"}
+		var hostname string
+		if o.Identity != nil {
+			hostname = o.Identity.Hostname()
+		}
+		base = []string{"PATH=" + commandPath, "HOME=" + u.HomeDir, "USER=" + u.Username, "LANG=C.UTF-8", "HVM_WORKSPACE=" + hostname}
 	}
 	merged := MergeEnv(base, imageEnv, env)
 

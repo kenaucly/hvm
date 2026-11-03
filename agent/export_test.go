@@ -82,8 +82,9 @@ func WithKeyringLog(k *Keyring, log *slog.Logger) *Keyring {
 	return k
 }
 
-// NewOSEnvironment returns an OSEnvironment over root using lookup in place
-// of the real user lookup; nil keeps the real one.
-func NewOSEnvironment(root string, lookup func(name string) (*user.User, error)) *OSEnvironment {
-	return &OSEnvironment{root: root, lookup: lookup}
+// NewOSEnvironment returns an OSEnvironment over root naming the workspace
+// through idf, using lookup in place of the real user lookup; nil keeps the
+// real one.
+func NewOSEnvironment(root string, idf Identifier, lookup func(name string) (*user.User, error)) *OSEnvironment {
+	return &OSEnvironment{Identity: idf, root: root, lookup: lookup}
 }

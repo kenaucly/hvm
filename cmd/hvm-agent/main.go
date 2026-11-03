@@ -54,10 +54,11 @@ func run() error {
 	}
 
 	// One Identifier applies the identity at Setup and names the workspace
-	// in exec sessions, so HVM_WORKSPACE follows a rename.
+	// in exec sessions and in the environment's expansion, so
+	// HVM_WORKSPACE follows a rename.
 	idf := &agent.OSIdentifier{}
 	slog.Info("listening", "port", wire.Port, "version", version)
-	return serve(ctx, l, agent.ExecRunner{Identity: idf}, agent.LabelMounter{}, agent.RunSecrets{}, agent.FSFreezer{}, idf, &agent.OSEnvironment{}, slog.Default())
+	return serve(ctx, l, agent.ExecRunner{Identity: idf}, agent.LabelMounter{}, agent.RunSecrets{}, agent.FSFreezer{}, idf, &agent.OSEnvironment{Identity: idf}, slog.Default())
 }
 
 // acceptor is what serve takes connections from: the vsock listener, or a
