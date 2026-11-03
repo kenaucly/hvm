@@ -30,8 +30,9 @@ iterate with `hvm exec`; after editing `hvm.yaml` or the Dockerfile, run
    `hvm: apply stopped at STEP; run hvm apply again to continue`, exit 1;
    fix the cause and run `hvm apply` again, which plans from where the
    workspace is. A second run with nothing edited plans
-   `no changes for NAME` for a YAML without secrets, and
-   `  secrets: N declared` alone for one that declares secrets, whose step
+   `no changes for NAME` for a YAML without runtime secrets, and
+   `  secrets: N declared` alone for one that declares secrets other than
+   `build_only` ones, whose step
    prints `secrets of NAME unchanged`. On a workspace created before this
    release, or restored from a snapshot taken before it, the first
    `hvm apply` plans `rebuild: image unknown` and rebuilds, so run
