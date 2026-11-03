@@ -34,7 +34,11 @@ sudo scripts/install.sh             # build, install and (re)start hvmd; re-run 
 
 [docs/INSTALL.md](docs/INSTALL.md) is the installation manual: host
 requirements, the release archives, daemon flags and per-user quotas, what
-HVM puts on the host, upgrading, uninstalling and troubleshooting.
+HVM puts on the host, upgrading, uninstalling and troubleshooting. A
+workspace whose `hvm.yaml` names no resolvers gets hvmd's `--default-dns`,
+`1.1.1.1` unless the host's administrator gives another list, written
+without spaces, as `--default-dns 10.0.0.2,10.0.0.3` for a host behind
+corporate resolvers.
 
 ## Quick start
 
@@ -67,7 +71,7 @@ hvm resize -f hvm.yaml                   # stopped workspace: resources and disk
 hvm secrets -f hvm.yaml                  # resolve the YAML's secrets here and store them; a running workspace gets them at once
 hvm secrets --check -f hvm.yaml          # resolve each secret here and report ok or missing, no values, nothing sent
 hvm ls                                   # NAME STATE ADDRESS VCPUS MEMORY DISK
-hvm inspect demo                         # one workspace as JSON, last_error, create_pending, context_digest and agent_protocol included
+hvm inspect demo                         # one workspace as JSON, last_error, create_pending, data_create_pending, env, image_env, context_digest and agent_protocol included
 hvm start demo                           # boot, or resume a suspended workspace, then run its hooks
 hvm stop demo                            # --grace 10s before it is killed; discards a suspended workspace's snapshot
 hvm suspend demo                         # snapshot memory and state to disk and free them; hvm start resumes
@@ -79,7 +83,7 @@ hvm restore demo clean                   # stopped workspace: its disks replaced
 hvm rm demo                              # --force stops it first
 hvm logs -f demo                         # the serial console; Ctrl-C to leave
 hvm exec demo -- id                      # run a command in the guest; exit code is the command's
-hvm exec --user nobody demo -- id        # as another guest user; --workdir DIR sets the directory
+hvm exec --user nobody demo -- id        # as another guest user; --workdir DIR sets the directory over the configured workdir
 hvm exec demo -- cat < file              # stdin is forwarded when it is not a terminal; --stdin forces it
 hvm exec -t demo -- bash                 # an interactive shell; -t gives the command a terminal
 hvm ssh demo                             # log in as the image's USER through the guest's sshd, your ssh agent forwarded; -- passes ssh arguments, -- -a turns forwarding off
@@ -131,10 +135,11 @@ The steps come in this order, each only when it is needed:
 - `create: no such workspace`, then `start` and nothing else, since a
   create carries the whole YAML.
 - `stop`, with `workspace is running` or `workspace is suspended`, before
-  a rebuild or a resize, or when `on_create` has yet to succeed, so the
-  start after it runs `on_create` again; `on_create pending` is the reason
-  when that is all a running workspace needs. A suspended workspace loses
-  its memory state, as with `hvm stop`.
+  a rebuild or a resize, or when `on_create` or `on_data_create` has yet
+  to succeed, so the start after it runs the hook again;
+  `on_create pending` or `on_data_create pending` is the reason when that
+  is all a running workspace needs, `on_create` named when both are. A
+  suspended workspace loses its memory state, as with `hvm stop`.
 - `rebuild`, with the first reason that holds: `image unknown`, for a
   workspace built before apply existed, which has no recorded digest;
   `agent outdated`, when the workspace was built with a guest agent of
@@ -147,9 +152,12 @@ The steps come in this order, each only when it is needed:
   rebuild carries the whole YAML and the secrets, so a plan with one has
   no resize and no secrets step.
 - `resize`, naming what changed in the order `vcpus`, `memory_mib`,
-  `disk_gib`, `data.size_gib`, `data.mount`, `dns` and `hooks`, the sizes
-  and the mount with both values, as in
-  `resize: memory_mib 2048 to 4096, disk_gib 10 to 20`.
+  `disk_gib`, `data.size_gib`, `data.mount`, `dns`, `hooks`, `env` and
+  `workdir`, the sizes and the mount with both values, as in
+  `resize: memory_mib 2048 to 4096, disk_gib 10 to 20`. `dns` compares
+  the resolvers hvmd fills in, so after the host's administrator changes
+  `--default-dns`, every workspace whose YAML names no `dns` plans
+  `resize: dns` at its next apply.
 - `secrets: N declared` whenever the YAML declares secrets other than
   `build_only` ones, which N does not count, and no create or rebuild is
   planned. The plan never sees a value, so the step always runs; values the
@@ -201,7 +209,8 @@ lost; Ctrl-C exits 130 silently, the step under way handling it as its
 command does. The workspace is left as that command leaves it, and running
 `hvm apply` again plans from where it stands and carries on: after a failed
 `on_create`, the workspace running with `on_create` pending, the next apply
-plans `stop: on_create pending` and a `start` that runs it again.
+plans `stop: on_create pending` and a `start` that runs it again, and after
+a failed `on_data_create`, `stop: on_data_create pending`.
 
 Apply takes the workspace's lock for one step at a time, as separate
 commands would, so another command can slip in between two steps; the
@@ -222,7 +231,8 @@ has no plan route.
 `hvm.yaml` names the workspace and may set `build.context` (default `.`,
 relative to the YAML), `build.dockerfile` (default `Dockerfile.hvm`),
 `resources` (2 vCPUs, 2048 MiB, 10 GiB root disk by default), `network.dns`
-(`1.1.1.1`), `data`, `hooks` and `secrets`, the last three described below.
+(the host's default, `1.1.1.1` unless hvmd runs with `--default-dns`),
+`data`, `env`, `workdir`, `hooks` and `secrets`, described below.
 A name is 1 to 31 lower-case letters, digits and `-`, starting with a
 letter, unique per user. The build context is packed on the machine running
 `hvm` and honours `.dockerignore`. It never includes the `hvm.yaml` that
@@ -231,22 +241,54 @@ letter, unique per user. The build context is packed on the machine running
 never changes the build context's digest, though a change such as adding
 `data` still plans a rebuild; another `hvm.yaml` in the context, beside a
 YAML of another name given to `-f`, is packed like any file. An unknown
-key is an error. `hooks` maps `on_create`, `on_start` and
-`on_secrets` each to a list of shell commands, at most 64 a hook and 4096
-bytes a command, and `timeout` to a limit for each command; "Hooks"
-below says when each runs.
+key is an error. `hooks` maps `on_create`, `on_data_create`, `on_start`
+and `on_secrets` each to a list of shell commands, at most 64 a hook and
+4096 bytes a command, and `timeout` to a limit for each command;
+`on_data_create` needs a `data` key, refused without one as
+`hvm.yaml: hooks.on_data_create: needs a data disk`. "Hooks" below says
+when each runs.
+
+`env` maps variable names to strings that hooks, `hvm exec` and login
+shells get on top of the image's `ENV`: at most 64 entries, a name of
+letters, digits and `_` not starting with a digit, a value of at most 4096
+bytes. `HOME`, `USER`, `HVM_WORKSPACE`, `HVM_HOOK`, `SSH_AUTH_SOCK` and
+`SSH_AUTH_SOCK_FORWARDED` are reserved, since the agent sets them, while
+`PATH`, `LANG` and `TERM` may be set. `$NAME` and `${NAME}` in a value
+expand in the guest at every start, against `PATH`, `HOME`, `USER`, `LANG`
+and `HVM_WORKSPACE` of the default user, the image's `ENV` entries and the
+YAML's entries before it in name order; an unknown name expands to
+nothing, and a `~` is kept as it is, so `$HOME` is the way to name the
+home. `workdir` is where hooks and `hvm exec` start, in place of the
+image's `WORKDIR`: an absolute, clean path, or one starting with `~/` for a
+directory under the home of the user a command runs as. `~/` alone is
+refused, so the home itself is given as its absolute path. A refused entry
+reads as `hvm.yaml: env.HOME: name is reserved`,
+`env.NAME: name must match [A-Za-z_][A-Za-z0-9_]*`,
+`env.X: value is longer than 4096 bytes`,
+`env: 65 entries is over the limit of 64` or
+`workdir: must be an absolute path or start with ~/`. Both keys apply
+without a build, through `hvm resize` or `hvm apply`; "Start, exec and
+ssh" says how commands see them. `env` is not for secrets: the guest
+writes it to `/etc/hvm/env`, which every user in the guest can read, and
+`hvm inspect` prints it; a value that must stay private belongs in
+`secrets`.
 
 `Dockerfile.hvm` is a plain Dockerfile `FROM` a Debian, Ubuntu, AlmaLinux,
 Rocky Linux, RHEL or CentOS Stream 9 image. Once it has built, HVM reads the
 image's `/etc/os-release`, writes `family: debian` or `family: rhel` to the
 build log, and adds its provisioning layer: systemd as init, the guest
 agent, an sshd listening on loopback only with the owner's key and the
-workspace's host key, and the `profile.d` snippet that exports secrets to
-login shells. Services enabled in the image start at every boot, as on any
-systemd host. The image's `USER`, a name or a uid that exists in the image,
-is the workspace's default user: `hvm ssh` and `hvm exec` run as it and it
-owns the secrets; without one, root. An image from another distribution
-fails the create after the Dockerfile has built, with
+workspace's host key, and the `profile.d` snippets that give login shells
+the environment and the exported secrets. Services enabled in the image
+start at every boot, as on any systemd host; `CMD` and `ENTRYPOINT` are
+ignored. HVM also reads the image's `ENV` and `WORKDIR` once the Dockerfile
+has built, which `hvm inspect` shows as `image_env` and `image_workdir`:
+hooks and `hvm exec` get both, and login shells the `ENV`; a change to
+either takes a rebuild, which `hvm apply` plans from the Dockerfile. The
+image's `USER`, a name or a uid that exists in the image, is the workspace's
+default user: `hvm ssh` and `hvm exec` run as it and it owns the secrets;
+without one, root. An image from another distribution fails the create after
+the Dockerfile has built, with
 `unsupported base image: alpine; supported families: debian, rhel`.
 
 The first workspace gets `172.16.0.2/30` with the host at `172.16.0.1`, the
@@ -272,10 +314,23 @@ which runs once the disk is mounted; a service that needs it must wait for
 it, as with
 `ExecStartPre=sh -c 'until mountpoint -q /home; do sleep 1; done'`.
 
+Setup of what lives on the disk, a clone or a dependency install under
+`/home`, belongs in `hooks.on_data_create`, which runs once per data disk,
+at the first start after hvmd makes the disk: at `hvm create` with a
+`data` key, at the rebuild that adds `data`, and at a rebuild that
+recreates a missing `data.ext4`. It never runs for a disk that already
+exists, so adding the hook to the YAML of a workspace that has a disk
+plans a hooks change and nothing more; to run it again, drop the disk with
+`hvm rebuild --drop-data` from a copy of the YAML without `data` and the
+hook, which needs the key, then `hvm apply` the full YAML, which makes a
+fresh disk. "Hooks" says how it runs.
+
 `hvm rebuild` applies every change in the YAML to the stopped workspace the
 YAML names and streams its build; `hvm resize` applies the vCPUs, memory,
-DNS, mount, disk sizes and hooks without a build, in seconds. Only a
-rebuild makes `on_create` pending again, as it gives a fresh root disk.
+DNS, mount, disk sizes, hooks, `env` and `workdir` without a build, in
+seconds. Only a rebuild makes `on_create` pending again, as it gives a
+fresh root disk, and `on_data_create` becomes pending only when hvmd
+makes a data disk.
 Adding `data` to an existing workspace takes a rebuild, and shrinking a
 disk is refused. Neither starts the workspace; `hvm apply` picks the one
 the change needs and starts it. `hvm ls` shows DISK as `10+20 GiB` for a
@@ -313,30 +368,69 @@ the workspace stops, or when hvmd restarts, ends with
 `connection to guest lost` and exit 125, and the agent terminates the
 command.
 
-`hvm ssh` logs into a running workspace with the system `ssh`, which must
-be on PATH, through `hvm dial-guest` as its `ProxyCommand`: the guest's
-sshd is reached through the agent, never over the network. The first run
-fetches the owner's key from hvmd into `~/.config/hvm/ssh/<context>/`, and
-every run rewrites the workspace's line in `~/.config/hvm/ssh/known_hosts`,
-so a re-created workspace just works and ssh never asks whether to trust a
-host. The login user is `--user`, else the context's `user`, else the
-image's `USER`, else root. The exit code is ssh's, 255 on a connection
+Every `hvm exec` and every hook command gets its environment in this
+order, a later entry replacing an earlier one of the same name: `PATH`
+as the agent's `/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`,
+`HOME`, `USER`, `LANG=C.UTF-8` and `HVM_WORKSPACE`, for the user it runs
+as; the image's `ENV` entries, then the YAML's `env` entries in name
+order, which the agent writes to `/etc/hvm/env` at every start, a YAML
+name replacing the image's entry of that name; the exported secrets, for
+root and the default user; then `HVM_HOOK` for a hook and `TERM` under
+`-t`. A bare command name is looked up along the `PATH` that results, so a
+tool the Dockerfile puts on its `ENV PATH` runs by name. The YAML's values
+are expanded once, for the default user, so another user sees the default
+user's `$HOME` in them. A tool installed under `~/.local/bin` by a hook,
+as `pip install --user` and the poetry installer do, runs by name once the
+YAML says
+
+```yaml
+env:
+  PATH: $HOME/.local/bin:$PATH
+```
+
+the `$PATH` there being the image's. A `~` in a value is kept as it is,
+and the agent skips a `PATH` entry that is not absolute, so write `$HOME`.
+
+The working directory is `--workdir` when given, which must exist;
+otherwise the YAML's `workdir`, else the image's `WORKDIR`, which the
+agent writes to `/etc/hvm/workdir`, `~/` resolved against the home of the
+user the command runs as, when it is a directory; otherwise that user's
+home, else `/`. A configured directory that does not exist yet, as a
+`workdir: ~/app` that an `on_data_create` clone makes, falls back to the
+home without failing the command, the agent writing a warning that names
+it to its own log, in the guest's journal:
+`journalctl -u hvm-agent` in the guest shows it. Each command reads both
+files afresh, so the hook command after the clone already starts in
+`~/app`.
+
+`hvm ssh` logs into a running workspace with the system `ssh`, which must be
+on PATH, through `hvm dial-guest` as its `ProxyCommand`: the guest's sshd is
+reached through the agent, never over the network. The first run fetches the
+owner's key from hvmd into `~/.config/hvm/ssh/<context>/`, and every run
+rewrites the workspace's line in `~/.config/hvm/ssh/known_hosts`, so a
+re-created workspace just works and ssh never asks whether to trust a host.
+The login user is `--user`, else the context's `user`, else the image's
+`USER`, else root. A login lands in the user's home directory, as any ssh
+login does, whatever the `workdir`. A login shell sources `/etc/hvm/env`
+through `/etc/profile.d/hvm-env.sh`, before the exported secrets, so it gets
+the image's `ENV` and the YAML's `env`, and its `PATH` becomes the image's
+when the image sets one; a non-login shell, as `hvm ssh demo -- cmd` runs,
+gets them through `bash -l`. The exit code is ssh's, 255 on a connection
 failure. Arguments after `--` go to ssh. Your ssh agent is forwarded into
 the guest by default, as `-o ForwardAgent=yes`, so `git` and `ssh` there use
 the keys of the machine running `hvm`; it also means any process in the
-guest, code an agent runs there included, can sign with those keys while
-the session is open. `hvm ssh NAME -- -a` turns forwarding off for one
-session, and with no agent running ssh forwards nothing and says nothing.
-A process started from an `hvm ssh` login inherits that session's
-forwarded socket, which sshd removes when the laptop sleeps and the
-session dies, so a long-running process such as an AI agent goes keyless.
-A secret flagged `ssh_key: true` gives the workspace an agent of its own
-that such a process keeps; see "Secrets".
-`hvm ssh-config [NAME...]` prints a `~/.ssh/config` stanza for the alias
-`NAME.<context>.hvm` of each named workspace, or of every one, with
-absolute paths and the context pinned, so the stanza works from an editor
-whatever its environment; its `ForwardAgent yes` line forwards the agent
-the same way, and removing the line turns it off.
+guest, code an agent runs there included, can sign with those keys while the
+session is open. `hvm ssh NAME -- -a` turns forwarding off for one session,
+and with no agent running ssh forwards nothing and says nothing. A process
+started from an `hvm ssh` login inherits that session's forwarded socket,
+which sshd removes when the laptop sleeps and the session dies, so a
+long-running process such as an AI agent goes keyless. A secret flagged
+`ssh_key: true` gives the workspace an agent of its own that such a process
+keeps; see "Secrets". `hvm ssh-config [NAME...]` prints a `~/.ssh/config`
+stanza for the alias `NAME.<context>.hvm` of each named workspace, or of
+every one, with absolute paths and the context pinned, so the stanza works
+from an editor whatever its environment; its `ForwardAgent yes` line
+forwards the agent the same way, and removing the line turns it off.
 
 `hvm forward demo 8080:3000` runs `ssh -N` through the same path, so the
 laptop's `127.0.0.1:8080` reaches the guest's `127.0.0.1:3000` until
@@ -377,42 +471,61 @@ life:
 hooks:
   timeout: 10m                  # each command's limit; absent means none
   on_create:                    # once per root disk: after create and after each rebuild
+    - curl -fsSL https://github.com/acme/app/raw/main/install-tools | sh
+  on_data_create:               # once per data disk: the first start after hvmd makes it
     - GIT_SSH_COMMAND='ssh -o StrictHostKeyChecking=accept-new' git clone git@github.com:acme/app ~/app
-    - cd ~/app && make deps
-  on_start:                     # after every boot, after on_create
+    - cd ~/app && poetry install
+  on_start:                     # after every boot, after on_create and on_data_create
     - ~/app/scripts/warm-cache
   on_secrets:                   # after hvm secrets delivers to a running workspace
     - ~/app/scripts/reload-secrets
 ```
 
+`on_create` holds the setup of the root disk, which every rebuild replaces,
+and `on_data_create` the setup of what lives on the data disk, which a
+rebuild keeps, so a checkout and its dependencies under `/home` are made
+once rather than guarded with `[ -d ~/app ] ||` at every rebuild. Here the
+default user is `dev`, whose home is on the data disk, and `poetry` comes
+with the image; one that a hook installs under `~/.local/bin` runs by name
+through the `env` entry "Start, exec and ssh" shows.
+
 Each entry is one command, run as `/bin/sh -c COMMAND` as the default user
-in its home directory, without a terminal and with stdin closed. It gets
-the environment `hvm exec` gives the default user, the exported secrets
-included, and with them the in-guest ssh agent when the workspace holds a
-key flagged `ssh_key`, plus `HVM_HOOK` set to the hook's name. A hook holds
-at most 64 commands of at most 4096 bytes each, and an empty list is the
-same as no key; longer setup belongs in a script the Dockerfile copies in,
-named by one entry. A hook has no terminal and never the laptop's ssh
-agent, so the clone above reads the key the `git_ssh_key` entry of
-"Secrets" copies to `~/.ssh/id_ed25519`, or signs through the in-guest
-agent when the entry says `ssh_key: true`, and accepts GitHub's host key
-itself, as there is no one to confirm it.
+in the working directory `hvm exec` would pick, the `workdir` or the image's
+`WORKDIR`, else the home directory, without a terminal and with stdin
+closed. It gets the environment `hvm exec` gives the default user, the
+image's `ENV`, the YAML's `env` and the exported secrets included, and with
+them the in-guest ssh agent when the workspace holds a key flagged
+`ssh_key`, plus `HVM_HOOK` set to the hook's name. A hook holds at most 64
+commands of at most 4096 bytes each, and an empty list is the same as no
+key; longer setup belongs in a script the Dockerfile copies in, named by one
+entry. A hook has no terminal and never the laptop's ssh agent, so the clone
+above reads the key the `git_ssh_key` entry of "Secrets" copies to
+`~/.ssh/id_ed25519`, or signs through the in-guest agent when the entry says
+`ssh_key: true`, and accepts GitHub's host key itself, as there is no one to
+confirm it.
 
 `hvm start` runs the hooks once the boot is done, the data disk mounted,
-the secrets written and sshd answering: `on_create` when it is pending,
-then `on_start`. `on_create` is pending from `hvm create`, and again from
-each `hvm rebuild` since the root disk is fresh, until a start has run all
-of its commands with exit status 0; a clone or a restore takes the
-snapshot's `hooks` and whether `on_create` was pending. A resume runs a
-pending `on_create` only, never `on_start`, since what it started is still
+the secrets written and sshd answering, in this order: `on_create` when it
+is pending, then `on_data_create` when it is pending, then `on_start`.
+`on_create` is pending from `hvm create`, and again from each
+`hvm rebuild` since the root disk is fresh, until a start has run all of
+its commands with exit status 0. `on_data_create` is pending from the
+moment hvmd makes a data disk, as "Data disk" lists, until a start has run
+all of its commands with exit status 0; a rebuild that keeps the disk, a
+resize and a change of the hook leave it as it is. A pending hook whose
+list has since been emptied clears at the next start without running
+anything. A clone or a restore takes the snapshot's `hooks` and whether
+each hook was pending. A resume runs a pending `on_create` and
+`on_data_create` only, never `on_start`, since what it started is still
 running. Before each command `hvm start` prints a marker line, and the
 command's output follows as it arrives; output that does not end in a
 newline gets one, so each marker starts a line of its own:
 
 ```
-hvm: on_create 1/2: GIT_SSH_COMMAND='ssh -o StrictHostKeyChecking=accept-new' git clone git@github.com:acme/app ~/app
-Cloning into '/root/app'...
-hvm: on_create 2/2: cd ~/app && make deps
+hvm: on_create 1/1: curl -fsSL https://github.com/acme/app/raw/main/install-tools | sh
+hvm: on_data_create 1/2: GIT_SSH_COMMAND='ssh -o StrictHostKeyChecking=accept-new' git clone git@github.com:acme/app ~/app
+Cloning into '/home/dev/app'...
+hvm: on_data_create 2/2: cd ~/app && poetry install
 ```
 
 `hvm start` returns after the last hook, so its exit status says whether
@@ -423,12 +536,16 @@ hook and the start with
 hvm: on_create 2/2 failed: exit status 2; workspace is running
 ```
 
-and exit 1. The boot itself succeeded, so the workspace stays `running`
-with no `last_error`, for `hvm ssh` to look at what went wrong;
-`hvm inspect` shows the `hooks` and `"create_pending": true` until
-`on_create` succeeds, and the next start, after `hvm stop` or from a
-suspend, runs it again from its first command, so write commands that can
-run twice.
+and exit 1, or for the data hook
+`hvm: on_data_create 2/2 failed: exit status 1; workspace is running`.
+The boot itself succeeded, so the workspace stays `running` with no
+`last_error`, for `hvm ssh` to look at what went wrong; `hvm inspect`
+shows the `hooks` and `"create_pending": true` until `on_create` succeeds,
+or `"data_create_pending": true` until `on_data_create` does, and the next
+start, after `hvm stop` or from a suspend, runs the failed hook again from
+its first command, so write commands that can run twice. A failed
+`on_create` ends the start before `on_data_create` runs, so a pending
+`on_data_create` stays pending too.
 
 `timeout`, a duration such as `30s`, `10m` or `1h30m`, limits each command
 of every hook. A command still running when it expires is terminated in
@@ -452,8 +569,9 @@ failure. While a hook runs the start still holds the workspace, so
 `hvm stop`, `hvm suspend`, `hvm exec`, `hvm ssh` and `hvm forward` on it
 fail with `workspace busy: demo`. If hvmd restarts during a hook, the
 command is terminated, `hvm start` fails as the connection drops, and the
-workspace stays `running`; an `on_create` cut off this way stays pending
-for the next start, and an `on_start` runs again only at the next boot.
+workspace stays `running`; an `on_create` or `on_data_create` cut off
+this way stays pending for the next start, and an `on_start` runs again
+only at the next boot.
 
 `hvm secrets` on a running workspace runs `on_secrets` once the new set is
 delivered, its output streaming before `secrets of demo updated` and
@@ -613,6 +731,21 @@ itself is replaced, never followed, while a symlinked parent directory is
 followed, so a copy given to another user lands where that user's links
 point. `optional`, `path`, `owner` and `mode` belong in `hvm.yaml` only;
 `hvm.secrets.yaml` gives sources and nothing else.
+
+A `file` source with a `path` carries a file from the laptop as it is,
+such as the laptop's verified `known_hosts` lines, so `git` and `ssh` in
+the guest, hooks included, trust the hosts the laptop trusts and a clone
+over ssh needs no `StrictHostKeyChecking=accept-new`:
+
+```yaml
+  - name: known_hosts
+    file: ~/.ssh/known_hosts
+    path: ~/.ssh/known_hosts
+```
+
+The copy is written again at every start and delivery, so a host ssh adds
+to it inside the guest is lost then; add it on the laptop and run
+`hvm secrets`.
 
 `ssh_key: true` gives the workspace an ssh agent of its own:
 
@@ -929,34 +1062,39 @@ cp -r skills/hvm path/to/project/.claude/skills/hvm   # from a clone, for one pr
   `hvm start` refuses an older workspace with
   `agent: protocol N not supported; run hvm rebuild`; one that was running
   stays `running`, with every exec, ssh and forward refused with
-  `guest unreachable: protocol N not supported; run hvm rebuild` and
-  suspend and snapshot with `freeze: protocol N ...`, until it is stopped,
-  rebuilt and started. A
-  snapshot carries the agent its source was built with, so a clone or a
-  restore from before such an upgrade needs the same rebuild. The release
-  with the in-guest ssh agent speaks protocol 9: a workspace built before
-  it, refused with `agent: protocol 8 not supported; run hvm rebuild`,
-  starts again after one `hvm rebuild`. `hvm apply` plans that rebuild as
-  `rebuild: agent outdated` from the protocol hvmd records at every create
-  and rebuild; a workspace built by a release that did not record it,
-  `"agent_protocol": 0` in `hvm inspect`, plans it only after a start has
-  refused its agent once, which records the protocol the agent announced.
+  `guest unreachable: protocol N not supported; run hvm rebuild` and suspend
+  and snapshot with `freeze: protocol N ...`, until it is stopped, rebuilt
+  and started. A snapshot carries the agent its source was built with, so a
+  clone or a restore from before such an upgrade needs the same rebuild. The
+  release with the in-guest ssh agent speaks protocol 9: a workspace built
+  before it, refused with
+  `agent: protocol 8 not supported; run hvm rebuild`, starts again after one
+  `hvm rebuild`. The release with `env`, `workdir` and the image's `ENV` and
+  `WORKDIR` speaks protocol 10, so a workspace built before it is refused
+  with `agent: protocol 9 not supported; run hvm rebuild` until rebuilt.
+  `hvm apply` plans that rebuild as `rebuild: agent outdated` from the
+  protocol hvmd records at every create and rebuild; a workspace built by a
+  release that did not record it, `"agent_protocol": 0` in `hvm inspect`,
+  plans it only after a start has refused its agent once, which records the
+  protocol the agent announced.
 - A clone shares its source's ssh host key and machine-id, and so does a
   workspace restored from another workspace's snapshot. `hvm ssh` logs in
   to both, but a service keyed on the machine-id sees them as one machine;
   a rebuild gives either a machine-id of its own.
-- The agent writes `/etc/hostname`, `/etc/hosts` and `/etc/resolv.conf` at
-  every start and secrets delivery, so a hand edit of those files in the
-  guest is undone then; DNS is set in `hvm.yaml` and applied with
-  `hvm resize`.
+- The agent writes `/etc/hostname`, `/etc/hosts`, `/etc/resolv.conf`,
+  `/etc/hvm/env` and `/etc/hvm/workdir` at every start and secrets
+  delivery, so a hand edit of those files in the guest is undone then;
+  DNS, `env` and `workdir` are set in `hvm.yaml` and applied with
+  `hvm resize` or `hvm apply`.
 - A suspended workspace's snapshot is restored only on the host that took
   it, by the same Firecracker version on the same host kernel. A resumed
   workspace's jail keeps its memory file, up to the VM's memory size of
   disk, until the next stop.
-- Hooks run as the default user only, in its home directory, without a
-  terminal, and with no time limit unless `hooks.timeout` sets one. Hooks
-  and `hvm exec` get no forwarded laptop agent, only the in-guest one when
-  a key is flagged `ssh_key`; a step that needs a laptop-only key runs
+- Hooks run as the default user only, in the workdir, else its home
+  directory, without a terminal, and with no time limit unless
+  `hooks.timeout` sets one; `env` and `workdir` are the same for every hook.
+  Hooks and `hvm exec` get no forwarded laptop agent, only the in-guest one
+  when a key is flagged `ssh_key`; a step that needs a laptop-only key runs
   through `hvm ssh demo -- CMD`.
 - A secret flagged `ssh_key` must be an unencrypted private key, OpenSSH
   or PEM; a key under a passphrase is refused, and certificates are not
@@ -1005,6 +1143,21 @@ cp -r skills/hvm path/to/project/.claude/skills/hvm   # from a clone, for one pr
   during `hvm resize`, running the same `hvm resize` again completes it; a
   YAML below the size the file reached is refused with
   `data.ext4 is 25 GiB on disk; refusing to shrink it to 22 GiB; set size_gib to at least 25`.
+- `hvm ssh` lands in the home directory, not in the `workdir` or the
+  image's `WORKDIR`, which only hooks and `hvm exec` start in; `cd` there
+  after logging in.
+- A literal `$` cannot be written in a YAML `env` value, since `$NAME` and
+  `${NAME}` expand and an unknown name expands to nothing; set such a
+  variable with `ENV` in the Dockerfile, whose entries are never expanded
+  again.
+- A change to the image's `ENV` or `WORKDIR` takes a rebuild, as any
+  Dockerfile change does, which `hvm apply` plans from the Dockerfile as
+  `rebuild: build context changed`; the YAML's `env` and `workdir` apply
+  without one.
+- `on_data_create` runs only for a disk hvmd makes, so a workspace whose
+  data disk predates the hook never runs it; `hvm rebuild --drop-data`
+  from a YAML without `data` and the hook, then `hvm apply` of the full
+  YAML, makes a fresh disk that does, losing what the old one held.
 - A successful `hvm rebuild` leaves the previous image on the host,
   untagged, until `docker image prune` removes it.
 - A numeric `USER` the image cannot resolve with `getent passwd` keeps its

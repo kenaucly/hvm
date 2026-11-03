@@ -22,6 +22,11 @@ remedy; `hvm inspect NAME` shows `last_error` for a failed start.
 | `secret NAME: key has a passphrase; decrypt it with a command source or ssh-keygen -p on a copy` | a flagged key is encrypted and is never prompted for; give the entry a `command:` source that prints the decrypted key, or run `ssh-keygen -p` on a copy and point `file:` at the copy |
 | `secret NAME: not set, skipped` (stderr, no `hvm:`) | an `optional: true` secret did not resolve; the command went on without it |
 | `hvm.yaml: hooks.on_create[1]: command is empty`, `... command is longer than 4096 bytes`, `hooks.on_start: 65 commands is over the limit of 64` | fix the hook list; an unknown hook name is the YAML decoder's `field on_stop not found in type api.Hooks` |
+| `hvm.yaml: hooks.on_data_create: needs a data disk` | the hook runs once per data disk, so it needs a `data` key; add `data: {}` or move the commands to `on_create` |
+| `hvm.yaml: env.NAME: name must match [A-Za-z_][A-Za-z0-9_]*` | an `env` name is letters, digits and `_`, not starting with a digit |
+| `hvm.yaml: env.HOME: name is reserved` | `HOME`, `USER`, `HVM_WORKSPACE`, `HVM_HOOK`, `SSH_AUTH_SOCK` and `SSH_AUTH_SOCK_FORWARDED` are the agent's; `PATH`, `LANG` and `TERM` may be set |
+| `hvm.yaml: env.X: value is longer than 4096 bytes`, `env: 65 entries is over the limit of 64` | shorten the value or the list; a long value belongs in a file the Dockerfile copies in, and a private one in `secrets` |
+| `hvm.yaml: workdir: must be an absolute path or start with ~/` | give `/abs/dir` or `~/dir`, clean, no trailing `/`; `~/` alone is refused, so the home is given as its absolute path |
 | `hvm.yaml: hooks.timeout: must be a positive duration such as 10m` | `timeout` takes a Go duration above zero, `30s`, `10m`, `1h30m`; leave it out for no limit |
 | `hvm.yaml: secrets[0]: build_only takes no export, path, owner, mode or ssh_key` | a build-only secret never reaches the guest; drop the other keys, or drop `build_only` |
 | `hvm.yaml: secrets[0].path: "etc/key" is not absolute; use /... or ~/...` | give `/abs/path` or `~/path` |
@@ -29,6 +34,7 @@ remedy; `hvm inspect NAME` shows `last_error` for a failed start.
 | `hvm.yaml: secrets[1].path: duplicate of secrets[0]` | two entries give the same `path` for the same owner; a `~/` path is compared with its `owner`, so `~/k` for two owners, or `~/k` and `/root/k`, do not collide; an absolute path collides whoever owns it |
 | `hvm.yaml: secrets[0].owner: needs path`, `secrets[0].mode: "0200" is not three or four octal digits from 0400 to 0777` | `owner` and `mode` only go with `path`; the mode must leave the owner able to read |
 | `on_create 2/2 failed: exit status 1; workspace is running` (start, exit 1) | a hook command failed; the workspace is `running` with `create_pending` kept; look with `hvm exec`, fix, `hvm stop` and `hvm start` reruns `on_create` |
+| `on_data_create 1/1 failed: exit status 1; workspace is running` (start, exit 1) | a data-disk hook command failed; the workspace is `running` with `data_create_pending` kept; fix the command or what it needs, then `hvm apply`, which plans `stop: on_data_create pending` and `start` and reruns the hook from its first command |
 | `on_create 1/1: timed out after 10m; workspace is running` (start, exit 1) | a hook command ran past `hooks.timeout` and was terminated; as a failed command: the workspace is `running`, `create_pending` kept; raise the timeout or fix the command, then `hvm apply` |
 | `on_secrets 1/1 failed: exit status 1; secrets delivered` (secrets, exit 1) | the new values are in place; the `on_secrets` command failed; fix what it needs, then the same `hvm secrets` again delivers and reruns the hook, since hvmd remembers the failure, instead of printing `unchanged` |
 | `on_start 1/1: guest unreachable: <message>` | the hook could not reach the agent; the workspace is running, check `hvm logs NAME` |
@@ -49,7 +55,7 @@ remedy; `hvm inspect NAME` shows `last_error` for a failed start.
 | `agent: setup did not answer within 30s` | the agent answered but its setup hung; `hvm logs NAME` shows the boot |
 | `read os-release: ...` | the image has no `/etc/os-release`, as one `FROM scratch`; use a supported base |
 | `data.ext4 is 25 GiB on disk; refusing to shrink it to 22 GiB; set size_gib to at least 25` | a cut-off grow left the file larger than the YAML; raise the size as told |
-| `agent: protocol N not supported; run hvm rebuild` | the workspace was built by an older agent, as `agent: protocol 8 not supported; run hvm rebuild` for one built before the in-guest ssh agent; `hvm stop`, `hvm rebuild -f hvm.yaml`, `hvm start` |
+| `agent: protocol N not supported; run hvm rebuild` | the workspace was built by an older agent, as `agent: protocol 9 not supported; run hvm rebuild` for one built before `env` and `workdir`, or protocol 8 before the in-guest ssh agent; `hvm apply` plans the rebuild as `rebuild: agent outdated`, or `hvm stop`, `hvm rebuild -f hvm.yaml`, `hvm start` |
 | `guest unreachable: protocol N not supported; run hvm rebuild` | same, on a workspace that was running during the upgrade |
 | `connection to guest lost` (exit 125) | the workspace stopped, suspended or hvmd restarted during the session; the command in the guest is terminated |
 | `secrets stored; delivery failed: ...; they apply at the next start` | values saved; the running guest did not take them; the same `hvm secrets` again redelivers them and runs `on_secrets`, or `hvm stop && hvm start` delivers them |
@@ -99,21 +105,46 @@ remedy; `hvm inspect NAME` shows `last_error` for a failed start.
   `hvm ssh NAME -- cmd` among them, keeps the forwarded socket.
 - Hooks run in the guest through hvmd, not through the CLI: after the
   boot, the data disk mount and the secrets, as `/bin/sh -c CMD`, default
-  user, home directory, no terminal, stdin closed, the exported secrets
-  and `HVM_HOOK` in the environment, a timeout only when `hooks.timeout`
+  user, in the directory `hvm exec` would pick, no terminal, stdin closed,
+  the environment `hvm exec` gets and `HVM_HOOK`, a timeout only when `hooks.timeout`
   is set, each command ending as failed past it, the in-guest ssh agent
   when a key is flagged, never the laptop's. Output streams through
-  `hvm start` after `hvm: on_create 1/2: CMD` marker lines. `on_create`
-  runs at the first start after `create` or `rebuild` and until
-  it succeeds; `on_start` at every boot, never on a resume; `on_secrets`
-  after `hvm secrets` delivers to a running workspace. If hvmd restarts
-  mid-hook the command is terminated and the workspace stays `running`; a
-  cut-off `on_create` stays pending for the next start.
+  `hvm start` after `hvm: on_create 1/2: CMD` marker lines. The order is
+  `on_create`, `on_data_create`, `on_start`. `on_create` runs at the first
+  start after `create` or `rebuild` and until it succeeds;
+  `on_data_create` at the first start after hvmd makes a data disk, at a
+  create with `data`, a rebuild that adds it or one that recreates a
+  missing `data.ext4`, and until it succeeds, never for a disk that
+  already existed; both run on a resume when pending; `on_start` at every
+  boot, never on a resume; `on_secrets` after `hvm secrets` delivers to a
+  running workspace. If hvmd restarts mid-hook the command is terminated
+  and the workspace stays `running`; a cut-off `on_create` or
+  `on_data_create` stays pending for the next start.
+- Every exec, hooks included, builds its environment in this order, a
+  later entry replacing an earlier one of its name: the agent's `PATH`,
+  `HOME`, `USER`, `LANG` and `HVM_WORKSPACE` for the user; the image's
+  `ENV` then the YAML's `env` in name order, from `/etc/hvm/env`, which the
+  agent writes at every start with the YAML's values expanded for the
+  default user; the exported secrets for root and the default user;
+  `HVM_HOOK` for a hook and `TERM` under `-t`. A bare command is looked
+  up along that `PATH`. Login shells source `/etc/hvm/env` through
+  `/etc/profile.d/hvm-env.sh`, so their `PATH` becomes the image's; a
+  non-login `hvm ssh NAME -- cmd` gets it through `bash -l`.
 - `hvm exec` without `--user` runs as the image's `USER`, else root; the
-  working directory is the user's home unless `--workdir`. Stdin is
+  working directory is `--workdir`, which must exist, else the YAML's
+  `workdir`, else the image's `WORKDIR`, `~/` taken from the user's home,
+  when it is a directory, else the user's home, else `/`. A configured
+  directory that does not exist yet falls back to the home without an
+  error, the agent logging a warning in the guest's journal,
+  `journalctl -u hvm-agent` there. `hvm ssh` always lands in the home. Stdin is
   forwarded when it is not a terminal; `--stdin` forces it. Ctrl-C or
   killing `hvm` terminates the command in the guest; a process that leaves
   the session's process group (`setsid`) survives.
+- A YAML without `network.dns` gets the host's default, hvmd's
+  `--default-dns`, `1.1.1.1` unless the admin set another list. hvmd fills
+  it in, so after the admin changes it, `hvm apply` plans `resize: dns`
+  for every such workspace; one whose YAML names its resolvers keeps
+  them.
 - The guest's address (`hvm ls`) is reachable from the host by the
   workspace's owner and root only, on any port the guest listens on for
   all interfaces; from a laptop through a context only `hvm forward`
@@ -125,7 +156,8 @@ remedy; `hvm inspect NAME` shows `last_error` for a failed start.
   Dockerfile later has no home on it; create it in the guest.
 - `hvm apply` plans, then runs, in this order and only as needed:
   `create: no such workspace`; `stop: workspace is running`,
-  `stop: workspace is suspended` or `stop: on_create pending`; `rebuild`
+  `stop: workspace is suspended`, `stop: on_create pending` or
+  `stop: on_data_create pending`; `rebuild`
   with the first of `image unknown` (built before apply existed),
   `agent outdated` (built with an agent of another protocol than hvmd's,
   `agent_protocol` in `hvm inspect`), `build context changed`,
@@ -133,7 +165,8 @@ remedy; `hvm inspect NAME` shows `last_error` for a failed start.
   `hvm.yaml adds a data disk`,
   `data disk dropped; /home will be lost`, `data disk is missing`;
   `resize: memory_mib 2048 to 4096, disk_gib 10 to 20` (also `vcpus`,
-  `data.size_gib`, `data.mount /home to /srv`, `dns`, `hooks`);
+  `data.size_gib`, `data.mount /home to /srv`, `dns`, `hooks`, `env`,
+  `workdir`);
   `secrets: N declared` whenever secrets other than `build_only` ones are
   declared and nothing is created or rebuilt, a no-op when the values are
   unchanged and no earlier delivery or hook failed; `start` unless
@@ -150,8 +183,9 @@ remedy; `hvm inspect NAME` shows `last_error` for a failed start.
   covers file names, modes, link targets, sizes and contents, not times,
   so `touch` changes nothing.
 - `hvm rebuild` needs the stopped workspace that `hvm.yaml` names and
-  applies every change in the YAML; `hvm resize` applies resources, DNS and
-  disk sizes in seconds, disks only grow. Neither starts the workspace.
+  applies every change in the YAML, a new `ENV` or `WORKDIR` in the
+  Dockerfile included; `hvm resize` applies resources, DNS, disk sizes,
+  hooks, `env` and `workdir` in seconds, disks only grow. Neither starts the workspace.
   Removing `data` takes `hvm rebuild --drop-data`, which removes the data
   disk after the new root disk is in place; its contents are gone, and
   only a `hvm restore` of an earlier snapshot brings them back.

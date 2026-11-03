@@ -50,9 +50,17 @@ iterate with `hvm exec`; after editing `hvm.yaml` or the Dockerfile, run
    exits 1 with the workspace `running` and `create_pending` kept: look
    with `hvm exec` or `hvm ssh`, fix, then `hvm apply`, which plans
    `stop: on_create pending` and `start`, or `hvm stop` and `hvm start`,
-   reruns `on_create` from its first command.
+   reruns `on_create` from its first command. The hooks run in the order
+   `on_create`, `on_data_create`, `on_start`; a failed `on_data_create`
+   prints `hvm: on_data_create 1/2 failed: ...` and keeps
+   `data_create_pending`, and the next `hvm apply` plans
+   `stop: on_data_create pending` and `start`, or `on_create pending` when
+   both are pending.
 4. `hvm exec [--user U] [--workdir D] NAME -- CMD ARGS...`: one command, no
    terminal, stdin forwarded, exit code is the command's. `--` is required.
+   Without `--workdir` it starts in the `workdir` of `hvm.yaml`, else the
+   image's `WORKDIR`, else the user's home, with the image's `ENV` and the
+   YAML's `env` in its environment.
 5. Before a risky change, `hvm snapshot take NAME LABEL`; to roll back,
    `hvm stop NAME && hvm restore NAME LABEL && hvm start NAME`, which
    replaces the root disk and the data disk alike.
@@ -74,14 +82,19 @@ resources:
   memory_mib: 2048            # at least 256
   disk_gib: 10                # root disk, 1 to 1024; only grows
 network:
-  dns: [1.1.1.1]              # IP addresses only
+  dns: [1.1.1.1]              # IP addresses only; absent means the host's default, hvmd's --default-dns, 1.1.1.1 unless set
 data:                         # omit the key for no data disk; data: {} takes defaults
   mount: /home                # absolute, outside the image's own directories such as /etc /usr /lib /run /tmp /var/run
   size_gib: 10                # only grows; survives hvm rebuild
-hooks:                        # each a list of sh -c commands, run as the default user in its home
+env:                          # over the image's ENV, for hooks, hvm exec and login shells; at most 64; never secrets
+  PATH: $HOME/.local/bin:$PATH  # $NAME expands against the default user's PATH HOME USER LANG HVM_WORKSPACE, the image's ENV, earlier entries by name; ~ is kept
+                              # reserved: HOME USER HVM_WORKSPACE HVM_HOOK SSH_AUTH_SOCK SSH_AUTH_SOCK_FORWARDED; a value at most 4096 bytes
+workdir: ~/app                # where hooks and hvm exec start, over the image's WORKDIR; absolute or ~/DIR; missing: falls back to the home
+hooks:                        # each a list of sh -c commands, run as the default user in the workdir, else its home
   timeout: 10m                # each command's limit, a Go duration; absent means no limit
-  on_create: [git clone https://github.com/acme/app ~/app]  # once per root disk: first start after create or rebuild
-  on_start: [~/app/scripts/warm-cache]                       # every boot, after on_create; not on a resume
+  on_create: [curl -fsSL https://example.com/install-tools | sh]  # once per root disk: first start after create or rebuild
+  on_data_create: [git clone https://github.com/acme/app ~/app]   # once per data disk: first start after hvmd makes it; needs data
+  on_start: [~/app/scripts/warm-cache]                       # every boot, after the two above; not on a resume
   on_secrets: [~/app/scripts/reload]                         # after hvm secrets delivers to a running workspace
                               # at most 64 commands a hook, 4096 bytes a command
 secrets:                      # names only, never values
@@ -113,24 +126,29 @@ name; a name here that `hvm.yaml` does not declare is an error.
 `Dockerfile.hvm` is a plain Dockerfile `FROM` Debian, Ubuntu, AlmaLinux,
 Rocky, RHEL or CentOS Stream 9+ (not Alpine, not release 8). HVM adds
 systemd, its agent and a loopback sshd on top. `USER` names the default
-user for `exec` and `ssh` and the owner of the secrets; `CMD`,
-`ENTRYPOINT`, `ENV` and `WORKDIR` are ignored, a long-running process is a
+user for `exec` and `ssh` and the owner of the secrets; `ENV` reaches
+hooks, `hvm exec` and login shells, `WORKDIR` hooks and `hvm exec`, while
+`CMD` and `ENTRYPOINT` are ignored: a long-running process is a
 systemd unit enabled in the image, by `RUN systemctl enable` only once the
 Dockerfile installs systemd itself, else by the `multi-user.target.wants`
 symlink `examples/ubuntu` shows. The agent mounts the data disk after units
 have started, and hooks run after the mount and the secrets: put setup that
-needs either, a clone with a secret key or a dependency install, in an
-`on_create` or `on_start` hook, not in a unit with a wait loop.
+needs either in a hook, not in a unit with a wait loop, a clone or a
+dependency install under the data mount in `on_data_create`, which runs
+once per disk, and setup of the root disk in `on_create`, which runs again
+after every rebuild.
 
 ## Quick reference
 
 | Need | Command |
 | --- | --- |
-| State, address, last error | `hvm ls`; `hvm inspect NAME` (JSON: `state`, `last_error`, `address`, `default_user`, `hooks`, `create_pending`, `context_digest`, `agent_protocol`) |
+| State, address, last error | `hvm ls`; `hvm inspect NAME` (JSON: `state`, `last_error`, `address`, `default_user`, `hooks`, `create_pending`, `data_create_pending`, `env`, `workdir`, `image_env`, `image_workdir`, `context_digest`, `agent_protocol`) |
 | Changed hvm.yaml, any key | `hvm apply -f hvm.yaml`, or `--dry-run` to see the plan; a dropped `data` needs `--drop-data` |
 | Create or start by hand | `hvm create -f hvm.yaml` builds a `stopped` workspace and prints `created NAME (ID)`; `hvm start NAME` boots it and runs the hooks |
-| Did setup finish | `hvm start NAME` exits 0 only when every hook command exited 0; `create_pending: true` in `hvm inspect` means `on_create` has yet to succeed; a command still running past `hooks.timeout` fails as `on_create 1/1: timed out after 10m; workspace is running` |
-| Run tests non-interactively | `hvm exec --user dev --workdir /home/dev/app NAME -- pytest -q` |
+| Did setup finish | `hvm start NAME` exits 0 only when every hook command exited 0; `create_pending: true` in `hvm inspect` means `on_create` has yet to succeed, `data_create_pending: true` that `on_data_create` has; a command still running past `hooks.timeout` fails as `on_create 1/1: timed out after 10m; workspace is running` |
+| Run tests non-interactively | `hvm exec --user dev --workdir /home/dev/app NAME -- pytest -q`, or `hvm exec NAME -- pytest -q` with `workdir: ~/app` in `hvm.yaml` |
+| Tool under `~/.local/bin` by name | `env: {PATH: $HOME/.local/bin:$PATH}` in `hvm.yaml`, then `hvm apply`: a resize, no build; hooks and `hvm exec` find it, login shells too |
+| Rerun `on_data_create` | it runs once per data disk hvmd makes; drop the disk with `hvm apply --drop-data -f nodata.yaml`, a copy without `data` and without the hook, which needs `data`, then `hvm apply -f hvm.yaml`: a fresh disk seeded from the image, the old one's contents lost |
 | Secrets in a command | `hvm exec` as root or the default user puts exported secrets straight into the command's environment, so `sh -c 'echo $X'` sees them; files at `/run/hvm/secrets/NAME` (0400); a systemd unit, `hvm ssh NAME -- cmd` or another user gets nothing unless it sources `/run/hvm/env` (root and the default user only) |
 | Process that outlives the exec | `hvm exec NAME -- sh -c 'setsid CMD >/var/log/cmd.log 2>&1 </dev/null &'` (the agent kills the session's process group) or a systemd unit |
 | Reach a guest port | from the host, `curl http://ADDRESS:PORT/` with ADDRESS from `hvm ls` (owner or root only); from a laptop or for loopback-only servers, `hvm forward NAME LOCAL:REMOTE &` then `127.0.0.1:LOCAL` |
@@ -186,15 +204,25 @@ Error messages and remedies are in [reference.md](reference.md).
   leave it out for automation.
 - Forgetting `--` before the command: everything after `--` is the guest
   command, nothing before it is.
-- Expecting `CMD`, `ENTRYPOINT` or Docker `ENV` to run or apply in the
-  guest: it boots systemd; use units and `/etc/profile.d` or
-  `/etc/environment`.
+- Expecting `CMD` or `ENTRYPOINT` to run in the guest: it boots systemd;
+  use units. `ENV` and `WORKDIR` do apply to hooks and `hvm exec`, and
+  `ENV` to login shells, but not to services or to `hvm ssh NAME -- cmd`,
+  a non-login shell, and `hvm ssh` always lands in the home directory.
+- Putting a token or a password in `env`: `/etc/hvm/env` is readable by
+  every user in the guest and `hvm inspect` prints it. A secret never goes
+  in `env`; declare it under `secrets` with `export: true`.
+- Writing `~` in an `env` value: it is kept literally; use `$HOME`. A
+  literal `$` cannot be written there at all; set such a variable with
+  `ENV` in the Dockerfile.
+- Adding `on_data_create` to a workspace that already has its data disk
+  and expecting it to run: it runs only for a disk hvmd makes.
 - Expecting the secret in a service or in `sh -c 'echo $X'` run by a
   non-default user: only root and the default user read `/run/hvm/env`.
 - Passing `-N` or a command to `hvm forward`: it already runs `ssh -N`;
   only SPECs and, after `--`, ssh options.
 - Rebuilding to apply a resource change, or resizing to apply a Dockerfile
-  change: `resize` is for sizes, DNS and hooks, `rebuild` for the image;
+  change: `resize` is for sizes, DNS, hooks, `env` and `workdir`,
+  `rebuild` for the image, its `ENV` and `WORKDIR` included;
   only a rebuild makes `on_create` pending again. `hvm apply` picks the
   right one.
 - Running `hvm rm` and `hvm create` to drop `data`: that throws the

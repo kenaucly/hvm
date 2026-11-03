@@ -585,3 +585,84 @@ never changes. The README is the user manual.
     and `start`, so the quoted mount was read,
     and `GITHUB_TOKEN=hvm-token-7d-rotated hvm apply -f hvm.yaml` leaves
     `/token-length` at `20`.
+89. After `sudo scripts/install.sh`, in `/tmp/hvm-build` with `demo`
+    running as check 88 left it, its default user root and its YAML
+    declaring one runtime secret, so every plan below without a rebuild
+    also lists `secrets: 1 declared`, and every `hvm apply` and
+    `hvm rebuild` below runs with `GITHUB_TOKEN=hvm-token-7d-rotated` in
+    front of it, written here once and implied after.
+    `hvm inspect demo` shows `"agent_protocol": 9`;
+    `GITHUB_TOKEN=hvm-token-7d-rotated hvm apply --dry-run -f hvm.yaml`
+    plans `stop: workspace is running`, `rebuild: agent outdated` and
+    `start`; the same `hvm apply -f hvm.yaml` runs them and
+    `hvm inspect demo` shows `"agent_protocol": 10`.
+90. `printf '  on_data_create:\n    - date > ~/made\n' >> hvm.yaml` joins the
+    `hooks:` block check 85 left at the end of the file, then
+    `printf 'data:\n  mount: /home\n' >> hvm.yaml`; `hvm apply -f hvm.yaml`
+    plans `stop: workspace is running`, `rebuild: hvm.yaml adds a data disk`
+    and `start`, prints `hvm: on_data_create 1/1: date > ~/made` after
+    `apply: start`, and `hvm exec demo -- cat /root/made` prints a date;
+    `hvm inspect demo` shows `"data_create_pending": false`.
+91. `sed -i 's|date > ~/made|false|' hvm.yaml`, then `hvm apply -f hvm.yaml`
+    plans `stop: workspace is running`, `resize: hooks`, `secrets: 1 declared`
+    and `start`, prints no `on_data_create` marker, since the disk exists,
+    and `hvm exec demo -- cat /root/made` still prints the date.
+92. `cp hvm.yaml nodata.yaml && sed -i '/^data:$/,/^  mount: \/home$/d; /^  on_data_create:$/,/^    - false$/d' nodata.yaml`,
+    `hvm stop demo`, `hvm rebuild --drop-data -f nodata.yaml`, then
+    `hvm apply -f hvm.yaml` plans `rebuild: build context changed`, since
+    each YAML is packed into the build context the other one names, and
+    `start`, and fails at the start with
+    `hvm: on_data_create 1/1 failed: exit status 1; workspace is running`,
+    then `hvm: apply stopped at start; run hvm apply again to continue`,
+    exit 1; `hvm inspect demo` shows `"data_create_pending": true`;
+    `hvm apply --dry-run -f hvm.yaml` plans `stop: on_data_create pending`,
+    `secrets: 1 declared` and `start`;
+    `sed -i 's|    - false|    - date > ~/made|' hvm.yaml` and
+    `hvm apply -f hvm.yaml` plans `stop: workspace is running`,
+    `resize: hooks`, `secrets: 1 declared` and `start`, the resize
+    giving the stop its reason, prints the marker line,
+    `hvm exec demo -- cat /root/made` prints a date newer than check 90's
+    and `hvm inspect demo` shows `"data_create_pending": false`.
+93. `printf 'RUN mkdir -p /opt/tools /srv/app && printf "#!/bin/sh\\necho tool ok\\n" > /opt/tools/tool && chmod 0755 /opt/tools/tool\nENV PATH=/opt/tools:$PATH TOOLS=/opt/tools\nWORKDIR /srv/app\n' >> Dockerfile.hvm`,
+    then `hvm apply -f hvm.yaml` plans `stop: workspace is running`,
+    `rebuild: build context changed` and `start`; `hvm exec demo -- tool`
+    prints `tool ok`, `hvm exec demo -- pwd` prints `/srv/app`,
+    `hvm exec demo -- sh -c 'echo $TOOLS'` prints `/opt/tools`,
+    `hvm ssh demo -- pwd` prints `/root` and
+    `hvm ssh demo -- 'bash -l -c "echo \$TOOLS"'`, a login shell, prints
+    `/opt/tools`; `hvm inspect demo` shows `"image_workdir": "/srv/app"`
+    and `"TOOLS=/opt/tools"` under `image_env`.
+94. `hvm exec demo -- mkdir /root/proj`, then
+    `printf 'env:\n  PATH: $HOME/.local/bin:$PATH\n  GREETING: hi $USER\nworkdir: ~/proj\n' >> hvm.yaml`,
+    then `hvm apply -f hvm.yaml` plans `stop: workspace is running`,
+    `resize: env, workdir`, `secrets: 1 declared` and `start`;
+    `hvm exec demo -- sh -c 'echo $GREETING'` prints `hi root`,
+    `hvm exec demo -- sh -c 'echo $PATH'` starts with
+    `/root/.local/bin:/opt/tools:`, `hvm exec demo -- pwd` prints
+    `/root/proj`, `hvm exec demo -- tool` still prints `tool ok`,
+    `hvm exec demo -- cat /etc/hvm/env` shows `export GREETING='hi root'`
+    and `hvm exec demo -- cat /etc/hvm/workdir` prints `~/proj`;
+    `hvm inspect demo` shows `"workdir": "~/proj"`.
+95. `sed -i 's|^workdir: ~/proj$|workdir: /nowhere|' hvm.yaml`, then
+    `hvm apply -f hvm.yaml` plans `stop: workspace is running`,
+    `resize: workdir`, `secrets: 1 declared` and `start`;
+    `hvm exec demo -- pwd` prints `/root` and
+    `hvm exec demo -- journalctl -u hvm-agent --since '-2 min' | grep workdir`
+    shows a `level=WARN msg=workdir path=/nowhere` line for each exec
+    since the start;
+    `printf 'name: demo\nenv:\n  HOME: /x\n' > /tmp/hvm-bad.yaml`, outside
+    the build context, and `hvm apply --dry-run -f /tmp/hvm-bad.yaml`
+    exits 1 with `hvm: /tmp/hvm-bad.yaml: env.HOME: name is reserved`.
+96. `sed -i '/^network:$/,/^    # - 9.9.9.9$/d' hvm.yaml`, then
+    `hvm apply --dry-run -f hvm.yaml` plans `secrets: 1 declared` alone,
+    since hvmd's default is the `1.1.1.1` the row holds;
+    `sudo mkdir -p /etc/systemd/system/hvmd.service.d && printf '[Service]\nExecStart=\nExecStart=/opt/hvm/bin/hvmd --default-dns 9.9.9.9,1.1.1.1\n' | sudo tee /etc/systemd/system/hvmd.service.d/dns.conf && sudo systemctl daemon-reload && sudo systemctl restart hvmd`,
+    then `hvm apply -f hvm.yaml` plans `stop: workspace is running`,
+    `resize: dns`, `secrets: 1 declared` and `start` and runs them, and
+    `hvm exec demo -- cat /etc/resolv.conf` prints `nameserver 9.9.9.9`
+    then `nameserver 1.1.1.1`; `printf 'network:\n  dns: [1.1.1.1]\n' >> hvm.yaml`
+    and `hvm apply -f hvm.yaml` plans `resize: dns` again with its stop,
+    secrets and start, after which `hvm exec demo -- cat /etc/resolv.conf`
+    prints `nameserver 1.1.1.1` alone;
+    `sudo rm /etc/systemd/system/hvmd.service.d/dns.conf && sudo systemctl daemon-reload && sudo systemctl restart hvmd`,
+    and `hvm apply --dry-run -f hvm.yaml` plans `secrets: 1 declared` alone.

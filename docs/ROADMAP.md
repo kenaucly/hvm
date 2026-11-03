@@ -28,6 +28,7 @@ checks it cites by number are in `docs/SMOKE-CHECKS.md`.
 | 7c | Build secrets through BuildKit's secret mount, with the whole build run without the cache when the Dockerfile mounts one, and agent forwarding by default | Done 2026-10-22 |
 | 7e | In-guest ssh agent: a secret flagged `ssh_key` is loaded into an agent inside `hvm-agent` on `/run/hvm/ssh/agent.sock`, protocol 9, the forwarded agent kept as `SSH_AUTH_SOCK_FORWARDED` | Done 2026-11-02 |
 | 7d | Consolidation after 7c and 7e: stage-closure cache filter, ssh mounts, build-only secrets, hook timeout, redelivery after a failed hook, orphan data disk, agent protocol on the row, --check without hvmd, 130 through a context, the 7e review leftovers | Done 2026-11-03 |
+| 7g | Data-disk hook `on_data_create`, the image's `ENV` and `WORKDIR` and the `env` and `workdir` keys for hooks, `hvm exec` and login shells, protocol 10, hvmd's `--default-dns` | In progress |
 | 7f | hvm validate, hvm init, presets and a Dockerfile lint; the laptop's agent relayed into hvm exec and hooks; one lock across every hvm apply step | Not started |
 | 5 | Later: egress policies, `devcontainer.json`, prebuilt bases, multi-host | Not started |
 
@@ -816,6 +817,66 @@ Deferred from the 7d final review, all judged minor:
 - The plan runs the `secrets` step before `start` on a stopped workspace,
   so a fixed `on_secrets` runs at the second apply, the pending flag making
   that apply correct.
+
+### 7g: data-disk hook, image environment, host DNS default
+
+Done; spec at
+`docs/superpowers/specs/2026-11-03-phase7g-data-hook-env-dns-design.md`,
+plan at `docs/superpowers/plans/2026-11-03-phase7g-data-hook-env-dns.md`.
+Cut from the boilerplate a team driving HVM through an agent carried in
+its `hvm.yaml` files, taking only the asks that close a gap in what
+shipped. `hooks.on_data_create` runs once per data disk, at the first
+start after hvmd makes it: store migration 12 adds `data_create_pending`
+to workspaces and snapshots, set where `makeDataDisk` seeds a disk, at a
+create with `data` and at a rebuild that adds or recreates one, and
+nowhere else, so a disk that existed before never runs the hook; the
+hooks run `on_create`, `on_data_create`, `on_start`, a failure keeping the
+flag, and `hvm apply` plans `stop: on_data_create pending`; a YAML that
+names the hook without `data` is refused with
+`hooks.on_data_create: needs a data disk`. `image.Build` reads the user
+image's `Env` and `WorkingDir` from one `docker image inspect`, stored as
+`image_env` and `image_workdir`, and `hvm.yaml` gains `env`, a map of at
+most 64 entries with `HOME`, `USER`, `HVM_WORKSPACE`, `HVM_HOOK`,
+`SSH_AUTH_SOCK` and `SSH_AUTH_SOCK_FORWARDED` reserved, and `workdir`,
+both no-build settings that `Resize` writes and the plan names after
+`hooks`. Protocol 10 carries them in `Setup` at every start; the agent
+writes `/etc/hvm/env`, the image's entries then the YAML's in name order,
+its values expanded for the default user, and `/etc/hvm/workdir`, which
+every exec, hooks included, reads for its environment, the bare command
+looked up along its `PATH`, and for its working directory after
+`--workdir`, a missing one falling back to the home with a warning in the
+agent's log; `/etc/profile.d/hvm-env.sh` gives login shells the same
+variables. hvmd's `--default-dns`, `1.1.1.1` unless set, fills the
+resolvers of a spec whose YAML names none, so a changed flag plans `dns`
+on every such workspace; the CLI sends the list as written (smoke checks
+89 to 96).
+
+Answered without a feature:
+
+- The git identity and `glab auth login` commands both hooks repeated
+  belong in a script in the build context that both hooks call.
+- Verified `known_hosts` lines reach the guest through a secret with a
+  `file` source and a `path`, both `~/.ssh/known_hosts`, which 7a
+  shipped; the README shows it.
+- A checkout matching the laptop's is the README's rsync recipe through
+  `hvm ssh-config`.
+
+Amended: the 7a spec on the hook list and the hook order, the 7b spec on
+`env` and `workdir` in the plan, `on_data_create pending` and the DNS
+default filled by hvmd, the 6a spec on the two files the agent writes
+beside the identity files, and the 7g spec itself on the agent's hook-name
+check, which had to gain `on_data_create`.
+
+Deferred to later:
+
+- `WORKDIR` for `hvm ssh`, which lands in the home directory as any ssh
+  login does, since a `profile.d` `cd` would surprise editors and tools
+  that run commands over ssh.
+- `env` or `workdir` per hook.
+- A per-user secrets file under `~/.config/hvm/secrets/`, a candidate for
+  7f's CLI work.
+- `dns: host`: the host's resolver is often a loopback stub the guest
+  cannot reach, and `--default-dns` covers the corporate case.
 
 ### 7f: validate, init, presets and lint
 

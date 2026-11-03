@@ -129,7 +129,7 @@ The `ip=` fields are client, server, gateway, netmask, hostname, device, autocon
 
 ## Build time (`storage`)
 
-`GuestIdentity` loses `Addr` and `Gateway`; `IdentityFiles` renders four files, `etc/hostname`, `etc/hosts`, `etc/resolv.conf` and `etc/machine-id`, and no longer `etc/systemd/network/10-eth0.network`. `Finalize` and `WriteFile` are otherwise unchanged. `manager.build` stops passing the plan to `Finalize` and no longer needs `network.PlanFor` there.
+`GuestIdentity` loses `Addr` and `Gateway`; `IdentityFiles` renders four files, `etc/hostname`, `etc/hosts`, `etc/resolv.conf` and `etc/machine-id`, and no longer `etc/systemd/network/10-eth0.network`. `Finalize` and `WriteFile` are otherwise unchanged. `manager.build` stops passing the plan to `Finalize` and no longer needs `network.PlanFor` there. Amended in 7g: beside the identity files, the agent's `Setup` writes `/etc/hvm/env`, the image's `ENV` merged with the YAML's `env`, and `/etc/hvm/workdir`, the working directory every exec starts in, root-owned 0644 in a 0755 directory through `storage.WriteFile`, removing either when its content is empty; they are not part of `IdentityFiles`, so `Finalize` never writes them; see 2026-11-03-phase7g-data-hook-env-dns-design.md.
 
 ## The agent (`agent`)
 

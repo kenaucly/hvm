@@ -87,7 +87,10 @@ interrupt wording, `on_data_create 2/3 failed: exit status 1; workspace is
 running`. A failure leaves the flag set for the next start. A pending flag
 whose list has since been emptied clears at the next start without
 running anything, as `on_create` does. The agent needs no change for the
-hook: it sees one more hook name.
+hook: it sees one more hook name. Amended in 7g: the agent refuses a hook
+name it does not know, `hook "NAME": unknown name`, so its check gains
+`on_data_create` and the agent does change for the hook; an agent of
+protocol 9 would refuse it, which protocol 10's rebuild covers.
 
 `api.Workspace` gains `data_create_pending`. `Plan` treats the flag as it
 treats `create_pending`: a running workspace with either set plans

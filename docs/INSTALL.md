@@ -287,6 +287,7 @@ and point the editor's remote-SSH feature at `demo.default.hvm`.
 | `--max-workspaces`, `--max-vcpus`, `--max-memory-mib`, `--max-disk-gib` | unlimited | per-user quotas, counting stopped workspaces too |
 | `--max-snapshot-gib` | the value of `--max-disk-gib` | GiB of snapshots one user may hold, labelled ones at their disk sizes and suspended workspaces at their memory; 0 for unlimited |
 | `--max-sessions` | 32 | open exec, ssh and forward sessions per user; 0 for unlimited |
+| `--default-dns` | `1.1.1.1` | the resolvers of a workspace whose `hvm.yaml` names none, a comma-separated list of IP addresses without spaces, as `10.0.0.2,10.0.0.3` |
 
 Each workspace's root and data disks are hard-linked from `--data-dir` into
 its jail under `--jailer-dir`, never copied, so the two directories must be
@@ -325,7 +326,17 @@ re-adopted when hvmd comes back. A changed `--jailer-dir` is the exception:
 stop the workspaces first, as above.
 
 Resource defaults per workspace (2 vCPUs, 2048 MiB, 10 GiB disk) are set in
-each workspace's `hvm.yaml` under `resources`, not on the daemon.
+each workspace's `hvm.yaml` under `resources`, not on the daemon. The DNS
+default is the exception: on a host whose guests must use corporate
+resolvers, set `--default-dns` once rather than `network.dns` in every
+YAML. hvmd fills it in whenever a YAML without `dns` creates, rebuilds,
+resizes or plans a workspace, so after a change of the flag and a restart
+of hvmd, the next `hvm apply` of each such workspace plans `resize: dns`
+and its next start writes the new resolvers; a YAML that names its own
+keeps them. A bad list stops hvmd at startup, `journalctl -u hvmd`
+showing
+`--default-dns: must be a comma-separated list of IP addresses, got "x"`
+above the usage text.
 
 ## 7. The `hvm` command on a laptop
 
