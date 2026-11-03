@@ -455,7 +455,7 @@ func TestExecRunnerRequestEnvOrder(t *testing.T) {
 
 	out := run(t, r, wire.ExecRequest{
 		Argv: []string{"env"},
-		Env:  []string{"A=request", "PATH=$HOME/.local/bin:$PATH", "B=$A-$S-$C"},
+		Env:  []string{"A=request", "PATH=$HOME/.local/bin:$PATH", "B=$A-$S-$C", "HVM_HOOK=x"},
 		Hook: "on_start",
 	}).stdout
 	var keys []string
@@ -469,7 +469,22 @@ func TestExecRunnerRequestEnvOrder(t *testing.T) {
 	assert.Equal(t, "request", vars["A"])
 	assert.Equal(t, current(t).HomeDir+"/.local/bin:"+bin, vars["PATH"])
 	assert.Equal(t, "request-1-", vars["B"])
-	assert.Equal(t, "on_start", vars["HVM_HOOK"])
+	assert.Equal(t, "on_start", vars["HVM_HOOK"], "HVM_HOOK comes after the request's entries")
+}
+
+// TestExecRunnerRequestPathFindsCommand pins a bare argv[0] looked up along
+// the PATH the request's env makes, found only in the directory it adds.
+func TestExecRunnerRequestPathFindsCommand(t *testing.T) {
+	envPath, err := exec.LookPath("env")
+	require.NoError(t, err)
+	bin := t.TempDir()
+	require.NoError(t, os.Symlink(envPath, filepath.Join(bin, "hvmenv")))
+	r := agent.ExecRunner{Hostname: "ws", EnvDir: envDir(t, "", "PATH="+t.TempDir()), EnvFile: filepath.Join(t.TempDir(), "env")}
+
+	_, err = r.Start(context.Background(), wire.ExecRequest{Argv: []string{"hvmenv"}, User: self(t)})
+	assert.EqualError(t, err, "hvmenv: not found in PATH", "not found without the request's PATH")
+	out := run(t, r, wire.ExecRequest{Argv: []string{"hvmenv"}, Env: []string{"PATH=" + bin + ":$PATH"}}).stdout
+	assert.Contains(t, out, "PATH="+bin+":")
 }
 
 // TestExecRunnerDirTilde pins a request Dir starting with ~/ resolved
@@ -482,10 +497,16 @@ func TestExecRunnerDirTilde(t *testing.T) {
 	r := agent.ExecRunner{Hostname: "ws", EnvDir: t.TempDir(), EnvFile: filepath.Join(t.TempDir(), "env")}
 	assert.Equal(t, home+"\n", run(t, r, wire.ExecRequest{Argv: []string{"pwd"}, Dir: "~/"}).stdout)
 
-	// The test's own temp directory name is unique, so nothing under the
-	// home bears it.
-	missing := "~/" + filepath.Base(filepath.Dir(t.TempDir())) + "-nope"
-	_, err := r.Start(context.Background(), wire.ExecRequest{Argv: []string{"pwd"}, User: self(t), Dir: missing})
+	// A ~/ path relative to the home that lands under the test's temp
+	// directory, since resolveHome joins and cleans the ..
+	work := t.TempDir()
+	rel, err := filepath.Rel(home, work)
+	require.NoError(t, err)
+	assert.Equal(t, work+"\n", run(t, r, wire.ExecRequest{Argv: []string{"pwd"}, Dir: "~/" + rel}).stdout)
+
+	rel, err = filepath.Rel(home, filepath.Join(t.TempDir(), "nope"))
+	require.NoError(t, err)
+	_, err = r.Start(context.Background(), wire.ExecRequest{Argv: []string{"pwd"}, User: self(t), Dir: "~/" + rel})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "dir ")
 	assert.Contains(t, err.Error(), "no such file")

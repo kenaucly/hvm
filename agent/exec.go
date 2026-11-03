@@ -45,12 +45,11 @@ type ExecRunner struct {
 // of req.Env, each value's $NAME expanded against the environment built so
 // far, an unknown name giving "", then HVM_HOOK when req.Hook is set, a
 // later entry replacing an earlier one of its name in place. A bare argv[0]
-// is looked up along the PATH of the base and the env file, before the
-// secrets are read, since a secret never names PATH; a PATH in req.Env
-// reaches the command but not that lookup. The command runs in a process
-// group of its own on pipes or, with req.Pty, in a session of its own on a
-// new pty with TERM set last. ctx is not tied to the command: Serve ends it
-// with its own SIGTERM, SIGKILL sequence.
+// is looked up along the PATH that results after req.Env, so a PATH the
+// request sets reaches the lookup; HVM_HOOK and TERM never set PATH. The
+// command runs in a process group of its own on pipes or, with req.Pty, in
+// a session of its own on a new pty with TERM set last. ctx is not tied to
+// the command: Serve ends it with its own SIGTERM, SIGKILL sequence.
 func (r ExecRunner) Start(_ context.Context, req wire.ExecRequest) (Process, error) {
 	u, err := lookupUser(req.User)
 	if err != nil {
@@ -85,11 +84,6 @@ func (r ExecRunner) Start(_ context.Context, req wire.ExecRequest) (Process, err
 	for _, e := range fileEnv {
 		env = setEnv(env, e)
 	}
-	searchPath, _ := getEnv(env, "PATH")
-	path, err := findCommand(req.Argv[0], searchPath)
-	if err != nil {
-		return nil, err
-	}
 	gs := groups(u)
 	secrets, err := readEnvFile(r.EnvFile, uint32(uid), uint32(gid), gs)
 	if err != nil {
@@ -105,6 +99,11 @@ func (r ExecRunner) Start(_ context.Context, req wire.ExecRequest) (Process, err
 			return val
 		})
 		env = setEnv(env, k+"="+v)
+	}
+	searchPath, _ := getEnv(env, "PATH")
+	path, err := findCommand(req.Argv[0], searchPath)
+	if err != nil {
+		return nil, err
 	}
 	if req.Hook != "" {
 		env = setEnv(env, "HVM_HOOK="+req.Hook)
