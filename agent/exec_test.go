@@ -475,10 +475,13 @@ func TestExecRunnerRequestEnvOrder(t *testing.T) {
 // TestExecRunnerRequestPathFindsCommand pins a bare argv[0] looked up along
 // the PATH the request's env makes, found only in the directory it adds.
 func TestExecRunnerRequestPathFindsCommand(t *testing.T) {
+	// A script rather than a symlink to env: a multicall coreutils, as
+	// Ubuntu 26 ships, refuses to run under a name that is not its own. The
+	// script names env by its path, since the command's PATH is the file's.
 	envPath, err := exec.LookPath("env")
 	require.NoError(t, err)
 	bin := t.TempDir()
-	require.NoError(t, os.Symlink(envPath, filepath.Join(bin, "hvmenv")))
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "hvmenv"), []byte("#!/bin/sh\nexec "+envPath+" \"$@\"\n"), 0o755))
 	r := agent.ExecRunner{Hostname: "ws", EnvDir: envDir(t, "", "PATH="+t.TempDir()), EnvFile: filepath.Join(t.TempDir(), "env")}
 
 	_, err = r.Start(context.Background(), wire.ExecRequest{Argv: []string{"hvmenv"}, User: self(t)})
