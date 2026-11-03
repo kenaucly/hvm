@@ -2,12 +2,15 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 
 	"github.com/kenaucly/hvm/internal/run"
@@ -135,16 +138,32 @@ func TestWriteFileReplacesAtomically(t *testing.T) {
 	assert.ErrorIs(t, err, os.ErrNotExist, "no temporary file is left")
 }
 
-func TestWriteFileRemovesStaleTmp(t *testing.T) {
+func TestWriteFileReplacesStaleTmp(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, "etc"), 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "etc/hostname.tmp"), []byte("stale"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "etc/x.tmp"), []byte("stale"), 0o600))
 	root, err := os.OpenRoot(dir)
 	require.NoError(t, err)
 	defer root.Close()
-	require.NoError(t, WriteFile(root, "etc/hostname", "demo\n", 0o644))
-	assertFile(t, dir, "etc/hostname", "demo\n")
-	_, err = os.Lstat(filepath.Join(dir, "etc/hostname.tmp"))
+	require.NoError(t, WriteFile(root, "etc/x", "demo\n", 0o644))
+	assertFile(t, dir, "etc/x", "demo\n")
+	_, err = os.Lstat(filepath.Join(dir, "etc/x.tmp"))
+	assert.ErrorIs(t, err, os.ErrNotExist)
+}
+
+func TestWriteFileRefusesDirectoryInTheWay(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "etc/x"), 0o755))
+	root, err := os.OpenRoot(dir)
+	require.NoError(t, err)
+	defer root.Close()
+	err = WriteFile(root, "etc/x", "demo\n", 0o644)
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, syscall.EISDIR) || errors.Is(err, fs.ErrExist), "%v", err)
+	info, err := os.Lstat(filepath.Join(dir, "etc/x"))
+	require.NoError(t, err)
+	assert.True(t, info.IsDir(), "the directory stays")
+	_, err = os.Lstat(filepath.Join(dir, "etc/x.tmp"))
 	assert.ErrorIs(t, err, os.ErrNotExist)
 }
 

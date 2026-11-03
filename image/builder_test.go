@@ -593,3 +593,23 @@ func TestBuildSecretWriteFailure(t *testing.T) {
 	require.ErrorContains(t, err, "write build secrets:")
 	assert.Empty(t, f.Calls, "no docker command runs")
 }
+
+// TestHvmLine pins which lines of a failed buildx run's text name the
+// provisioning stage's message: a timestamped hvm: line, cut before a CR,
+// the last line without a newline included; never an empty message or the
+// Dockerfile's own echo source.
+func TestHvmLine(t *testing.T) {
+	for _, c := range []struct {
+		text, want string
+		ok         bool
+	}{
+		{"0.215 hvm: boom\r\n", "boom", true},
+		{"#3 0.215 hvm: \n", "", false},
+		{"#3 [2/2] RUN true\n#3 DONE 0.1s\n0.215 hvm: last line", "last line", true},
+		{"echo 'hvm: x'\n", "", false},
+	} {
+		msg, ok := image.HvmLine(errors.New(c.text))
+		assert.Equal(t, c.ok, ok, "%q", c.text)
+		assert.Equal(t, c.want, msg, "%q", c.text)
+	}
+}

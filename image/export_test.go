@@ -21,3 +21,6 @@ func SetRemoveAll(t testing.TB, fn func(string) error) {
 	removeAll = fn
 	t.Cleanup(func() { removeAll = prev })
 }
+
+// HvmLine is hvmLine for the image_test package.
+var HvmLine = hvmLine

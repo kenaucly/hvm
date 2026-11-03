@@ -72,8 +72,9 @@ func IdentityFiles(id GuestIdentity) []IdentityFile {
 // included and never followed, with a regular file holding content with
 // mode, creating parent dirs. It writes rel+".tmp", removing a stale one a
 // crash left first, and renames it over rel within rel's directory, so a
-// reader always finds either the old file or the new one. Finalize and the
-// guest agent share it.
+// reader always finds either the old file or the new one. A directory at
+// rel fails the rename and stays, and the .tmp is removed. Finalize and
+// the guest agent share it.
 func WriteFile(root *os.Root, rel, content string, mode fs.FileMode) error {
 	dir := filepath.Dir(rel)
 	if err := mkdirAll(root, dir); err != nil {

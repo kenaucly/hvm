@@ -234,18 +234,21 @@ func (e *stageError) Unwrap() error { return e.err }
 // hvmLineRE matches a line the provisioning stage printed, as buildx
 // streams it: "#14 0.215 hvm: <message>" in the progress output and
 // "0.215 hvm: <message>" in the failure summary. Lines echoing the
-// Dockerfile's own echo 'hvm: ...' source carry no timestamp.
-var hvmLineRE = regexp.MustCompile(`(?m)^(?:#\d+ )?\d+\.\d+ hvm: (.*)$`)
+// Dockerfile's own echo 'hvm: ...' source carry no timestamp. The capture
+// stops at a CR or LF; the \r? lets a CRLF line end match, since $ in
+// multiline mode matches only before an LF.
+var hvmLineRE = regexp.MustCompile(`(?m)^(?:#\d+ )?\d+\.\d+ hvm: ([^\r\n]*)\r?$`)
 
 // hvmLine returns the message of the first line in err's text that the
 // provisioning stage printed with an "hvm: " prefix, trimmed, and whether
-// there was one.
+// there was one; an empty message counts as none.
 func hvmLine(err error) (string, bool) {
 	m := hvmLineRE.FindStringSubmatch(err.Error())
 	if m == nil {
 		return "", false
 	}
-	return strings.TrimSpace(strings.TrimRight(m[1], "\r")), true
+	msg := strings.TrimSpace(m[1])
+	return msg, msg != ""
 }
 
 // parseDefaultUser returns the user part of an image's Config.User,
