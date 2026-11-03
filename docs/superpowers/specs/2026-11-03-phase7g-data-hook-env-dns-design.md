@@ -158,7 +158,8 @@ it expand, as `os.Expand` does, against the environment built so far: the
 agent's base for the default user, `PATH` as the agent's constant, `HOME`,
 `USER`, `LANG` and `HVM_WORKSPACE`, then the image's entries, then the
 YAML entries written before it in name order; an unknown name expands to
-"". Image entries are written as they are. `/etc/hvm/workdir` holds the
+"". A `~` in a value is kept as it is, `$HOME` being the way to name the
+home. Image entries are written as they are. `/etc/hvm/workdir` holds the
 `Workdir` and a newline. An empty merged list removes `/etc/hvm/env`, an
 empty `Workdir` removes `/etc/hvm/workdir`, and a write failure fails the
 `Setup` with `env file: <error>` or `workdir file: <error>`, so a start
