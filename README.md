@@ -320,9 +320,9 @@ at the first start after hvmd makes the disk: at `hvm create` with a
 recreates a missing `data.ext4`. It never runs for a disk that already
 exists, so adding the hook to the YAML of a workspace that has a disk
 plans a hooks change and nothing more; to run it again, drop the disk with
-`hvm rebuild --drop-data` from a copy of the YAML without `data` and the
-hook, which needs the key, then `hvm apply` the full YAML, which makes a
-fresh disk. "Hooks" says how it runs.
+`hvm apply --drop-data -f nodata.yaml`, a copy of the YAML without `data`
+and the hook, which needs the key, then `hvm apply -f hvm.yaml`, which
+makes a fresh disk. "Hooks" says how it runs.
 
 `hvm rebuild` applies every change in the YAML to the stopped workspace the
 YAML names and streams its build; `hvm resize` applies the vCPUs, memory,
@@ -417,10 +417,10 @@ The login user is `--user`, else the context's `user`, else the image's
 `USER`, else root. A login lands in the user's home directory, as any ssh
 login does, whatever the `workdir`. A login shell sources `/etc/hvm/env`
 through `/etc/profile.d/hvm-env.sh`, before the exported secrets, so it gets
-the image's `ENV` and the YAML's `env`, and its `PATH` becomes the image's
-when the image sets one; a non-login shell, as `hvm ssh demo -- cmd` runs,
-gets them through `bash -l`. The exit code is ssh's, 255 on a connection
-failure. Arguments after `--` go to ssh. Your ssh agent is forwarded into
+the image's `ENV` and the YAML's `env`, a `PATH` among them replacing
+sshd's; a non-login shell, as `hvm ssh demo -- cmd` runs, gets them
+through `bash -l`. The exit code is ssh's, 255 on a connection failure.
+Arguments after `--` go to ssh. Your ssh agent is forwarded into
 the guest by default, as `-o ForwardAgent=yes`, so `git` and `ssh` there use
 the keys of the machine running `hvm`; it also means any process in the
 guest, code an agent runs there included, can sign with those keys while the
@@ -537,7 +537,7 @@ the setup finished. The first command that exits other than 0 ends its
 hook and the start with
 
 ```
-hvm: on_create 2/2 failed: exit status 2; workspace is running
+hvm: on_create 1/1 failed: exit status 2; workspace is running
 ```
 
 and exit 1, or for the data hook
@@ -581,6 +581,8 @@ only at the next boot.
 delivered, its output streaming before `secrets of demo updated` and
 `delivered`; a failed command prints
 `hvm: on_secrets 1/1 failed: exit status 1; secrets delivered` and exits 1.
+The delivery and the hook hold the workspace as a start does, so the same
+commands fail with `workspace busy: demo` while they run.
 A set with nothing changed is not delivered and runs no `on_secrets`,
 unless the last delivery or `on_secrets` failed: hvmd remembers the
 failure, so the same `hvm secrets` again delivers the set and runs the hook
@@ -1166,9 +1168,9 @@ cp -r skills/hvm path/to/project/.claude/skills/hvm   # from a clone, for one pr
   `rebuild: build context changed`; the YAML's `env` and `workdir` apply
   without one.
 - `on_data_create` runs only for a disk hvmd makes, so a workspace whose
-  data disk predates the hook never runs it; `hvm rebuild --drop-data`
-  from a YAML without `data` and the hook, then `hvm apply` of the full
-  YAML, makes a fresh disk that does, losing what the old one held.
+  data disk predates the hook never runs it; `hvm apply --drop-data` of a
+  copy of the YAML without `data` and the hook, then `hvm apply` of the
+  full YAML, makes a fresh disk that does, losing what the old one held.
 - A successful `hvm rebuild` leaves the previous image on the host,
   untagged, until `docker image prune` removes it.
 - A numeric `USER` the image cannot resolve with `getent passwd` keeps its

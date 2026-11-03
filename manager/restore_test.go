@@ -241,6 +241,31 @@ func TestRestoreRefusals(t *testing.T) {
 	})
 }
 
+// TestRestoreFromSnapshotWithoutEnvClearsIt pins that a restore writes the
+// snapshot's empty environment over the workspace's: no entry survives.
+func TestRestoreFromSnapshotWithoutEnvClearsIt(t *testing.T) {
+	f := newFixture(t)
+	src := f.createWithData(t, 1000, "src", "/home", 3)
+	f.snapshotOf(t, src, "clean")
+	w := f.createWithData(t, 1000, "demo", "/home", 3)
+	u := SpecUpdateOf(storeRow(t, f, w.ID))
+	u.ImageEnv, u.ImageWorkdir = []string{"PATH=/usr/bin"}, "/work"
+	u.Env, u.Workdir = map[string]string{"B": "2"}, "/x"
+	require.NoError(t, f.st.UpdateSpec(ctx, w.ID, u))
+
+	got, err := f.m.Restore(ctx, 1000, "demo", "clean")
+	require.NoError(t, err)
+	row := storeRow(t, f, w.ID)
+	assert.Empty(t, row.ImageEnv, "the snapshot's empty environment replaces the workspace's")
+	assert.Empty(t, row.ImageWorkdir)
+	assert.Empty(t, row.Env)
+	assert.Empty(t, row.Workdir)
+	assert.Empty(t, got.ImageEnv)
+	assert.Empty(t, got.ImageWorkdir)
+	assert.Empty(t, got.Env)
+	assert.Empty(t, got.Workdir)
+}
+
 func TestRestoreCopyFailureWritesSpecBack(t *testing.T) {
 	for _, missing := range []string{"rootfs.ext4", "data.ext4"} {
 		t.Run(missing, func(t *testing.T) {

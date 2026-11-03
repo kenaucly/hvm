@@ -988,7 +988,6 @@ func TestMigrationAddsDataHookAndEnv(t *testing.T) {
 	v, err := s.schemaVersion(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, len(migrations), v)
-	assert.Equal(t, 12, v)
 	want := map[string]string{
 		"data_create_pending": "0", "image_env": "''", "image_workdir": "''", "env": "''", "workdir": "''",
 	}

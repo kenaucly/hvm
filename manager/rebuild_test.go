@@ -964,15 +964,31 @@ func TestRebuildKeepingDataLeavesTheFlag(t *testing.T) {
 	}
 }
 
+// TestRebuildFailureLeavesDataCreatePending pins that a failed build seeds
+// nothing: a workspace without a data disk gains no flag, and one whose
+// flag is set keeps it with its disk.
 func TestRebuildFailureLeavesDataCreatePending(t *testing.T) {
-	f := newFixture(t)
-	w := f.create(t, 1000, "demo")
-	f.r.fail("docker buildx build", errors.New("boom"))
-	_, err := f.rebuildData(t, 1000, "demo", 10)
-	require.ErrorContains(t, err, "boom")
-	row := storeRow(t, f, w.ID)
-	assert.False(t, row.DataCreatePending, "a failed build seeds nothing")
-	assert.Empty(t, row.DataMount)
+	t.Run("no disk", func(t *testing.T) {
+		f := newFixture(t)
+		w := f.create(t, 1000, "demo")
+		f.r.fail("docker buildx build", errors.New("boom"))
+		_, err := f.rebuildData(t, 1000, "demo", 10)
+		require.ErrorContains(t, err, "boom")
+		row := storeRow(t, f, w.ID)
+		assert.False(t, row.DataCreatePending, "a failed build seeds nothing")
+		assert.Empty(t, row.DataMount)
+	})
+	t.Run("pending disk", func(t *testing.T) {
+		f := newFixture(t)
+		w := f.createWithData(t, 1000, "demo", "/home", 10)
+		require.True(t, storeRow(t, f, w.ID).DataCreatePending)
+		f.r.fail("docker buildx build", errors.New("boom"))
+		_, err := f.rebuildData(t, 1000, "demo", 10)
+		require.ErrorContains(t, err, "boom")
+		row := storeRow(t, f, w.ID)
+		assert.True(t, row.DataCreatePending, "the pending hook stays pending")
+		assert.Equal(t, "/home", row.DataMount)
+	})
 }
 
 func TestRebuildReplacesImageEnv(t *testing.T) {

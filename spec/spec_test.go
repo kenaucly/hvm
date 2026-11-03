@@ -84,19 +84,14 @@ func TestValidateNamesField(t *testing.T) {
 	assert.EqualError(t, w.Validate(), "resources.vcpus: must be 1-32, got 33")
 }
 
+// TestApplyDefaults pins the resources and the Dockerfile ApplyDefaults
+// fills, and that it keeps an absent dns list absent, for hvmd to fill from
+// its --default-dns, with such a spec valid.
 func TestApplyDefaults(t *testing.T) {
 	w := Workspace{Name: "demo"}
 	w.ApplyDefaults()
 	assert.Equal(t, Resources{VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10}, w.Resources)
-	assert.Empty(t, w.Network.DNS)
 	assert.Equal(t, "Dockerfile.hvm", w.Build.Dockerfile)
-}
-
-// TestApplyDefaultsLeavesDNSEmpty keeps an absent dns list absent, for hvmd
-// to fill from its --default-dns, and such a spec valid.
-func TestApplyDefaultsLeavesDNSEmpty(t *testing.T) {
-	w := Workspace{Name: "demo"}
-	w.ApplyDefaults()
 	assert.Nil(t, w.Network.DNS)
 	require.NoError(t, w.Validate())
 	w.Network.DNS = []string{"10.0.0.2", "dns.google"}

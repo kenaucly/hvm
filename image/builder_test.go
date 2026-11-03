@@ -190,6 +190,25 @@ func TestBuildRefusesHugeEnv(t *testing.T) {
 	assert.Len(t, info.Env, 2)
 }
 
+// TestBuildRefusesHugeEnvBeforeUserLookup pins the order: an Env over the
+// bound fails before a numeric user is resolved with getent.
+func TestBuildRefusesHugeEnvBeforeUserLookup(t *testing.T) {
+	cfg, err := json.Marshal(struct {
+		User       string
+		Env        []string
+		WorkingDir string
+	}{User: "1001", Env: []string{"A=" + strings.Repeat("x", image.MaxImageEnv-2)}})
+	require.NoError(t, err)
+	f := &run.Fake{Outputs: map[string]string{
+		"docker image inspect":                               string(cfg) + "\n",
+		"docker run --rm --network none --entrypoint getent": "dev:x:1001:1001::/home/dev:/bin/sh\n",
+		"docker run --rm --network none --entrypoint cat":    osRelease,
+	}}
+	_, err = image.DockerBuildx{Run: f, WorkDir: t.TempDir(), Agent: agentFile(t)}.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"}))
+	require.EqualError(t, err, "image env is over 64 KiB")
+	assert.Equal(t, 0, countPrefix(f.Calls, "docker run --rm --network none --entrypoint getent"), "refused before the user lookup")
+}
+
 func TestBuildInspectFailure(t *testing.T) {
 	f := &run.Fake{
 		Outputs: map[string]string{"docker run --rm --network none --entrypoint cat": osRelease},

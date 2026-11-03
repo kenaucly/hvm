@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/kenaucly/hvm/internal/run"
@@ -177,7 +178,10 @@ func TestWriteFileNeverLeavesThePathMissing(t *testing.T) {
 
 	path := filepath.Join(dir, "etc/hvm/env")
 	stop := make(chan struct{})
-	missed := make(chan int)
+	var stopOnce sync.Once
+	stopReader := func() { stopOnce.Do(func() { close(stop) }) }
+	defer stopReader() // a failed write must not leave the reader spinning
+	missed := make(chan int, 1)
 	go func() {
 		n := 0
 		for {
@@ -197,6 +201,6 @@ func TestWriteFileNeverLeavesThePathMissing(t *testing.T) {
 	for i := range 2000 {
 		require.NoError(t, WriteFile(root, "etc/hvm/env", strconv.Itoa(i)+"\n", 0o644))
 	}
-	close(stop)
+	stopReader()
 	assert.Zero(t, <-missed, "an open found no file at the path")
 }

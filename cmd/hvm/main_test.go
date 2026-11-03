@@ -138,10 +138,10 @@ func TestWriteTableWithoutOwner(t *testing.T) {
 
 func TestCreatePacksContextAndStreamsLog(t *testing.T) {
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "hvm.yaml"), []byte("name: demo\n"), 0o644)
-	os.WriteFile(filepath.Join(dir, "Dockerfile.hvm"), []byte("FROM ubuntu:24.04\n"), 0o644)
-	os.WriteFile(filepath.Join(dir, ".dockerignore"), []byte("*.log\n"), 0o644)
-	os.WriteFile(filepath.Join(dir, "junk.log"), nil, 0o644)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "hvm.yaml"), []byte("name: demo\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "Dockerfile.hvm"), []byte("FROM ubuntu:24.04\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".dockerignore"), []byte("*.log\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "junk.log"), nil, 0o644))
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/workspaces", func(w http.ResponseWriter, r *http.Request) {
 		mr, _ := r.MultipartReader()
@@ -170,8 +170,8 @@ func TestCreatePacksContextAndStreamsLog(t *testing.T) {
 func writeDataSpec(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "hvm.yaml"), []byte("name: demo\nresources:\n  disk_gib: 20\ndata:\n  size_gib: 40\n"), 0o644)
-	os.WriteFile(filepath.Join(dir, "Dockerfile.hvm"), []byte("FROM ubuntu:24.04\n"), 0o644)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "hvm.yaml"), []byte("name: demo\nresources:\n  disk_gib: 20\ndata:\n  size_gib: 40\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "Dockerfile.hvm"), []byte("FROM ubuntu:24.04\n"), 0o644))
 	return filepath.Join(dir, "hvm.yaml")
 }
 
@@ -199,21 +199,24 @@ func TestBuildSpecFillsData(t *testing.T) {
 // values unexpanded, and workdir reach the CreateSpec, and that a file
 // without them gives nil and "".
 func TestCreateSpecCarriesEnvAndWorkdir(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "hvm.yaml")
-	os.WriteFile(path, []byte("name: demo\nenv:\n  GOPATH: $HOME/go\n  EDITOR: vim\nworkdir: ~/src\n"), 0o644)
-	ws, err := spec.Load(path)
-	require.NoError(t, err)
-	cs := createSpec(ws)
-	assert.Equal(t, map[string]string{"GOPATH": "$HOME/go", "EDITOR": "vim"}, cs.Env)
-	assert.Equal(t, "~/src", cs.Workdir)
-
-	os.WriteFile(path, []byte("name: demo\n"), 0o644)
-	ws, err = spec.Load(path)
-	require.NoError(t, err)
-	cs = createSpec(ws)
-	assert.Nil(t, cs.Env)
-	assert.Equal(t, "", cs.Workdir)
+	for name, c := range map[string]struct {
+		yaml    string
+		env     map[string]string
+		workdir string
+	}{
+		"set":   {"name: demo\nenv:\n  GOPATH: $HOME/go\n  EDITOR: vim\nworkdir: ~/src\n", map[string]string{"GOPATH": "$HOME/go", "EDITOR": "vim"}, "~/src"},
+		"unset": {"name: demo\n", nil, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "hvm.yaml")
+			require.NoError(t, os.WriteFile(path, []byte(c.yaml), 0o644))
+			ws, err := spec.Load(path)
+			require.NoError(t, err)
+			cs := createSpec(ws)
+			assert.Equal(t, c.env, cs.Env)
+			assert.Equal(t, c.workdir, cs.Workdir)
+		})
+	}
 }
 
 func TestRebuildPacksContextAndStreamsLog(t *testing.T) {
@@ -292,8 +295,8 @@ func TestCreateSymlinkedContext(t *testing.T) {
 	dir := t.TempDir()
 	real := filepath.Join(dir, "real")
 	require.NoError(t, os.MkdirAll(filepath.Join(real, "build"), 0o755))
-	os.WriteFile(filepath.Join(real, "hvm.yaml"), []byte("name: demo\nbuild:\n  dockerfile: build/Dockerfile\n"), 0o644)
-	os.WriteFile(filepath.Join(real, "build", "Dockerfile"), []byte("FROM ubuntu:24.04\n"), 0o644)
+	require.NoError(t, os.WriteFile(filepath.Join(real, "hvm.yaml"), []byte("name: demo\nbuild:\n  dockerfile: build/Dockerfile\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(real, "build", "Dockerfile"), []byte("FROM ubuntu:24.04\n"), 0o644))
 	require.NoError(t, os.Symlink(real, filepath.Join(dir, "link")))
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/workspaces", func(w http.ResponseWriter, r *http.Request) {
@@ -316,8 +319,8 @@ func TestCreateDockerfileOutsideContext(t *testing.T) {
 	dir := t.TempDir()
 	ws := filepath.Join(dir, "ws")
 	require.NoError(t, os.Mkdir(ws, 0o755))
-	os.WriteFile(filepath.Join(ws, "hvm.yaml"), []byte("name: demo\nbuild:\n  dockerfile: ../Dockerfile.hvm\n"), 0o644)
-	os.WriteFile(filepath.Join(dir, "Dockerfile.hvm"), []byte("FROM ubuntu:24.04\n"), 0o644)
+	require.NoError(t, os.WriteFile(filepath.Join(ws, "hvm.yaml"), []byte("name: demo\nbuild:\n  dockerfile: ../Dockerfile.hvm\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "Dockerfile.hvm"), []byte("FROM ubuntu:24.04\n"), 0o644))
 	var out, errb bytes.Buffer
 	code := run(ctx, []string{"--socket", stubServer(t, http.NewServeMux()), "create", "-f", filepath.Join(ws, "hvm.yaml")}, &out, &errb, noEnv)
 	assert.Equal(t, 1, code)
@@ -490,8 +493,8 @@ func TestStartInterruptedExits130(t *testing.T) {
 func writeHooksSpec(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "hvm.yaml"), []byte("name: demo\nhooks:\n  on_create: [\"true\"]\n"), 0o644)
-	os.WriteFile(filepath.Join(dir, "Dockerfile.hvm"), []byte("FROM ubuntu:24.04\n"), 0o644)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "hvm.yaml"), []byte("name: demo\nhooks:\n  on_create: [\"true\"]\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "Dockerfile.hvm"), []byte("FROM ubuntu:24.04\n"), 0o644))
 	return filepath.Join(dir, "hvm.yaml")
 }
 
