@@ -628,7 +628,10 @@ secrets, as the 5b spec says, so the flag survives a restore rather than
 coming from the snapshot, while a clone takes the snapshot's secrets, flag
 included; and the CLI, hvmd and the agent parse a flagged value through
 one function, `internal/sshkey.ParsePrivate`, so the three refuse it with
-the same words.
+the same words. A load builds a fresh keyring and swaps it in once every
+key is added, so a ring a user locked with `ssh-add -x` or a key that
+fails to add never touches the set being served, and a connection opened
+before a load keeps the ring it connected to.
 
 Deferred to later:
 

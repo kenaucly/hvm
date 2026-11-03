@@ -855,6 +855,10 @@ cp -r skills/hvm path/to/project/.claude/skills/hvm   # from a clone, for one pr
   a key under a passphrase is refused, and certificates are not loaded. A
   suspended workspace's memory file on the host holds the loaded keys, as
   it holds the secrets tmpfs.
+- The in-guest ssh agent's keyring lives in `hvm-agent`'s memory, so after
+  an agent crash and its systemd restart the socket is gone until the next
+  `hvm start` or an `hvm secrets` delivery with a changed set; a resume
+  restores it with the agent's memory.
 - `hvm ssh`, `hvm forward` and the `hvm ssh-config` stanza forward the ssh
   agent by default, which lets any process in the guest, including code an
   agent runs there, sign with the keys of the machine running `hvm` while a
