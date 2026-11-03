@@ -18,8 +18,8 @@ import (
 	"github.com/kenaucly/hvm/agent/wire"
 )
 
-// commandPath is the PATH every command runs with, and the one Start
-// searches for an argv[0] without a slash.
+// commandPath is the PATH every command starts from, which the entries of
+// the environment directory may replace.
 const commandPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 // ExecRunner runs commands with os/exec as the user of the request.
@@ -27,21 +27,26 @@ const commandPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bi
 // set, else Hostname; EnvFile is the exported secrets' env file, read at
 // every Start, "" meaning /run/hvm/env. Its variables reach only a command
 // running as root or as a user in the file's group, mirroring the file's
-// 0440 mode.
+// 0440 mode. EnvDir is the directory of the env and workdir files Setup
+// writes, read at every Start, "" meaning /etc/hvm.
 type ExecRunner struct {
 	Hostname string
 	Identity Identifier
 	EnvFile  string
+	EnvDir   string
 }
 
 // Start runs req.Argv as req.User (root when empty, a uid when all digits)
-// in req.Dir (the user's home when empty, or "/" when the home is not a
-// directory), with a fixed environment followed by the variables of the
-// env file, none when it does not exist or when req.User is neither root
-// nor in the file's group, then HVM_HOOK when req.Hook is set, in a
-// process group of its own on pipes or, with req.Pty, in a session of its
-// own on a new pty with TERM set last. ctx is not tied to the command:
-// Serve ends it with its own SIGTERM, SIGKILL sequence.
+// in the directory workDir picks from req.Dir, the configured workdir and
+// the user's home. Its environment is a fixed base, then the entries of
+// EnvDir's env file, then the variables of the secrets' env file, none when
+// it does not exist or when req.User is neither root nor in the file's
+// group, then HVM_HOOK when req.Hook is set, a later entry replacing an
+// earlier one of its name in place. A bare argv[0] is looked up along the
+// PATH that results. The command runs in a process group of its own on
+// pipes or, with req.Pty, in a session of its own on a new pty with TERM
+// set last. ctx is not tied to the command: Serve ends it with its own
+// SIGTERM, SIGKILL sequence.
 func (r ExecRunner) Start(_ context.Context, req wire.ExecRequest) (Process, error) {
 	u, err := lookupUser(req.User)
 	if err != nil {
@@ -56,11 +61,8 @@ func (r ExecRunner) Start(_ context.Context, req wire.ExecRequest) (Process, err
 		return nil, fmt.Errorf("user %s: gid %q: %w", u.Username, u.Gid, err)
 	}
 
-	dir, err := workDir(req.Dir, u.HomeDir)
-	if err != nil {
-		return nil, err
-	}
-	path, err := findCommand(req.Argv[0])
+	fileEnv, configured := readEnvDir(r.EnvDir)
+	dir, err := workDir(req.Dir, resolveHome(configured, u.HomeDir), u.HomeDir)
 	if err != nil {
 		return nil, err
 	}
@@ -75,23 +77,35 @@ func (r ExecRunner) Start(_ context.Context, req wire.ExecRequest) (Process, err
 		hostname = r.Identity.Hostname()
 	}
 
-	// The command is built from the resolved path, which has a slash, so
-	// exec.Command does not search the agent's own PATH; Args keeps argv[0]
-	// as the request spelled it.
-	cmd := exec.Command(path, req.Argv[1:]...)
-	cmd.Args[0] = req.Argv[0]
-	cmd.Dir = dir
-	cmd.Env = []string{
+	env := []string{
 		"PATH=" + commandPath,
 		"HOME=" + u.HomeDir,
 		"USER=" + u.Username,
 		"LANG=C.UTF-8",
 		"HVM_WORKSPACE=" + hostname,
 	}
-	cmd.Env = append(cmd.Env, secrets...)
-	if req.Hook != "" {
-		cmd.Env = append(cmd.Env, "HVM_HOOK="+req.Hook)
+	for _, e := range fileEnv {
+		env = setEnv(env, e)
 	}
+	for _, e := range secrets {
+		env = setEnv(env, e)
+	}
+	if req.Hook != "" {
+		env = setEnv(env, "HVM_HOOK="+req.Hook)
+	}
+	searchPath, _ := getEnv(env, "PATH")
+	path, err := findCommand(req.Argv[0], searchPath)
+	if err != nil {
+		return nil, err
+	}
+
+	// The command is built from the resolved path, which has a slash, so
+	// exec.Command does not search the agent's own PATH; Args keeps argv[0]
+	// as the request spelled it.
+	cmd := exec.Command(path, req.Argv[1:]...)
+	cmd.Args[0] = req.Argv[0]
+	cmd.Dir = dir
+	cmd.Env = env
 	cmd.SysProcAttr = &syscall.SysProcAttr{}
 	if int(uid) != os.Getuid() || int(gid) != os.Getgid() {
 		cmd.SysProcAttr.Credential = &syscall.Credential{
@@ -106,7 +120,7 @@ func (r ExecRunner) Start(_ context.Context, req wire.ExecRequest) (Process, err
 		if term == "" {
 			term = "xterm"
 		}
-		cmd.Env = append(cmd.Env, "TERM="+term)
+		cmd.Env = setEnv(cmd.Env, "TERM="+term)
 		return startPty(cmd, int(uid), int(gid), req.Rows, req.Cols)
 	}
 
@@ -162,6 +176,46 @@ func readEnvFile(path string, uid, gid uint32, groups []uint32) ([]string, error
 		slog.Warn("env file", "path", path, "line", n)
 	}
 	return vars, nil
+}
+
+// readEnvDir returns the entries of the env file in dir, /etc/hvm when it
+// is "", and the content of its workdir file without one trailing newline;
+// a file that does not exist means none. An entry ParseEnvFile cannot parse
+// is left out and logged as a warning naming its line, and a file that
+// cannot be read is logged and means none, so an exec never fails on them.
+func readEnvDir(dir string) (env []string, workdir string) {
+	if dir == "" {
+		dir = defaultEnvDir
+	}
+	envPath := filepath.Join(dir, "env")
+	if f, err := os.Open(envPath); err == nil {
+		vars, bad, err := ParseEnvFile(f)
+		f.Close()
+		if err != nil {
+			slog.Warn("env file", "path", envPath, "err", err)
+		}
+		for _, n := range bad {
+			slog.Warn("env file", "path", envPath, "line", n)
+		}
+		env = vars
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		slog.Warn("env file", "path", envPath, "err", err)
+	}
+	workdirPath := filepath.Join(dir, "workdir")
+	if b, err := os.ReadFile(workdirPath); err == nil {
+		workdir = strings.TrimSuffix(string(b), "\n")
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		slog.Warn("workdir file", "path", workdirPath, "err", err)
+	}
+	return env, workdir
+}
+
+// resolveHome returns p with a leading ~/ replaced by home.
+func resolveHome(p, home string) string {
+	if rest, ok := strings.CutPrefix(p, "~/"); ok {
+		return filepath.Join(home, rest)
+	}
+	return p
 }
 
 // envFileFor reports whether the env file described by info is for a
@@ -221,9 +275,10 @@ func allDigits(s string) bool {
 	return true
 }
 
-// workDir is dir when set and a directory; otherwise home when it is a
-// directory, else "/".
-func workDir(dir, home string) (string, error) {
+// workDir is dir when set, which must be a directory; otherwise configured
+// when set and a directory, a configured one that is not falling back with
+// a warning; otherwise home when it is a directory, else "/".
+func workDir(dir, configured, home string) (string, error) {
 	if dir != "" {
 		fi, err := os.Stat(dir)
 		if err != nil {
@@ -234,6 +289,16 @@ func workDir(dir, home string) (string, error) {
 		}
 		return dir, nil
 	}
+	if configured != "" {
+		fi, err := os.Stat(configured)
+		if err == nil && fi.IsDir() {
+			return configured, nil
+		}
+		if err == nil {
+			err = syscall.ENOTDIR
+		}
+		slog.Warn("workdir", "path", configured, "err", err)
+	}
 	if fi, err := os.Stat(home); err == nil && fi.IsDir() {
 		return home, nil
 	}
@@ -241,12 +306,15 @@ func workDir(dir, home string) (string, error) {
 }
 
 // findCommand returns argv0 itself when it has a slash, else the first
-// executable regular file named argv0 in commandPath.
-func findCommand(argv0 string) (string, error) {
+// executable regular file named argv0 in an absolute directory of path.
+func findCommand(argv0, path string) (string, error) {
 	if strings.Contains(argv0, "/") {
 		return argv0, nil
 	}
-	for _, dir := range filepath.SplitList(commandPath) {
+	for _, dir := range filepath.SplitList(path) {
+		if !filepath.IsAbs(dir) {
+			continue
+		}
 		p := filepath.Join(dir, argv0)
 		if fi, err := os.Stat(p); err == nil && fi.Mode().IsRegular() && fi.Mode()&0o111 != 0 {
 			return p, nil

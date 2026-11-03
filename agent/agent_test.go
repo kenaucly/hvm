@@ -170,9 +170,16 @@ func serveFreezer(t *testing.T, ctx context.Context, r agent.Runner, m agent.Mou
 // serveIdentifier is serveFreezer with the Identifier idf, nil included.
 func serveIdentifier(t *testing.T, ctx context.Context, r agent.Runner, m agent.Mounter, sw agent.SecretWriter, fz agent.Freezer, idf agent.Identifier) (net.Conn, *wire.Encoder, *wire.Decoder, <-chan error) {
 	t.Helper()
+	return serveEnvironment(t, ctx, r, m, sw, fz, idf, nil)
+}
+
+// serveEnvironment is serveIdentifier with the Environment env, nil
+// included.
+func serveEnvironment(t *testing.T, ctx context.Context, r agent.Runner, m agent.Mounter, sw agent.SecretWriter, fz agent.Freezer, idf agent.Identifier, env agent.Environment) (net.Conn, *wire.Encoder, *wire.Decoder, <-chan error) {
+	t.Helper()
 	host, guest := net.Pipe()
 	done := make(chan error, 1)
-	go func() { done <- agent.Serve(ctx, guest, r, m, sw, fz, idf, "test") }()
+	go func() { done <- agent.Serve(ctx, guest, r, m, sw, fz, idf, env, "test") }()
 	t.Cleanup(func() { host.Close() })
 
 	enc, dec := wire.NewEncoder(host), wire.NewDecoder(host)
@@ -182,7 +189,7 @@ func serveIdentifier(t *testing.T, ctx context.Context, r agent.Runner, m agent.
 	var hello wire.Hello
 	require.NoError(t, f.Unmarshal(&hello))
 	assert.Equal(t, wire.Protocol, hello.Protocol)
-	assert.Equal(t, 9, hello.Protocol)
+	assert.Equal(t, 10, hello.Protocol)
 	assert.Equal(t, "test", hello.Version)
 	return host, enc, dec, done
 }
@@ -415,7 +422,7 @@ func TestServeExecRefusesUnknownHook(t *testing.T) {
 		assert.NoError(t, waitDone(t, done))
 		assert.False(t, r.wasStarted(), hook)
 	}
-	for _, hook := range []string{"on_create", "on_start", "on_secrets"} {
+	for _, hook := range []string{"on_create", "on_start", "on_secrets", "on_data_create"} {
 		r := newFakeRunner()
 		_, enc, dec, done := session(t, r)
 		sendExec(t, enc, wire.ExecRequest{Argv: []string{"id"}, Hook: hook})
@@ -1181,4 +1188,100 @@ func TestServeBadFreezePayloadIsError(t *testing.T) {
 	assert.Contains(t, e.Message, "bad freeze request: ")
 	assert.Error(t, waitDone(t, done))
 	assert.Empty(t, z.calls)
+}
+
+// fakeEnvironment records each Write as "environment" in the call log of
+// mnt, so a test sees it beside the identity and the mounts, and its
+// arguments in calls; it fails with err when it is set.
+type fakeEnvironment struct {
+	mnt   *fakeMounter
+	calls []environmentCall
+	err   error
+}
+
+// environmentCall is the arguments of one Write.
+type environmentCall struct {
+	user          string
+	imageEnv, env []string
+	workdir       string
+}
+
+func (e *fakeEnvironment) Write(user string, imageEnv, env []string, workdir string) error {
+	e.mnt.calls = append(e.mnt.calls, "environment")
+	e.calls = append(e.calls, environmentCall{user: user, imageEnv: imageEnv, env: env, workdir: workdir})
+	return e.err
+}
+
+func TestServeSetupWritesEnvironment(t *testing.T) {
+	m := &fakeMounter{}
+	sw := &fakeSecrets{mnt: m}
+	env := &fakeEnvironment{mnt: m}
+	host, enc, dec, done := serveEnvironment(t, context.Background(), nil, m, sw, nil, &fakeIdentifier{mnt: m}, env)
+	require.NoError(t, enc.WriteJSON(wire.TypeSetup, wire.Setup{
+		Mounts:   []wire.Mount{{Label: "hvm-data", Path: "/home"}},
+		User:     "dev",
+		Identity: demo2,
+		ImageEnv: []string{"PATH=/opt/bin"},
+		Env:      []string{"A=1"},
+		Workdir:  "~/app",
+	}))
+
+	f := readFrame(t, dec)
+	assert.Equal(t, wire.TypeDone, f.Type, "payload %q", f.Payload)
+	assert.Equal(t, []environmentCall{{user: "dev", imageEnv: []string{"PATH=/opt/bin"}, env: []string{"A=1"}, workdir: "~/app"}}, env.calls)
+	assert.Equal(t, []string{"identity demo2", "environment", "hvm-data /home"}, m.calls, "after the identity, before the mounts")
+	host.Close()
+	assert.NoError(t, waitDone(t, done))
+
+	// Review Focus 6: an empty environment is written too, so the files go.
+	m = &fakeMounter{}
+	env = &fakeEnvironment{mnt: m}
+	host, enc, dec, done = serveEnvironment(t, context.Background(), nil, m, &fakeSecrets{}, nil, nil, env)
+	require.NoError(t, enc.WriteJSON(wire.TypeSetup, wire.Setup{User: "dev"}))
+	f = readFrame(t, dec)
+	assert.Equal(t, wire.TypeDone, f.Type, "payload %q", f.Payload)
+	assert.Equal(t, []environmentCall{{user: "dev"}}, env.calls)
+	host.Close()
+	assert.NoError(t, waitDone(t, done))
+}
+
+func TestServeSetupEnvironmentErrorIsErrorFrame(t *testing.T) {
+	m := &fakeMounter{}
+	sw := &fakeSecrets{mnt: m}
+	env := &fakeEnvironment{mnt: m, err: errors.New("env file: read-only file system")}
+	_, enc, dec, done := serveEnvironment(t, context.Background(), nil, m, sw, nil, nil, env)
+	require.NoError(t, enc.WriteJSON(wire.TypeSetup, wire.Setup{
+		Mounts: []wire.Mount{{Label: "hvm-data", Path: "/home"}},
+		Env:    []string{"A=1"},
+	}))
+	expectError(t, dec, "env file: read-only file system")
+	assert.NoError(t, waitDone(t, done))
+	assert.Equal(t, []string{"environment"}, m.calls, "nothing is mounted after a failed environment")
+	assert.Empty(t, sw.calls)
+}
+
+func TestServeSetupWithoutEnvironment(t *testing.T) {
+	m := &fakeMounter{}
+	host, enc, dec, done := serveEnvironment(t, context.Background(), nil, m, &fakeSecrets{}, nil, nil, nil)
+	require.NoError(t, enc.WriteJSON(wire.TypeSetup, wire.Setup{Mounts: []wire.Mount{{Label: "hvm-data", Path: "/home"}}}))
+	f := readFrame(t, dec)
+	assert.Equal(t, wire.TypeDone, f.Type, "payload %q", f.Payload)
+	host.Close()
+	assert.NoError(t, waitDone(t, done))
+
+	for _, req := range []wire.Setup{
+		{ImageEnv: []string{"A=1"}},
+		{Env: []string{"A=1"}},
+		{Workdir: "/srv"},
+	} {
+		m := &fakeMounter{}
+		sw := &fakeSecrets{}
+		req.Mounts = []wire.Mount{{Label: "hvm-data", Path: "/home"}}
+		_, enc, dec, done := serveEnvironment(t, context.Background(), nil, m, sw, nil, nil, nil)
+		require.NoError(t, enc.WriteJSON(wire.TypeSetup, req))
+		expectError(t, dec, "no environment")
+		assert.NoError(t, waitDone(t, done))
+		assert.Empty(t, m.calls, "%+v", req)
+		assert.Empty(t, sw.calls, "%+v", req)
+	}
 }

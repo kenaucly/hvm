@@ -4,6 +4,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"os/user"
 	"testing"
 	"time"
 )
@@ -79,4 +80,10 @@ func NewKeyring(dir string, chown func(path string, uid, gid int) error) *Keyrin
 func WithKeyringLog(k *Keyring, log *slog.Logger) *Keyring {
 	k.log = log
 	return k
+}
+
+// NewOSEnvironment returns an OSEnvironment over root using lookup in place
+// of the real user lookup; nil keeps the real one.
+func NewOSEnvironment(root string, lookup func(name string) (*user.User, error)) *OSEnvironment {
+	return &OSEnvironment{root: root, lookup: lookup}
 }

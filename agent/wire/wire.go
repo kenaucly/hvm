@@ -4,10 +4,10 @@
 //
 // The agent sends Hello first. The host's next frame picks the session: Exec
 // runs a command, Connect opens a raw byte pipe to a guest TCP port once the
-// agent answers Connected, Setup applies the workspace's identity, mounts
-// data disks, writes the secrets and ends with Done, Freeze syncs and
-// freezes filesystems and Thaw thaws them and steps the clock forward,
-// each ending with Done. During an exec the agent grants Stdin bytes with
+// agent answers Connected, Setup applies the workspace's identity and
+// environment, mounts data disks, writes the secrets and ends with Done,
+// Freeze syncs and freezes filesystems and Thaw thaws them and steps the
+// clock forward, each ending with Done. During an exec the agent grants Stdin bytes with
 // Credit frames, StdinWindow on accepting the Exec and CreditStep each time
 // that many more bytes have reached the command; the host never has more
 // Stdin bytes in flight than granted.
@@ -29,9 +29,9 @@ import (
 
 const (
 	// Protocol is the compatibility contract the agent announces in Hello.
-	// 9 adds a secret's ssh_key flag, which an agent of 8 would silently
-	// ignore.
-	Protocol = 9
+	// 10 adds a Setup's image_env, env and workdir, which an agent of 9
+	// would silently ignore.
+	Protocol = 10
 	// Port is the agent's vsock port.
 	Port uint32 = 1024
 	// MaxPayload is the longest payload a Decoder accepts or an Encoder
@@ -137,12 +137,13 @@ type Hello struct {
 }
 
 // ExecRequest asks the agent to run Argv, with no shell, as User in Dir. An
-// empty User means root; an empty Dir means the user's home, else "/". With
+// empty User means root; an empty Dir means the workdir the last Setup
+// configured when it is a directory, else the user's home, else "/". With
 // Pty the command runs on a pseudo-terminal sized Rows by Cols with TERM set
 // to Term; an empty Term means xterm and a zero size means 24 by 80. Term,
 // Rows and Cols only matter with Pty. Hook, when set, names the hook the
-// command belongs to, on_create, on_start or on_secrets, and becomes
-// HVM_HOOK in its environment; any other name is refused.
+// command belongs to, on_create, on_start, on_secrets or on_data_create,
+// and becomes HVM_HOOK in its environment; any other name is refused.
 type ExecRequest struct {
 	Argv []string `json:"argv"`
 	User string   `json:"user"`
@@ -167,14 +168,21 @@ type Mount struct {
 }
 
 // Setup asks the agent to make the guest match it: apply Identity, then
-// mount Mounts in order, then write exactly Secrets for User, the default
-// login user ("" means root), before the host goes on. A zero Identity is
-// not applied.
+// write the environment, then mount Mounts in order, then write exactly
+// Secrets for User, the default login user ("" means root), before the host
+// goes on. A zero Identity is not applied. The environment is ImageEnv, the
+// image's NAME=value entries, Env, the YAML's in name order, whose $NAME
+// the agent expands, and Workdir, the default directory of an exec; the
+// agent writes them to /etc/hvm/env and /etc/hvm/workdir, and an empty one
+// removes its file.
 type Setup struct {
 	Mounts   []Mount  `json:"mounts"`
 	Secrets  []Secret `json:"secrets"`
 	User     string   `json:"user"`
 	Identity Identity `json:"identity"`
+	ImageEnv []string `json:"image_env,omitempty"`
+	Env      []string `json:"env,omitempty"`
+	Workdir  string   `json:"workdir,omitempty"`
 }
 
 // Identity is what Finalize bakes into /etc at build time, re-asserted at

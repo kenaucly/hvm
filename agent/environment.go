@@ -1,0 +1,154 @@
+package agent
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/user"
+	"strings"
+
+	"github.com/kenaucly/hvm/storage"
+)
+
+// defaultEnvDir is the directory holding the environment files Setup
+// writes and every exec reads back: env, the merged entries, and workdir,
+// the default working directory.
+const defaultEnvDir = "/etc/hvm"
+
+// The environment files under the root OSEnvironment writes to.
+const (
+	envFileRel     = "etc/hvm/env"
+	workdirFileRel = "etc/hvm/workdir"
+)
+
+// Environment writes a workspace's environment to the guest.
+type Environment interface {
+	// Write writes the merge of imageEnv and env, the YAML's entries
+	// expanded for user, to /etc/hvm/env and workdir to /etc/hvm/workdir,
+	// removing a file whose content would be empty. Errors read
+	// "env file: <error>" or "workdir file: <error>".
+	Write(user string, imageEnv, env []string, workdir string) error
+}
+
+// OSEnvironment is the real Environment over an os.Root on /: its zero
+// value is real; the fields replace parts of it in tests.
+type OSEnvironment struct {
+	// root is the tree holding etc, "" meaning /.
+	root string
+	// lookup resolves the user the YAML's entries expand for.
+	lookup func(name string) (*user.User, error)
+}
+
+// Write merges imageEnv and env with MergeEnv against the base an exec of
+// user starts from, PATH, HOME, USER and LANG, then writes etc/hvm/env as
+// one EnvLine per merged entry and etc/hvm/workdir as workdir and a
+// newline, root-owned with mode 0644 in a directory of mode 0755, through
+// storage.WriteFile, which replaces whatever is there. An empty merge
+// removes etc/hvm/env and an empty workdir etc/hvm/workdir. user, "" for
+// root, is looked up only when env has an entry to expand, so an empty
+// environment never fails on it. It holds setupMu, as Apply does.
+func (o *OSEnvironment) Write(name string, imageEnv, env []string, workdir string) error {
+	setupMu.Lock()
+	defer setupMu.Unlock()
+	var base []string
+	if len(env) > 0 {
+		lookup := o.lookup
+		if lookup == nil {
+			lookup = lookupUser
+		}
+		u, err := lookup(name)
+		if err != nil {
+			return err
+		}
+		base = []string{"PATH=" + commandPath, "HOME=" + u.HomeDir, "USER=" + u.Username, "LANG=C.UTF-8"}
+	}
+	merged := MergeEnv(base, imageEnv, env)
+
+	dir := o.root
+	if dir == "" {
+		dir = "/"
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return fmt.Errorf("env file: %w", err)
+	}
+	defer root.Close()
+
+	var content strings.Builder
+	for _, e := range merged {
+		k, v, _ := strings.Cut(e, "=")
+		content.WriteString(EnvLine(k, []byte(v)))
+	}
+	if err := writeOrRemove(root, envFileRel, content.String()); err != nil {
+		return fmt.Errorf("env file: %w", err)
+	}
+	if workdir != "" {
+		workdir += "\n"
+	}
+	if err := writeOrRemove(root, workdirFileRel, workdir); err != nil {
+		return fmt.Errorf("workdir file: %w", err)
+	}
+	return nil
+}
+
+// writeOrRemove writes content to rel under root with mode 0644, or removes
+// rel when content is empty; a file already gone is no error.
+func writeOrRemove(root *os.Root, rel, content string) error {
+	if content != "" {
+		return storage.WriteFile(root, rel, content, 0o644)
+	}
+	if err := root.Remove(rel); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// MergeEnv returns the image's entries in order, then each of env, the
+// YAML's, replacing an entry of its name in place or appended. Before a
+// YAML entry is merged, $NAME and ${NAME} in its value expand as os.Expand
+// does against base, the image's entries and the YAML entries merged
+// before it, a later one of a name hiding an earlier one; an unknown name
+// expands to "" and a ~ is kept as it is. Image entries are never
+// expanded. The result never holds base itself.
+func MergeEnv(base, imageEnv, env []string) []string {
+	var out []string
+	for _, e := range imageEnv {
+		out = setEnv(out, e)
+	}
+	for _, e := range env {
+		k, v, _ := strings.Cut(e, "=")
+		v = os.Expand(v, func(name string) string {
+			if val, ok := getEnv(out, name); ok {
+				return val
+			}
+			val, _ := getEnv(base, name)
+			return val
+		})
+		out = setEnv(out, k+"="+v)
+	}
+	return out
+}
+
+// setEnv returns list with entry, NAME=value, replacing the entry of its
+// name in place, else appended.
+func setEnv(list []string, entry string) []string {
+	name, _, _ := strings.Cut(entry, "=")
+	for i, e := range list {
+		if k, _, _ := strings.Cut(e, "="); k == name {
+			list[i] = entry
+			return list
+		}
+	}
+	return append(list, entry)
+}
+
+// getEnv returns the value of the entry of list named name.
+func getEnv(list []string, name string) (string, bool) {
+	for _, e := range list {
+		if k, v, _ := strings.Cut(e, "="); k == name {
+			return v, true
+		}
+	}
+	return "", false
+}

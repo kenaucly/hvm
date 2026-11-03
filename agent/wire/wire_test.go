@@ -101,7 +101,7 @@ func TestTypeString(t *testing.T) {
 // TestSetupCarriesIdentity pins a Setup carrying the workspace's identity,
 // hostname and DNS only, under the spec's JSON names and round-trips whole.
 func TestSetupCarriesIdentity(t *testing.T) {
-	assert.Equal(t, 9, Protocol)
+	assert.Equal(t, 10, Protocol)
 	req := Setup{User: "dev", Identity: Identity{Hostname: "demo2", DNS: []string{"1.1.1.1"}}}
 	var buf bytes.Buffer
 	require.NoError(t, NewEncoder(&buf).WriteJSON(TypeSetup, req))
@@ -117,7 +117,7 @@ func TestSetupCarriesIdentity(t *testing.T) {
 // JSON names, each left out when zero so that the payloads of the protocol
 // before are unchanged, and the protocol number.
 func TestProtocolFields(t *testing.T) {
-	assert.Equal(t, 9, Protocol)
+	assert.Equal(t, 10, Protocol)
 	for _, tc := range []struct {
 		v        any
 		want     string
@@ -157,7 +157,7 @@ func TestProtocolFields(t *testing.T) {
 // left out when false so that the payloads of protocol 8 are unchanged, and
 // round-trips both through a frame.
 func TestProtocolNineFields(t *testing.T) {
-	assert.Equal(t, 9, Protocol)
+	assert.Equal(t, 10, Protocol)
 	for _, tc := range []struct {
 		v    Secret
 		want string
@@ -273,4 +273,25 @@ func TestFullSecretSetFitsOneFrame(t *testing.T) {
 	var got Setup
 	require.NoError(t, f.Unmarshal(&got))
 	assert.Equal(t, req, got)
+}
+
+// TestProtocolTenFields pins the environment fields protocol 10 adds to a
+// Setup under their JSON names, each left out when zero so that the
+// payloads of protocol 9 are unchanged, and round-trips them through a
+// frame.
+func TestProtocolTenFields(t *testing.T) {
+	assert.Equal(t, 10, Protocol)
+	req := Setup{User: "dev", ImageEnv: []string{"PATH=/opt/bin", `PS1=\$ `}, Env: []string{"A=1", "B=$A"}, Workdir: "~/app"}
+	var buf bytes.Buffer
+	require.NoError(t, NewEncoder(&buf).WriteJSON(TypeSetup, req))
+	f, err := NewDecoder(&buf).Read()
+	require.NoError(t, err)
+	assert.Contains(t, string(f.Payload), `"image_env":["PATH=/opt/bin","PS1=\\$ "],"env":["A=1","B=$A"],"workdir":"~/app"`)
+	var got Setup
+	require.NoError(t, f.Unmarshal(&got))
+	assert.Equal(t, req, got)
+
+	b, err := json.Marshal(Setup{User: "dev"})
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"mounts":null,"secrets":null,"user":"dev","identity":{"hostname":"","dns":null}}`, string(b))
 }

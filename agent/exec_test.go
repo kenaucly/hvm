@@ -64,12 +64,13 @@ func collect(t *testing.T, p agent.Process) result {
 	return result{stdout: string(out), stderr: string(ebs), code: code, err: err}
 }
 
-// start runs req with an ExecRunner whose env file does not exist, so the
-// host's own /run/hvm/env never leaks into a test, and kills the command's
+// start runs req with an ExecRunner whose env file and environment
+// directory do not exist, so the host's own /run/hvm/env and /etc/hvm never
+// leak into a test, and kills the command's
 // process group when the test ends.
 func start(t *testing.T, req wire.ExecRequest) agent.Process {
 	t.Helper()
-	r := agent.ExecRunner{Hostname: "ws", EnvFile: filepath.Join(t.TempDir(), "env")}
+	r := agent.ExecRunner{Hostname: "ws", EnvDir: filepath.Join(t.TempDir(), "hvm"), EnvFile: filepath.Join(t.TempDir(), "env")}
 	p, err := r.Start(context.Background(), req)
 	require.NoError(t, err)
 	// A test that fails before its command ends leaves no child behind.
@@ -123,13 +124,13 @@ func TestExecRunnerExportsEnvFile(t *testing.T) {
 	home := current(t).HomeDir
 	req := wire.ExecRequest{Argv: []string{"sh", "-c", "echo $TOKEN $HOME"}, User: self(t)}
 
-	p, err := agent.ExecRunner{EnvFile: envFile}.Start(context.Background(), req)
+	p, err := agent.ExecRunner{EnvDir: t.TempDir(), EnvFile: envFile}.Start(context.Background(), req)
 	require.NoError(t, err)
 	r := collect(t, p)
 	require.NoError(t, r.err)
 	assert.Equal(t, "t "+home+"\n", r.stdout)
 
-	p, err = agent.ExecRunner{EnvFile: filepath.Join(t.TempDir(), "missing")}.Start(context.Background(), req)
+	p, err = agent.ExecRunner{EnvDir: t.TempDir(), EnvFile: filepath.Join(t.TempDir(), "missing")}.Start(context.Background(), req)
 	require.NoError(t, err)
 	r = collect(t, p)
 	require.NoError(t, r.err)
@@ -142,7 +143,7 @@ func TestExecRunnerEnvFileOrder(t *testing.T) {
 	needPty(t)
 	envFile := filepath.Join(t.TempDir(), "env")
 	require.NoError(t, os.WriteFile(envFile, []byte(agent.EnvLine("A", []byte("1"))+agent.EnvLine("B", []byte("2"))), 0o400))
-	p, err := agent.ExecRunner{Hostname: "ws", EnvFile: envFile}.Start(context.Background(), wire.ExecRequest{
+	p, err := agent.ExecRunner{Hostname: "ws", EnvDir: t.TempDir(), EnvFile: envFile}.Start(context.Background(), wire.ExecRequest{
 		Argv: []string{"env"},
 		User: self(t),
 		Pty:  true,
@@ -181,7 +182,7 @@ func envKeys(t *testing.T, r agent.ExecRunner, req wire.ExecRequest) []string {
 func TestExecRunnerHookVariable(t *testing.T) {
 	envFile := filepath.Join(t.TempDir(), "env")
 	require.NoError(t, os.WriteFile(envFile, []byte(agent.EnvLine("A", []byte("1"))), 0o400))
-	r := agent.ExecRunner{Hostname: "ws", EnvFile: envFile}
+	r := agent.ExecRunner{Hostname: "ws", EnvDir: t.TempDir(), EnvFile: envFile}
 
 	assert.Equal(t, []string{"PATH", "HOME", "USER", "LANG", "HVM_WORKSPACE", "A", "HVM_HOOK"},
 		envKeys(t, r, wire.ExecRequest{Hook: "on_start"}))
@@ -202,7 +203,7 @@ func TestExecRunnerHookVariable(t *testing.T) {
 // TestExecRunnerHostnameFromIdentifier pins that HVM_WORKSPACE follows the
 // Identifier, so an exec after a rename sees the applied name.
 func TestExecRunnerHostnameFromIdentifier(t *testing.T) {
-	r := agent.ExecRunner{Hostname: "ws", Identity: &fakeIdentifier{name: "demo2"}, EnvFile: filepath.Join(t.TempDir(), "env")}
+	r := agent.ExecRunner{Hostname: "ws", Identity: &fakeIdentifier{name: "demo2"}, EnvDir: t.TempDir(), EnvFile: filepath.Join(t.TempDir(), "env")}
 	p, err := r.Start(context.Background(), wire.ExecRequest{Argv: []string{"sh", "-c", "echo $HVM_WORKSPACE"}, User: self(t)})
 	require.NoError(t, err)
 	res := collect(t, p)
@@ -211,7 +212,7 @@ func TestExecRunnerHostnameFromIdentifier(t *testing.T) {
 }
 
 func TestExecRunnerBadEnvFile(t *testing.T) {
-	_, err := agent.ExecRunner{EnvFile: t.TempDir()}.Start(context.Background(), wire.ExecRequest{Argv: []string{"true"}, User: self(t)})
+	_, err := agent.ExecRunner{EnvDir: t.TempDir(), EnvFile: t.TempDir()}.Start(context.Background(), wire.ExecRequest{Argv: []string{"true"}, User: self(t)})
 	assert.ErrorContains(t, err, "secrets env: ")
 }
 
@@ -224,7 +225,7 @@ func TestExecInjectsGoodLinesAndLogs(t *testing.T) {
 	envFile := filepath.Join(t.TempDir(), "env")
 	content := agent.EnvLine("A", []byte("1")) + "garbage\n" + agent.EnvLine("B", []byte("2"))
 	require.NoError(t, os.WriteFile(envFile, []byte(content), 0o400))
-	p, err := agent.ExecRunner{EnvFile: envFile}.Start(context.Background(), wire.ExecRequest{Argv: []string{"sh", "-c", "echo $A $B"}, User: self(t)})
+	p, err := agent.ExecRunner{EnvDir: t.TempDir(), EnvFile: envFile}.Start(context.Background(), wire.ExecRequest{Argv: []string{"sh", "-c", "echo $A $B"}, User: self(t)})
 	require.NoError(t, err)
 	r := collect(t, p)
 	require.NoError(t, r.err)
@@ -285,7 +286,7 @@ func TestExecRunnerWaitClosesPipesHeldByEscapedChild(t *testing.T) {
 }
 
 func TestExecRunnerUnknownUser(t *testing.T) {
-	_, err := agent.ExecRunner{}.Start(context.Background(), wire.ExecRequest{Argv: []string{"id"}, User: "no-such-user-hvm"})
+	_, err := agent.ExecRunner{EnvDir: t.TempDir()}.Start(context.Background(), wire.ExecRequest{Argv: []string{"id"}, User: "no-such-user-hvm"})
 	assert.EqualError(t, err, `unknown user "no-such-user-hvm"`)
 }
 
@@ -294,12 +295,12 @@ func TestExecRunnerNumericUser(t *testing.T) {
 	p := start(t, wire.ExecRequest{Argv: []string{"id", "-u"}, User: u.Uid})
 	r := collect(t, p)
 	assert.Equal(t, u.Uid+"\n", r.stdout)
-	_, err := agent.ExecRunner{}.Start(context.Background(), wire.ExecRequest{Argv: []string{"id"}, User: "4000000000"})
+	_, err := agent.ExecRunner{EnvDir: t.TempDir()}.Start(context.Background(), wire.ExecRequest{Argv: []string{"id"}, User: "4000000000"})
 	assert.EqualError(t, err, `unknown user "4000000000"`)
 }
 
 func TestExecRunnerMissingDir(t *testing.T) {
-	_, err := agent.ExecRunner{}.Start(context.Background(), wire.ExecRequest{
+	_, err := agent.ExecRunner{EnvDir: t.TempDir()}.Start(context.Background(), wire.ExecRequest{
 		Argv: []string{"pwd"}, User: self(t), Dir: filepath.Join(t.TempDir(), "nope"),
 	})
 	require.Error(t, err)
@@ -310,12 +311,12 @@ func TestExecRunnerDirNotADirectory(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "file")
 	require.NoError(t, os.WriteFile(file, nil, 0o644))
 
-	_, err := agent.ExecRunner{}.Start(context.Background(), wire.ExecRequest{Argv: []string{"pwd"}, User: self(t), Dir: file})
+	_, err := agent.ExecRunner{EnvDir: t.TempDir()}.Start(context.Background(), wire.ExecRequest{Argv: []string{"pwd"}, User: self(t), Dir: file})
 	assert.EqualError(t, err, "dir "+file+": not a directory")
 }
 
 func TestExecRunnerNotFound(t *testing.T) {
-	_, err := agent.ExecRunner{}.Start(context.Background(), wire.ExecRequest{Argv: []string{"definitely-not-a-command"}, User: self(t)})
+	_, err := agent.ExecRunner{EnvDir: t.TempDir()}.Start(context.Background(), wire.ExecRequest{Argv: []string{"definitely-not-a-command"}, User: self(t)})
 	assert.EqualError(t, err, "definitely-not-a-command: not found in PATH")
 }
 
@@ -336,4 +337,105 @@ func TestExecRunnerIgnoresTheAgentsPath(t *testing.T) {
 	r := collect(t, p)
 	require.NoError(t, r.err)
 	assert.Equal(t, "sh\n", r.stdout, "argv[0] stays as the request spelled it")
+}
+
+// envDir returns a directory holding an env file of entries, NAME=value
+// each, when there are any, and a workdir file of workdir when it is set,
+// as OSEnvironment writes them.
+func envDir(t *testing.T, workdir string, entries ...string) string {
+	t.Helper()
+	dir := t.TempDir()
+	if len(entries) > 0 {
+		var b strings.Builder
+		for _, e := range entries {
+			name, value, _ := strings.Cut(e, "=")
+			b.WriteString(agent.EnvLine(name, []byte(value)))
+		}
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "env"), []byte(b.String()), 0o644))
+	}
+	if workdir != "" {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "workdir"), []byte(workdir+"\n"), 0o644))
+	}
+	return dir
+}
+
+// run starts req as self(t) through r and returns what it printed.
+func run(t *testing.T, r agent.ExecRunner, req wire.ExecRequest) result {
+	t.Helper()
+	req.User = self(t)
+	p, err := r.Start(context.Background(), req)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = p.Signal(syscall.SIGKILL) })
+	res := collect(t, p)
+	require.NoError(t, res.err)
+	require.Equal(t, 0, res.code, res.stderr)
+	return res
+}
+
+// homeOrRoot is the directory a command runs in when nothing is
+// configured: the user's home when it is a directory, else /.
+func homeOrRoot(t *testing.T) string {
+	t.Helper()
+	home := current(t).HomeDir
+	if fi, err := os.Stat(home); err != nil || !fi.IsDir() {
+		return "/"
+	}
+	return home
+}
+
+func TestExecRunnerUsesEnvDir(t *testing.T) {
+	missingSecrets := filepath.Join(t.TempDir(), "env")
+
+	// Review Focus 2: a bare argv0 is looked up along the file's PATH,
+	// which replaces the agent's, and a slashed one is taken as it is.
+	bin := filepath.Join(t.TempDir(), "bin")
+	require.NoError(t, os.Mkdir(bin, 0o755))
+	hello := filepath.Join(bin, "hello")
+	require.NoError(t, os.WriteFile(hello, []byte("#!/bin/sh\necho hello $FOO\n"), 0o755))
+	r := agent.ExecRunner{Hostname: "ws", EnvDir: envDir(t, "", "PATH="+bin, "FOO=bar"), EnvFile: missingSecrets}
+	assert.Equal(t, "hello bar\n", run(t, r, wire.ExecRequest{Argv: []string{"hello"}}).stdout)
+	_, err := r.Start(context.Background(), wire.ExecRequest{Argv: []string{"sh"}, User: self(t)})
+	assert.EqualError(t, err, "sh: not found in PATH", "the file's PATH replaces the agent's")
+	r.EnvDir = envDir(t, "", "PATH="+t.TempDir())
+	assert.Equal(t, "hello\n", run(t, r, wire.ExecRequest{Argv: []string{hello}}).stdout)
+
+	// The configured workdir.
+	work := t.TempDir()
+	r = agent.ExecRunner{Hostname: "ws", EnvDir: envDir(t, work), EnvFile: missingSecrets}
+	assert.Equal(t, work+"\n", run(t, r, wire.ExecRequest{Argv: []string{"sh", "-c", "pwd"}}).stdout)
+
+	// The request's Dir wins over it, and a missing Dir is still an error.
+	other := t.TempDir()
+	assert.Equal(t, other+"\n", run(t, r, wire.ExecRequest{Argv: []string{"sh", "-c", "pwd"}, Dir: other}).stdout)
+	missing := filepath.Join(t.TempDir(), "nope")
+	_, err = r.Start(context.Background(), wire.ExecRequest{Argv: []string{"pwd"}, User: self(t), Dir: missing})
+	require.Error(t, err)
+	assert.True(t, strings.HasPrefix(err.Error(), "dir "+missing+": "), err.Error())
+
+	// A configured workdir that does not exist falls back to the home with
+	// one warning.
+	var logs bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	r.EnvDir = envDir(t, missing)
+	assert.Equal(t, homeOrRoot(t)+"\n", run(t, r, wire.ExecRequest{Argv: []string{"sh", "-c", "pwd"}}).stdout)
+	assert.Equal(t, 1, strings.Count(logs.String(), "level=WARN"), logs.String())
+	assert.Contains(t, logs.String(), "msg=workdir path="+missing+" ", logs.String())
+
+	// The order: the base, the file's entries, a file entry replacing a
+	// base one in place, the exported secrets, a secret replacing a file
+	// entry in place, then HVM_HOOK.
+	secrets := filepath.Join(t.TempDir(), "env")
+	require.NoError(t, os.WriteFile(secrets, []byte(agent.EnvLine("FOO", []byte("secret"))+agent.EnvLine("TOKEN", []byte("t"))), 0o400))
+	r = agent.ExecRunner{Hostname: "ws", EnvDir: envDir(t, "", "LANG=en_GB.UTF-8", "BAR=1", "FOO=bar"), EnvFile: secrets}
+	assert.Equal(t, []string{"PATH", "HOME", "USER", "LANG", "HVM_WORKSPACE", "BAR", "FOO", "TOKEN", "HVM_HOOK"},
+		envKeys(t, r, wire.ExecRequest{Hook: "on_data_create"}))
+	assert.Equal(t, "secret en_GB.UTF-8 on_data_create\n",
+		run(t, r, wire.ExecRequest{Argv: []string{"sh", "-c", "echo $FOO $LANG $HVM_HOOK"}, Hook: "on_data_create"}).stdout)
+
+	// A missing EnvDir is as before.
+	r = agent.ExecRunner{Hostname: "ws", EnvDir: filepath.Join(t.TempDir(), "missing"), EnvFile: missingSecrets}
+	assert.Equal(t, []string{"PATH", "HOME", "USER", "LANG", "HVM_WORKSPACE"}, envKeys(t, r, wire.ExecRequest{}))
+	assert.Equal(t, homeOrRoot(t)+"\n", run(t, r, wire.ExecRequest{Argv: []string{"sh", "-c", "pwd"}}).stdout)
 }

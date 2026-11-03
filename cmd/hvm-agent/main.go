@@ -57,7 +57,7 @@ func run() error {
 	// in exec sessions, so HVM_WORKSPACE follows a rename.
 	idf := &agent.OSIdentifier{}
 	slog.Info("listening", "port", wire.Port, "version", version)
-	return serve(ctx, l, agent.ExecRunner{Identity: idf}, agent.LabelMounter{}, agent.RunSecrets{}, agent.FSFreezer{}, idf, slog.Default())
+	return serve(ctx, l, agent.ExecRunner{Identity: idf}, agent.LabelMounter{}, agent.RunSecrets{}, agent.FSFreezer{}, idf, &agent.OSEnvironment{}, slog.Default())
 }
 
 // acceptor is what serve takes connections from: the vsock listener, or a
@@ -72,11 +72,11 @@ type acceptor interface {
 var acceptRetryDelay = 100 * time.Millisecond
 
 // serve accepts connections on l and serves each as one session with r,
-// mnt, sw, fz and idf until ctx ends or Accept fails for a reason other than
-// running out of descriptors, which is logged and retried after
+// mnt, sw, fz, idf and env until ctx ends or Accept fails for a reason
+// other than running out of descriptors, which is logged and retried after
 // acceptRetryDelay. It closes l, waits for every session, and returns nil
 // when ctx ended it, else the Accept error.
-func serve(ctx context.Context, l acceptor, r agent.Runner, mnt agent.Mounter, sw agent.SecretWriter, fz agent.Freezer, idf agent.Identifier, log *slog.Logger) error {
+func serve(ctx context.Context, l acceptor, r agent.Runner, mnt agent.Mounter, sw agent.SecretWriter, fz agent.Freezer, idf agent.Identifier, env agent.Environment, log *slog.Logger) error {
 	ctx, cancel := context.WithCancel(ctx)
 	// Ending ctx ends every session; closing the listener ends the accept
 	// loop.
@@ -108,7 +108,7 @@ func serve(ctx context.Context, l acceptor, r agent.Runner, mnt agent.Mounter, s
 		sessions.Add(1)
 		go func() {
 			defer sessions.Done()
-			err := agent.Serve(ctx, f, r, mnt, sw, fz, idf, version)
+			err := agent.Serve(ctx, f, r, mnt, sw, fz, idf, env, version)
 			switch {
 			case err == nil:
 			case ctx.Err() != nil, errors.Is(err, net.ErrClosed), errors.Is(err, os.ErrClosed):

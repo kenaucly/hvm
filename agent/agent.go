@@ -4,12 +4,13 @@
 // Runner, pumps stdin, stdout and stderr as frames until the command exits,
 // then sends Exit. A Connect dials a TCP port on the guest's loopback, answers
 // Connected and relays raw bytes both ways until either side closes. A Setup
-// applies the workspace's identity through an Identifier, mounts data disks
-// through a Mounter, writes the secret set through a SecretWriter and
-// answers Done. A Freeze syncs and freezes filesystems through a Freezer and
-// a Thaw thaws them, each answering Done. cmd/hvm-agent supplies the vsock
-// listener and the real Runner, Mounter, SecretWriter, Freezer and
-// Identifier; tests drive Serve with fakes over net.Pipe.
+// applies the workspace's identity through an Identifier, writes its
+// environment through an Environment, mounts data disks through a Mounter,
+// writes the secret set through a SecretWriter and answers Done. A Freeze
+// syncs and freezes filesystems through a Freezer and a Thaw thaws them,
+// each answering Done. cmd/hvm-agent supplies the vsock listener and the
+// real Runner, Mounter, SecretWriter, Freezer, Identifier and Environment;
+// tests drive Serve with fakes over net.Pipe.
 package agent
 
 import (
@@ -87,22 +88,25 @@ type Mounter interface {
 // within requestTimeout. An Exec runs the command through r and pumps it
 // until Exit; a Connect runs serveConnect; a Setup checks every mount's
 // label and path before mounting any, applies its identity through idf
-// unless the identity is zero, mounts each through mnt in order, then
-// writes its secrets for its user through sw, answers Done and ends the
-// session, or answers Error with the first failure. A Freeze or a Thaw
-// checks that every path is absolute and clean, then runs through fz and
-// answers Done, or Error with the failure. r may be nil for a session that
-// is not an Exec, mnt for one that mounts nothing, idf for one whose
+// unless the identity is zero, writes its environment for its user through
+// env, an empty one too so that the files go, mounts each through mnt in
+// order, then writes its secrets for its user through sw, answers Done and
+// ends the session, or answers Error with the first failure. A Freeze or a
+// Thaw checks that every path is absolute and clean, then runs through fz
+// and answers Done, or Error with the failure. r may be nil for a session
+// that is not an Exec, mnt for one that mounts nothing, idf for one whose
 // identity is zero, which a nil idf answers otherwise with Error
-// "no identifier", and fz for one that is not a Freeze or a Thaw, which a
-// nil fz answers with Error "no freezer", paths or not, since even a
-// Freeze without paths syncs. It always closes conn, and ctx ending closes
+// "no identifier", env for one whose environment is empty, which a nil env
+// answers otherwise with Error "no environment" before anything is
+// applied, and fz for one that is not a Freeze or a Thaw, which a nil fz
+// answers with Error "no freezer", paths or not, since even a Freeze
+// without paths syncs. It always closes conn, and ctx ending closes
 // it early. It returns nil after a normal Exit, after a connect relay that
 // ended, after Done, after a probe, the peer closing without a request, and
 // after a request it answered with an Error frame; otherwise it returns why
 // the session ended early, wrapping ctx.Err() when ctx ending was the
 // reason.
-func Serve(ctx context.Context, conn io.ReadWriteCloser, r Runner, mnt Mounter, sw SecretWriter, fz Freezer, idf Identifier, version string) error {
+func Serve(ctx context.Context, conn io.ReadWriteCloser, r Runner, mnt Mounter, sw SecretWriter, fz Freezer, idf Identifier, env Environment, version string) error {
 	var closeOnce sync.Once
 	closeConn := func() { closeOnce.Do(func() { conn.Close() }) }
 	defer closeConn()
@@ -161,11 +165,19 @@ func Serve(ctx context.Context, conn io.ReadWriteCloser, r Runner, mnt Mounter, 
 		if mnt == nil && len(req.Mounts) > 0 {
 			return sendError(enc, "no mounter")
 		}
+		if env == nil && (len(req.ImageEnv) > 0 || len(req.Env) > 0 || req.Workdir != "") {
+			return sendError(enc, "no environment")
+		}
 		if !isZeroIdentity(req.Identity) {
 			if idf == nil {
 				return sendError(enc, "no identifier")
 			}
 			if err := idf.Apply(req.Identity); err != nil {
+				return sendError(enc, err.Error())
+			}
+		}
+		if env != nil {
+			if err := env.Write(req.User, req.ImageEnv, req.Env, req.Workdir); err != nil {
 				return sendError(enc, err.Error())
 			}
 		}
@@ -271,7 +283,7 @@ func checkRequest(req wire.ExecRequest) string {
 		return fmt.Sprintf("dir must be absolute: %q", req.Dir)
 	}
 	switch req.Hook {
-	case "", "on_create", "on_start", "on_secrets":
+	case "", "on_create", "on_start", "on_secrets", "on_data_create":
 	default:
 		return fmt.Sprintf("hook %q: unknown name", req.Hook)
 	}
