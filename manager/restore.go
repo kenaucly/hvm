@@ -13,16 +13,15 @@ import (
 	"github.com/kenaucly/hvm/store"
 )
 
-// Restore replaces ownerUID's stopped workspace name's disks with copies of the
-// owner's snapshot labelled label: the root disk, the data disk when the
-// snapshot has one, a data disk the snapshot lacks being removed. The row takes
-// the snapshot's disk sizes, data mount, default user, hooks, context and
-// build-secrets digests, agent protocol and whether on_create and
-// on_data_create are pending, all in the one UpdateSpec that reserves the
-// sizes, and keeps its own
-// vCPUs, memory, DNS and secrets. The ssh host key pair is replaced with the
-// snapshot's like the disks, so the key hvm ssh expects is the one the
-// restored root disk carries.
+// Restore replaces ownerUID's stopped workspace name's disks with copies of
+// the owner's snapshot labelled label: the root disk, the data disk when the
+// snapshot has one, a data disk the snapshot lacks being removed. The row
+// takes the snapshot's disk sizes, data mount, default user, hooks, context
+// and build-secrets digests, agent protocol, image ENV and WORKDIR, env and
+// workdir and whether on_create and on_data_create are pending, all in the one
+// UpdateSpec that reserves the sizes, and keeps its own vCPUs, memory, DNS and
+// secrets. The ssh host key pair is replaced with the snapshot's like the
+// disks, so the key hvm ssh expects is the one the restored root disk carries.
 //
 // A workspace in any state but stopped fails with ErrState as "workspace is
 // <state>; run hvm stop first"; one whose previous unit outlived its kill
@@ -70,6 +69,7 @@ func (m *Manager) Restore(ctx context.Context, ownerUID int, name, label string)
 		DiskGiB: sn.DiskGiB, DataMount: sn.DataMount, DataGiB: sn.DataGiB,
 		DefaultUser: sn.DefaultUser, Hooks: sn.Hooks, ContextDigest: sn.ContextDigest,
 		BuildSecretsDigest: sn.BuildSecretsDigest, AgentProtocol: sn.AgentProtocol,
+		ImageEnv: sn.ImageEnv, ImageWorkdir: sn.ImageWorkdir, Env: sn.Env, Workdir: sn.Workdir,
 		CreatePending: &pending, DataCreatePending: &dataPending,
 	}
 	if err := m.reserve(ctx, bg, w, u); err != nil {

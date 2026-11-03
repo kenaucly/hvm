@@ -401,3 +401,20 @@ func TestSetSecretsReplaceFailureSetsPending(t *testing.T) {
 	assert.Len(t, f.agent.Setups(), setups+1, "the old rows were delivered")
 	assert.False(t, storeRow(t, f, w.ID).SecretsPending)
 }
+
+func TestSetupCarriesEnvironment(t *testing.T) {
+	w := store.Workspace{DefaultUser: "dev", ImageEnv: []string{"PATH=/opt/bin", "PS1=$ "},
+		Env: map[string]string{"B": "2", "A": "1"}, ImageWorkdir: "/srv"}
+	got := SetupFromRows(w, nil)
+	assert.Equal(t, []string{"PATH=/opt/bin", "PS1=$ "}, got.ImageEnv, "the image's ENV as stored")
+	assert.Equal(t, []string{"A=1", "B=2"}, got.Env, "the env key in name order")
+	assert.Equal(t, "/srv", got.Workdir, "the image's WORKDIR without a workdir key")
+
+	w.Workdir = "~/app"
+	assert.Equal(t, "~/app", SetupFromRows(w, nil).Workdir, "the workdir key wins")
+
+	got = SetupFromRows(store.Workspace{DefaultUser: "dev"}, nil)
+	assert.Nil(t, got.ImageEnv)
+	assert.Nil(t, got.Env)
+	assert.Empty(t, got.Workdir)
+}

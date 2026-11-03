@@ -27,15 +27,16 @@ import (
 // cs.Data, the workspace also gets a data disk seeded from the image's
 // directory at its mount path; cs.Secrets are stored with the record, and
 // cs.Hooks with on_create pending, and on_data_create pending with cs.Data,
-// for the first start to run. The record carries the buildctx.Digest of
-// buildCtx with cs's Dockerfile and the image.SecretsDigest of the secrets
-// the Dockerfile mounts, and
-// wire.Protocol as the protocol of the agent baked into the image. An
-// invalid spec, secret list, build context or Dockerfile,
-// or a data mount path that is not a directory in the image, fails with an
-// error wrapping ErrInvalid; a disk too small for its contents with
-// storage.ErrDiskTooSmall; an existing name with store.ErrExists. A failure
-// after the workspace is registered removes it and its directory again.
+// for the first start to run. cs.Env and cs.Workdir are stored as given, and
+// the image's ENV and WORKDIR as the build reports them. The record carries
+// the buildctx.Digest of buildCtx with cs's Dockerfile and the
+// image.SecretsDigest of the secrets the Dockerfile mounts, and wire.Protocol
+// as the protocol of the agent baked into the image. An invalid spec, secret
+// list, build context or Dockerfile, or a data mount path that is not a
+// directory in the image, fails with an error wrapping ErrInvalid; a disk too
+// small for its contents with storage.ErrDiskTooSmall; an existing name with
+// store.ErrExists. A failure after the workspace is registered removes it and
+// its directory again.
 func (m *Manager) Create(ctx context.Context, ownerUID int, cs api.CreateSpec, buildCtx io.Reader, log io.Writer) (api.Workspace, error) {
 	sp, err := specFromCreate(cs)
 	if err != nil {
@@ -63,6 +64,8 @@ func (m *Manager) Create(ctx context.Context, ownerUID int, cs api.CreateSpec, b
 		FirecrackerVersion: m.cfg.FirecrackerVersion,
 		KernelPath:         m.cfg.Kernel,
 		Hooks:              sp.Hooks,
+		Env:                sp.Env,
+		Workdir:            sp.Workdir,
 		// The new root disk has yet to run on_create, and the new data
 		// disk, when there is one, on_data_create.
 		CreatePending:     true,
@@ -81,9 +84,11 @@ func (m *Manager) Create(ctx context.Context, ownerUID int, cs api.CreateSpec, b
 	}
 	if err == nil {
 		// The row is inserted before the build, which is what reads the
-		// upload, so the default user and the digests are written after it.
+		// upload, so the default user, the digests and the image's ENV and
+		// WORKDIR are written after it.
 		w.DefaultUser, w.ContextDigest = res.DefaultUser, res.ContextDigest
 		w.BuildSecretsDigest, w.AgentProtocol = res.BuildSecretsDigest, wire.Protocol
+		w.ImageEnv, w.ImageWorkdir = res.ImageEnv, res.ImageWorkdir
 		err = m.st.UpdateSpec(ctx, w.ID, specUpdateOf(w))
 	}
 	if err != nil {
@@ -103,13 +108,15 @@ func (m *Manager) Create(ctx context.Context, ownerUID int, cs api.CreateSpec, b
 }
 
 // specFromCreate validates cs as Create always has and returns the spec with
-// defaults applied, data included; errors wrap ErrInvalid.
+// defaults applied, data, env and workdir included; errors wrap ErrInvalid.
 func specFromCreate(cs api.CreateSpec) (spec.Workspace, error) {
 	sp := spec.Workspace{
 		Name:    cs.Name,
 		Build:   spec.Build{Dockerfile: cs.Dockerfile},
 		Network: spec.Network{DNS: cs.Network.DNS},
 		Hooks:   cs.Hooks,
+		Env:     cs.Env,
+		Workdir: cs.Workdir,
 	}
 	if cs.Data != nil {
 		sp.Data = &spec.Data{Mount: cs.Data.Mount}
@@ -236,6 +243,10 @@ type buildResult struct {
 	// BuildSecretsDigest is image.SecretsDigest of the secrets and ssh ids
 	// the Dockerfile mounts, "" when it mounts none that has a value.
 	BuildSecretsDigest string
+	// ImageEnv and ImageWorkdir are the image's ENV, as NAME=value in its
+	// order, and its WORKDIR, as image.DockerBuildx.Build reports them.
+	ImageEnv     []string
+	ImageWorkdir string
 }
 
 // build builds w's image and root disk into <dir>/build, seeding a data disk
@@ -254,8 +265,9 @@ type buildResult struct {
 // cache. res.BuildSecretsDigest is image.SecretsDigest of the mounted
 // secrets and ssh ids. The image carries w's ssh host key, generated at
 // hostKeyPath(dir), and authorizes its owner's key, generated at keyPath on
-// the owner's first create. res.DefaultUser is the image's default user as
-// image.DockerBuildx.Build reports it, and the family Build detects from the
+// the owner's first create. res.DefaultUser is the image's default user and
+// res.ImageEnv and res.ImageWorkdir its ENV and WORKDIR as
+// image.DockerBuildx.Build reports them, and the family Build detects from the
 // image's os-release is written to log as "family: <name>"; an image no family
 // supports fails with an error wrapping ErrInvalid and image.ErrUnsupported.
 // When w has a data disk, seeded or not, the image's directory at w.DataMount
@@ -332,6 +344,7 @@ func (m *Manager) build(ctx context.Context, w store.Workspace, dockerfile strin
 	}
 	res = buildResult{DefaultUser: info.DefaultUser, Rootfs: filepath.Join(work, "rootfs.ext4"), ContextDigest: digest,
 		BuildSecretsDigest: image.SecretsDigest(mounts.Mounted(), values)}
+	res.ImageEnv, res.ImageWorkdir = info.Env, info.WorkDir
 	if hasData(w) {
 		// The mount path's contents leave root before the root disk is made:
 		// they seed the data disk, or are dropped when the disk is kept.

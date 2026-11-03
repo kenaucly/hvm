@@ -1133,3 +1133,17 @@ func TestStartRefusesSuspendedWithoutDataDisk(t *testing.T) {
 	assert.FileExists(t, memory)
 	assert.Equal(t, f.cfg.FirecrackerVersion, storeRow(t, f, w.ID).SnapshotFirecracker)
 }
+
+func TestStartSendsEnvironment(t *testing.T) {
+	f := newFixture(t)
+	f.withAgent(t, guesttest.Mounting(t, wire.Hello{Protocol: wire.Protocol}))
+	f.createWithEnv(t, 1000, "demo", envConfig, map[string]string{"PATH": "$HOME/bin:$PATH", "EDITOR": "vim"}, "~/app")
+	f.r.show = []string{showActive}
+	_, err := f.m.Start(ctx, 1000, "demo", io.Discard)
+	require.NoError(t, err)
+	setups := f.agent.Setups()
+	require.Len(t, setups, 1)
+	assert.Equal(t, envImage, setups[0].ImageEnv)
+	assert.Equal(t, []string{"EDITOR=vim", "PATH=$HOME/bin:$PATH"}, setups[0].Env)
+	assert.Equal(t, "~/app", setups[0].Workdir)
+}

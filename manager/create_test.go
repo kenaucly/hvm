@@ -738,3 +738,70 @@ func TestCreateWithDataSetsDataCreatePending(t *testing.T) {
 	assert.False(t, w.DataCreatePending)
 	assert.False(t, storeRow(t, f, w.ID).DataCreatePending, "no data disk, nothing pending")
 }
+
+// envConfig is a docker image inspect answer whose image sets an ENV and a
+// WORKDIR, envImage its Env as Build returns it.
+const envConfig = `{"User":"","Env":["PATH=/opt/bin","PS1=\\$ "],"WorkingDir":"/srv"}`
+
+var envImage = []string{"PATH=/opt/bin", `PS1=\$ `}
+
+// createWithEnv is create with env and workdir, the image's inspect
+// answering config.
+func (f *fixture) createWithEnv(t *testing.T, owner int, name, config string, env map[string]string, workdir string) api.Workspace {
+	t.Helper()
+	f.r.output("docker image inspect", config)
+	w, err := f.m.Create(ctx, owner, api.CreateSpec{Name: name, Env: env, Workdir: workdir}, contextTar(t), io.Discard)
+	require.NoError(t, err)
+	return w
+}
+
+func TestCreateStoresImageEnvAndWorkdir(t *testing.T) {
+	f := newFixture(t)
+	w := f.createWithEnv(t, 1000, "demo", envConfig, nil, "")
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, envImage, row.ImageEnv)
+	assert.Equal(t, "/srv", row.ImageWorkdir)
+	assert.Nil(t, row.Env)
+	assert.Empty(t, row.Workdir)
+	assert.Equal(t, envImage, w.ImageEnv)
+	assert.Equal(t, "/srv", w.ImageWorkdir)
+
+	plain := f.createWithEnv(t, 1000, "plain", `{"User":"","Env":null,"WorkingDir":""}`, nil, "")
+	row = storeRow(t, f, plain.ID)
+	assert.Nil(t, row.ImageEnv, "an image without ENV")
+	assert.Empty(t, row.ImageWorkdir)
+}
+
+func TestCreateStoresEnvAndWorkdir(t *testing.T) {
+	f := newFixture(t)
+	env := map[string]string{"PATH": "$HOME/.local/bin:$PATH"}
+	w := f.createWithEnv(t, 1000, "demo", envConfig, env, "~/app")
+	row := storeRow(t, f, w.ID)
+	// The row is inserted before the build and written again after it:
+	// that write keeps all four.
+	assert.Equal(t, env, row.Env)
+	assert.Equal(t, "~/app", row.Workdir)
+	assert.Equal(t, envImage, row.ImageEnv)
+	assert.Equal(t, "/srv", row.ImageWorkdir)
+	assert.Equal(t, env, w.Env)
+	assert.Equal(t, "~/app", w.Workdir)
+	got, err := f.m.Get(ctx, 1000, "demo")
+	require.NoError(t, err)
+	assert.Equal(t, [4]any{env, "~/app", envImage, "/srv"}, [4]any{got.Env, got.Workdir, got.ImageEnv, got.ImageWorkdir})
+
+	for _, c := range []struct {
+		cs  api.CreateSpec
+		msg string
+	}{
+		{api.CreateSpec{Name: "bad", Env: map[string]string{"1X": "v"}}, "env.1X: name must match"},
+		{api.CreateSpec{Name: "bad", Workdir: "app"}, "workdir: must be an absolute path or start with ~/"},
+	} {
+		n := len(f.r.calls())
+		_, err := f.m.Create(ctx, 1000, c.cs, contextTar(t), io.Discard)
+		require.ErrorIs(t, err, ErrInvalid)
+		assert.ErrorContains(t, err, c.msg)
+		assert.Len(t, f.r.calls(), n, "nothing was built")
+		_, err = f.st.Get(ctx, 1000, "bad")
+		assert.ErrorIs(t, err, store.ErrNotFound)
+	}
+}

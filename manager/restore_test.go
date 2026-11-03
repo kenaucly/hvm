@@ -66,6 +66,10 @@ func TestRestoreReplacesDisksAndSpec(t *testing.T) {
 	f := newFixture(t)
 	src := f.createWithData(t, 1000, "src", "/home", 3)
 	require.NoError(t, f.st.SetDefaultUser(ctx, src.ID, "dev"))
+	srcRow := storeRow(t, f, src.ID)
+	srcRow.ImageEnv, srcRow.ImageWorkdir = []string{"PATH=/opt/bin"}, "/srv"
+	srcRow.Env, srcRow.Workdir = map[string]string{"A": "1"}, "~/app"
+	require.NoError(t, f.st.UpdateSpec(ctx, src.ID, SpecUpdateOf(srcRow)))
 	srcDir := filepath.Join(f.data, "vms", src.ID)
 	srcKey := filepath.Join(srcDir, "ssh_host_ed25519_key")
 	require.NoError(t, os.WriteFile(srcKey, []byte("src key"), 0o600))
@@ -83,6 +87,8 @@ func TestRestoreReplacesDisksAndSpec(t *testing.T) {
 	require.NoError(t, f.st.UpdateSpec(ctx, w.ID, store.SpecUpdate{
 		VCPUs: 4, MemoryMiB: 4096, DiskGiB: 12, DNS: []string{"9.9.9.9"},
 		DataMount: "/home", DataGiB: 4, DefaultUser: "other",
+		ImageEnv: []string{"PATH=/usr/bin"}, ImageWorkdir: "/work",
+		Env: map[string]string{"B": "2"}, Workdir: "/x",
 	}))
 	_, _, err := f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "LATER", Value: []byte("v")}}, io.Discard)
 	require.NoError(t, err)
@@ -103,6 +109,10 @@ func TestRestoreReplacesDisksAndSpec(t *testing.T) {
 	assert.Equal(t, 4, row.VCPUs)
 	assert.Equal(t, 4096, row.MemoryMiB)
 	assert.Equal(t, []string{"9.9.9.9"}, row.DNS)
+	assert.Equal(t, [4]any{[]string{"PATH=/opt/bin"}, "/srv", map[string]string{"A": "1"}, "~/app"},
+		[4]any{row.ImageEnv, row.ImageWorkdir, row.Env, row.Workdir}, "the snapshot's environment")
+	assert.Equal(t, [4]any{[]string{"PATH=/opt/bin"}, "/srv", map[string]string{"A": "1"}, "~/app"},
+		[4]any{got.ImageEnv, got.ImageWorkdir, got.Env, got.Workdir})
 	assert.Equal(t, []api.SecretInfo{{Name: "LATER"}}, got.Secrets)
 	assert.Equal(t, 10, got.DiskGiB)
 	assert.Equal(t, "dev", got.DefaultUser)
@@ -240,7 +250,8 @@ func TestRestoreCopyFailureWritesSpecBack(t *testing.T) {
 			before := storeRow(t, f, w.ID)
 			u := store.SpecUpdate{VCPUs: before.VCPUs, MemoryMiB: before.MemoryMiB, DiskGiB: 12, DNS: before.DNS,
 				DataMount: "/home", DataGiB: 4, DefaultUser: "other", AgentProtocol: 7, CreatePending: new(bool),
-				DataCreatePending: new(bool)}
+				DataCreatePending: new(bool), ImageEnv: []string{"PATH=/usr/bin"}, ImageWorkdir: "/work",
+				Env: map[string]string{"B": "2"}, Workdir: "/x"}
 			require.NoError(t, f.st.UpdateSpec(ctx, w.ID, u))
 			dir := filepath.Join(f.data, "vms", w.ID)
 			root, data := filepath.Join(dir, "rootfs.ext4"), filepath.Join(dir, "data.ext4")
@@ -259,6 +270,8 @@ func TestRestoreCopyFailureWritesSpecBack(t *testing.T) {
 			assert.False(t, row.CreatePending, "the snapshot's pending on_create stays with its disks")
 			assert.False(t, row.DataCreatePending, "the snapshot's pending on_data_create stays with its disks")
 			assert.Equal(t, 7, row.AgentProtocol, "the agent protocol stays with the old root disk")
+			assert.Equal(t, [4]any{[]string{"PATH=/usr/bin"}, "/work", map[string]string{"B": "2"}, "/x"},
+				[4]any{row.ImageEnv, row.ImageWorkdir, row.Env, row.Workdir}, "the environment is written back")
 			assert.Equal(t, store.StateStopped, row.State)
 			assertScribbled(t, root, "old root")
 			assertScribbled(t, data, "old data")

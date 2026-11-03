@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -174,11 +175,16 @@ func (m *Manager) setupRequest(ctx context.Context, w store.Workspace) (wire.Set
 
 // setupFromRows builds the Setup for workspace w with secret rows rows, in
 // their order: the data mount, the secrets with their copies' paths, owners
-// and modes, the default user and the identity. A stored mode that does not
-// parse as octal, which secrets.Check keeps out, is logged and sent as 0,
-// the agent's default.
+// and modes, the default user, the identity, the image's ENV as stored, the
+// env key as envEntries gives it and the workdir key, else the image's
+// WORKDIR. A stored mode that does not parse as octal, which secrets.Check
+// keeps out, is logged and sent as 0, the agent's default.
 func setupFromRows(w store.Workspace, rows []store.Secret) wire.Setup {
-	req := wire.Setup{User: w.DefaultUser, Identity: identityOf(w)}
+	req := wire.Setup{User: w.DefaultUser, Identity: identityOf(w),
+		ImageEnv: w.ImageEnv, Env: envEntries(w.Env), Workdir: w.Workdir}
+	if req.Workdir == "" {
+		req.Workdir = w.ImageWorkdir
+	}
 	if hasData(w) {
 		req.Mounts = []wire.Mount{{Label: storage.DataLabel, Path: w.DataMount}}
 	}
@@ -194,6 +200,16 @@ func setupFromRows(w store.Workspace, rows []store.Secret) wire.Setup {
 		req.Secrets = append(req.Secrets, wire.Secret{Name: s.Name, Export: s.Export, SSHKey: s.SSHKey, Value: s.Value, Path: s.Path, Owner: s.Owner, Mode: uint32(mode)})
 	}
 	return req
+}
+
+// envEntries returns env as NAME=value entries sorted by name, nil when env
+// is empty.
+func envEntries(env map[string]string) []string {
+	var out []string
+	for _, name := range slices.Sorted(maps.Keys(env)) {
+		out = append(out, name+"="+env[name])
+	}
+	return out
 }
 
 // identityOf returns the identity workspace w's guest carries, the one

@@ -23,16 +23,16 @@ import (
 // label and returns it ready, which it is once the root disk, the data disk
 // when the workspace has one and the ssh host key pair are copied to
 // <DataDir>/snapshots/<id> and the row, holding the workspace's spec, default
-// user, secrets, hooks, context digest and whether on_create and
-// on_data_create are pending, is recorded ready. The checks run in this
-// order: a label that does not match
-// spec.NamePattern fails with ErrInvalid; a workspace other than running,
-// stopped or suspended fails with ErrState, and a stopped one whose previous
-// unit outlived its kill and is still active with ErrStuck, one whose unit is
-// gone by now being released first; a snapshot that would take the owner past
-// Quota.SnapshotGiB fails with ErrQuota; a label the owner already has fails as
-// "snapshot <label> already exists". In these cases nothing is touched. The
-// take runs to the end even if ctx is cancelled.
+// user, secrets, hooks, context digest, image ENV and WORKDIR, env and workdir
+// and whether on_create and on_data_create are pending, is recorded ready. The
+// checks run in this order: a label that does not match spec.NamePattern fails
+// with ErrInvalid; a workspace other than running, stopped or suspended fails
+// with ErrState, and a stopped one whose previous unit outlived its kill and
+// is still active with ErrStuck, one whose unit is gone by now being released
+// first; a snapshot that would take the owner past Quota.SnapshotGiB fails
+// with ErrQuota; a label the owner already has fails as "snapshot <label>
+// already exists". In these cases nothing is touched. The take runs to the end
+// even if ctx is cancelled.
 //
 // A stopped or suspended workspace is copied as it is on disk, the memory of
 // a suspended one left out, and its row is not changed. A running one is
@@ -110,8 +110,8 @@ func (m *Manager) TakeSnapshot(ctx context.Context, ownerUID int, name, label st
 // its row, creating, under label, both under createMu, so that the row
 // holds its place in the quota against a concurrent take or suspend by the
 // same owner. The row carries w's spec, default user, secrets, hooks,
-// context and build-secrets digests, agent protocol and whether on_create
-// and on_data_create are pending.
+// context and build-secrets digests, agent protocol, image ENV and WORKDIR,
+// env and workdir and whether on_create and on_data_create are pending.
 func (m *Manager) reserveLabel(ctx context.Context, w store.Workspace, label string) (store.Snapshot, error) {
 	secrets, err := m.st.Secrets(ctx, w.ID)
 	if err != nil {
@@ -130,6 +130,7 @@ func (m *Manager) reserveLabel(ctx context.Context, w store.Workspace, label str
 		DataMount: w.DataMount, DataGiB: w.DataGiB, DefaultUser: w.DefaultUser,
 		Hooks: w.Hooks, CreatePending: w.CreatePending, DataCreatePending: w.DataCreatePending,
 		ContextDigest: w.ContextDigest, BuildSecretsDigest: w.BuildSecretsDigest, AgentProtocol: w.AgentProtocol,
+		ImageEnv: w.ImageEnv, ImageWorkdir: w.ImageWorkdir, Env: w.Env, Workdir: w.Workdir,
 	}, secrets)
 	if err != nil {
 		return store.Snapshot{}, labelled(label, err)

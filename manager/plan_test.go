@@ -150,6 +150,21 @@ func TestPlan(t *testing.T) {
 				return cs
 			},
 			want: []api.PlanStep{{Op: "resize", Reason: "hooks"}, start}},
+		{name: "resize env",
+			spec: func() api.CreateSpec { cs := demoSpec(); cs.Env = map[string]string{"A": "1"}; return cs },
+			want: []api.PlanStep{{Op: "resize", Reason: "env"}, start}},
+		{name: "resize workdir",
+			spec: func() api.CreateSpec { cs := demoSpec(); cs.Workdir = "~/app"; return cs },
+			want: []api.PlanStep{{Op: "resize", Reason: "workdir"}, start}},
+		{name: "resize hooks env and workdir", state: store.StateRunning,
+			spec: func() api.CreateSpec {
+				cs := demoSpec()
+				cs.Hooks = api.Hooks{OnStart: []string{"serve"}}
+				cs.Env = map[string]string{"A": "1"}
+				cs.Workdir = "/srv"
+				return cs
+			},
+			want: []api.PlanStep{{Op: "stop", Reason: "workspace is running"}, {Op: "resize", Reason: "hooks, env, workdir"}, start}},
 		{name: "rebuild replaces a resize", digest: "E",
 			spec: func() api.CreateSpec {
 				cs := demoSpec()

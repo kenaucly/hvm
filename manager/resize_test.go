@@ -366,3 +366,60 @@ func TestResizeTimeoutIsAHooksChange(t *testing.T) {
 	assert.Equal(t, hooks, got.Hooks, "a new timeout alone is a change")
 	assert.Equal(t, hooks, storeRow(t, f, w.ID).Hooks)
 }
+
+func TestResizeAppliesEnvAndWorkdir(t *testing.T) {
+	f := newFixture(t)
+	w := f.createWithEnv(t, 1000, "demo", envConfig, map[string]string{"A": "1"}, "~/app")
+	n := len(f.r.calls())
+	env := map[string]string{"A": "1", "B": "$A:2"}
+	got, err := f.m.Resize(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Env: env, Workdir: "~/app"})
+	require.NoError(t, err)
+	assert.Equal(t, env, got.Env, "a new env alone is a change")
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, env, row.Env)
+	assert.Equal(t, "~/app", row.Workdir)
+	assert.Equal(t, envImage, row.ImageEnv, "a resize keeps the image's values")
+	assert.Equal(t, "/srv", row.ImageWorkdir)
+	assert.Len(t, f.r.calls(), n, "no disk grew and nothing was built")
+
+	got, err = f.m.Resize(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Env: env, Workdir: "/work"})
+	require.NoError(t, err)
+	assert.Equal(t, "/work", got.Workdir, "a new workdir alone is a change")
+	row = storeRow(t, f, w.ID)
+	assert.Equal(t, "/work", row.Workdir)
+	assert.Equal(t, env, row.Env)
+
+	// Equal values, the map in another order, change nothing.
+	before := storeRow(t, f, w.ID)
+	_, err = f.m.Resize(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Env: map[string]string{"B": "$A:2", "A": "1"}, Workdir: "/work"})
+	require.NoError(t, err)
+	assert.Equal(t, before, storeRow(t, f, w.ID), "the row was not written")
+
+	// Dropping both is a change too.
+	_, err = f.m.Resize(ctx, 1000, "demo", api.CreateSpec{Name: "demo"})
+	require.NoError(t, err)
+	row = storeRow(t, f, w.ID)
+	assert.Nil(t, row.Env)
+	assert.Empty(t, row.Workdir)
+	assert.Equal(t, envImage, row.ImageEnv)
+}
+
+func TestResizeKeepsEnvironment(t *testing.T) {
+	f := newFixture(t)
+	env := map[string]string{"A": "1"}
+	w := f.createWithEnv(t, 1000, "demo", envConfig, env, "~/app")
+	_, err := f.m.Resize(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Resources: api.Resources{VCPUs: api.Int(4)}, Env: env, Workdir: "~/app"})
+	require.NoError(t, err)
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, 4, row.VCPUs)
+	assert.Equal(t, [4]any{envImage, "/srv", env, "~/app"}, [4]any{row.ImageEnv, row.ImageWorkdir, row.Env, row.Workdir})
+
+	// A failed grow writes back the row as it was, all four included.
+	root := filepath.Join(f.data, "vms", w.ID, "rootfs.ext4")
+	f.r.fail("e2fsck -f -p "+root, exitErr(t, 4))
+	_, err = f.m.Resize(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Resources: res(4, 2048, 12), Env: map[string]string{"B": "2"}, Workdir: "/x"})
+	assert.EqualError(t, err, "exit status 4")
+	row = storeRow(t, f, w.ID)
+	assert.Equal(t, 10, row.DiskGiB, "the failed grow wrote the old size back")
+	assert.Equal(t, [4]any{envImage, "/srv", env, "~/app"}, [4]any{row.ImageEnv, row.ImageWorkdir, row.Env, row.Workdir})
+}

@@ -617,11 +617,13 @@ func TestRebuildLateBuildFailureKeepsOldImage(t *testing.T) {
 
 func TestApplyUpdate(t *testing.T) {
 	w := store.Workspace{ID: "id1", Name: "demo", State: store.StateStopped, VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10, DNS: []string{"1.1.1.1"}, DefaultUser: "dev"}
-	u := store.SpecUpdate{VCPUs: 4, MemoryMiB: 4096, DiskGiB: 12, DNS: []string{"8.8.8.8"}, DataMount: "/home", DataGiB: 30, DefaultUser: "other"}
+	u := store.SpecUpdate{VCPUs: 4, MemoryMiB: 4096, DiskGiB: 12, DNS: []string{"8.8.8.8"}, DataMount: "/home", DataGiB: 30, DefaultUser: "other",
+		ImageEnv: []string{"PATH=/opt/bin"}, ImageWorkdir: "/srv", Env: map[string]string{"A": "1"}, Workdir: "~/app"}
 	got := ApplyUpdate(w, u)
 	want := w
 	want.VCPUs, want.MemoryMiB, want.DiskGiB, want.DNS = 4, 4096, 12, []string{"8.8.8.8"}
 	want.DataMount, want.DataGiB = "/home", 30
+	want.ImageEnv, want.ImageWorkdir, want.Env, want.Workdir = []string{"PATH=/opt/bin"}, "/srv", map[string]string{"A": "1"}, "~/app"
 	assert.Equal(t, want, got)
 	assert.Equal(t, [3]string{"id1", "demo", string(store.StateStopped)}, [3]string{got.ID, got.Name, string(got.State)})
 }
@@ -969,4 +971,45 @@ func TestRebuildFailureLeavesDataCreatePending(t *testing.T) {
 	row := storeRow(t, f, w.ID)
 	assert.False(t, row.DataCreatePending, "a failed build seeds nothing")
 	assert.Empty(t, row.DataMount)
+}
+
+func TestRebuildReplacesImageEnv(t *testing.T) {
+	f := newFixture(t)
+	w := f.createWithEnv(t, 1000, "demo", envConfig, map[string]string{"A": "1"}, "~/app")
+	f.r.output("docker image inspect", `{"User":"","Env":["PATH=/usr/bin"],"WorkingDir":"/work"}`)
+	env := map[string]string{"B": "2"}
+	got, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Env: env, Workdir: "/x"}, contextTar(t), io.Discard, false)
+	require.NoError(t, err)
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, []string{"PATH=/usr/bin"}, row.ImageEnv, "the new image's ENV")
+	assert.Equal(t, "/work", row.ImageWorkdir)
+	assert.Equal(t, env, row.Env)
+	assert.Equal(t, "/x", row.Workdir)
+	assert.Equal(t, [4]any{[]string{"PATH=/usr/bin"}, "/work", env, "/x"}, [4]any{got.ImageEnv, got.ImageWorkdir, got.Env, got.Workdir})
+
+	// A build that fails after the inspect keeps the image values and the
+	// spec's alike.
+	f.r.output("docker image inspect", envConfig)
+	f.r.fail("mkfs.ext4", errors.New("mkfs boom"))
+	_, err = f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Env: map[string]string{"C": "3"}}, contextTar(t), io.Discard, false)
+	require.ErrorContains(t, err, "mkfs boom")
+	assert.Equal(t, row, storeRow(t, f, w.ID), "the row is unchanged")
+}
+
+func TestPlanUpdateCarriesEnvironment(t *testing.T) {
+	w := store.Workspace{Name: "demo", VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10,
+		ImageEnv: []string{"PATH=/opt/bin"}, ImageWorkdir: "/srv", Env: map[string]string{"A": "1"}, Workdir: "~/old"}
+	sp := specWith(t, "demo", 2, 2048, 10, "", 0)
+	sp.Env, sp.Workdir = map[string]string{"B": "2"}, "~/app"
+	u, _, _, err := PlanUpdate(w, sp, false)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"PATH=/opt/bin"}, u.ImageEnv, "the row's image values")
+	assert.Equal(t, "/srv", u.ImageWorkdir)
+	assert.Equal(t, map[string]string{"B": "2"}, u.Env, "the spec's env and workdir")
+	assert.Equal(t, "~/app", u.Workdir)
+
+	w.DefaultUser = "dev"
+	assert.Equal(t, store.SpecUpdate{VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10, DefaultUser: "dev",
+		ImageEnv: []string{"PATH=/opt/bin"}, ImageWorkdir: "/srv", Env: map[string]string{"A": "1"}, Workdir: "~/old"},
+		SpecUpdateOf(w), "the row's own four")
 }

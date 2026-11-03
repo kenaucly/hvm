@@ -17,24 +17,24 @@ import (
 	"github.com/kenaucly/hvm/store"
 )
 
-// Rebuild replaces ownerUID's stopped workspace name's root disk from a
-// fresh build of cs and applies every change in cs, its secrets replacing
-// the workspace's; the data disk is kept, grown when cs asks, created and
-// seeded when the workspace gains one, removed when cs has none and dropData
-// is set. The data disk's mount path is left empty in the new root disk. A
-// workspace whose row has a data disk but whose data.ext4 is missing, as a
-// create interrupted after its row was written leaves it, has the disk
-// created and seeded too. The host key is kept, or generated when the
-// workspace has none. The hooks are cs's, and on_create is pending again for
-// the new root disk, written in the same UpdateSpec as the spec, as is
-// on_data_create when the data disk is created and seeded, a kept or dropped
-// disk leaving that flag as it was. The row records the digest of buildCtx
-// with cs's Dockerfile and wire.Protocol as its agent protocol; a failed
-// build keeps the old ones and both flags. A workspace whose
-// row names no data disk before the rebuild loses a data.ext4 left in its
-// directory before the build, an orphan the row does not name; the removal
-// is logged, and a failed one fails the rebuild as
-// "remove orphan data disk: <error>" before anything is built.
+// Rebuild replaces ownerUID's stopped workspace name's root disk from a fresh
+// build of cs and applies every change in cs, its secrets replacing the
+// workspace's; the data disk is kept, grown when cs asks, created and seeded
+// when the workspace gains one, removed when cs has none and dropData is set.
+// The data disk's mount path is left empty in the new root disk. A workspace
+// whose row has a data disk but whose data.ext4 is missing, as a create
+// interrupted after its row was written leaves it, has the disk created and
+// seeded too. The host key is kept, or generated when the workspace has none.
+// The hooks are cs's, and on_create is pending again for the new root disk,
+// written in the same UpdateSpec as the spec, as is on_data_create when the
+// data disk is created and seeded, a kept or dropped disk leaving that flag as
+// it was. The row records the digest of buildCtx with cs's Dockerfile,
+// wire.Protocol as its agent protocol and the new image's ENV and WORKDIR; a
+// failed build keeps the old ones and both flags. A workspace whose row names
+// no data disk before the rebuild loses a data.ext4 left in its directory
+// before the build, an orphan the row does not name; the removal is logged,
+// and a failed one fails the rebuild as "remove orphan data disk: <error>"
+// before anything is built.
 //
 // A suspended workspace fails with ErrState as "workspace is suspended; run
 // hvm stop first", a workspace in any other state with ErrState; one whose
@@ -134,6 +134,7 @@ func (m *Manager) Rebuild(ctx context.Context, ownerUID int, name string, cs api
 	bg := context.WithoutCancel(ctx)
 	u.DefaultUser, u.ContextDigest = res.DefaultUser, res.ContextDigest
 	u.BuildSecretsDigest, u.AgentProtocol = res.BuildSecretsDigest, wire.Protocol
+	u.ImageEnv, u.ImageWorkdir = res.ImageEnv, res.ImageWorkdir
 	// The new root disk has yet to run on_create.
 	pending := true
 	u.CreatePending = &pending
@@ -180,13 +181,14 @@ func (m *Manager) Rebuild(ctx context.Context, ownerUID int, name string, cs api
 }
 
 // planUpdate diffs sp against w: the SpecUpdate to write, which keeps w's
-// default user, context digest, build-secrets digest and agent protocol and
-// leaves both pending flags nil; whether the data disk must be seeded (sp
-// has one, w has none); and whether it must be dropped (sp has none, w has
-// one and dropData is set, the update then naming no data disk). Whether a disk must grow is the filesystem's to
-// say, not the row's: see storage.NeedsGrow. Errors wrap ErrInvalid with
-// the shrink, dropped-disk and name-mismatch messages of the global
-// constraints.
+// default user, context digest, build-secrets digest, agent protocol and image
+// ENV and WORKDIR, takes sp's env and workdir and leaves both pending flags
+// nil; whether the data disk must be seeded (sp has one, w has none); and
+// whether it must be dropped (sp has none, w has one and dropData is set, the
+// update then naming no data disk). Whether a disk must grow is the
+// filesystem's to say, not the row's: see storage.NeedsGrow. Errors wrap
+// ErrInvalid with the shrink, dropped-disk and name-mismatch messages of the
+// global constraints.
 func planUpdate(w store.Workspace, sp spec.Workspace, dropData bool) (u store.SpecUpdate, seed, drop bool, err error) {
 	if sp.Name != w.Name {
 		return store.SpecUpdate{}, false, false, fmt.Errorf("%w: spec name %s does not match workspace %s", ErrInvalid, sp.Name, w.Name)
@@ -204,6 +206,10 @@ func planUpdate(w store.Workspace, sp spec.Workspace, dropData bool) (u store.Sp
 		ContextDigest:      w.ContextDigest,
 		BuildSecretsDigest: w.BuildSecretsDigest,
 		AgentProtocol:      w.AgentProtocol,
+		ImageEnv:           w.ImageEnv,
+		ImageWorkdir:       w.ImageWorkdir,
+		Env:                sp.Env,
+		Workdir:            sp.Workdir,
 	}
 	switch {
 	case sp.Data == nil && hasData(w) && dropData:
@@ -232,12 +238,14 @@ func needsGrow(path string, gib int, key string) (bool, error) {
 	return need, err
 }
 
-// specUpdateOf is the SpecUpdate that writes w's own spec back.
+// specUpdateOf is the SpecUpdate that writes w's own spec back, its image
+// ENV and WORKDIR and its env and workdir included.
 func specUpdateOf(w store.Workspace) store.SpecUpdate {
 	return store.SpecUpdate{VCPUs: w.VCPUs, MemoryMiB: w.MemoryMiB, DiskGiB: w.DiskGiB, DNS: w.DNS,
 		DataMount: w.DataMount, DataGiB: w.DataGiB, DefaultUser: w.DefaultUser, Hooks: w.Hooks,
 		ContextDigest: w.ContextDigest, BuildSecretsDigest: w.BuildSecretsDigest,
-		AgentProtocol: w.AgentProtocol}
+		AgentProtocol: w.AgentProtocol, ImageEnv: w.ImageEnv, ImageWorkdir: w.ImageWorkdir,
+		Env: w.Env, Workdir: w.Workdir}
 }
 
 // reserve checks w updated by u against the owner's quota and writes u, both
@@ -262,9 +270,11 @@ func (m *Manager) writeBack(ctx context.Context, id string, u store.SpecUpdate, 
 	return errors.Join(err, m.st.UpdateSpec(ctx, id, u))
 }
 
-// applyUpdate returns w with u's resources, DNS and data disk fields.
+// applyUpdate returns w with u's resources, DNS, data disk fields, image ENV
+// and WORKDIR and env and workdir.
 func applyUpdate(w store.Workspace, u store.SpecUpdate) store.Workspace {
 	w.VCPUs, w.MemoryMiB, w.DiskGiB, w.DNS = u.VCPUs, u.MemoryMiB, u.DiskGiB, u.DNS
 	w.DataMount, w.DataGiB = u.DataMount, u.DataGiB
+	w.ImageEnv, w.ImageWorkdir, w.Env, w.Workdir = u.ImageEnv, u.ImageWorkdir, u.Env, u.Workdir
 	return w
 }

@@ -195,12 +195,12 @@ func stateError(state string) error {
 	return fmt.Errorf("%w: workspace is %s", ErrState, state)
 }
 
-// toAPI converts a store record to its API form, adding its network
-// addresses, unit name, the ssh host key line read from
-// <dir>/ssh_host_ed25519_key.pub, "" when the file is missing, and its
-// secrets without their values, an empty list when they cannot be read, its
-// hooks and whether on_create and on_data_create are pending. An empty
-// default user is reported as "root".
+// toAPI converts a store record to its API form, adding its network addresses,
+// unit name, the ssh host key line read from <dir>/ssh_host_ed25519_key.pub,
+// "" when the file is missing, and its secrets without their values, an empty
+// list when they cannot be read, its hooks, whether on_create and
+// on_data_create are pending, its env and workdir and its image's ENV and
+// WORKDIR. An empty default user is reported as "root".
 func (m *Manager) toAPI(ctx context.Context, w store.Workspace) api.Workspace {
 	out := api.Workspace{
 		ID: w.ID, Name: w.Name, OwnerUID: w.OwnerUID, Index: w.Idx,
@@ -216,6 +216,10 @@ func (m *Manager) toAPI(ctx context.Context, w store.Workspace) api.Workspace {
 		DataCreatePending: w.DataCreatePending,
 		ContextDigest:     w.ContextDigest,
 		AgentProtocol:     w.AgentProtocol,
+		Env:               w.Env,
+		Workdir:           w.Workdir,
+		ImageEnv:          w.ImageEnv,
+		ImageWorkdir:      w.ImageWorkdir,
 	}
 	if out.DefaultUser == "" {
 		out.DefaultUser = "root"

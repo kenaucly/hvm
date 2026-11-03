@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -133,10 +134,10 @@ func (m *Manager) Plan(ctx context.Context, ownerUID int, name string, req api.P
 }
 
 // resizeChanges lists the fields u changes in w as Resize compares them, in
-// the order vcpus, memory_mib, disk_gib, data.size_gib, data.mount, dns and
-// hooks, joined by ", ", or "" when none changes: the sizes and the mount as
-// "name old to new", dns and hooks by name. The data disk fields count
-// only when both have a disk: any other data change is a rebuild.
+// the order vcpus, memory_mib, disk_gib, data.size_gib, data.mount, dns,
+// hooks, env and workdir, joined by ", ", or "" when none changes: the sizes
+// and the mount as "name old to new", the rest by name. The data disk fields
+// count only when both have a disk: any other data change is a rebuild.
 func resizeChanges(w store.Workspace, u store.SpecUpdate) string {
 	var out []string
 	num := func(name string, was, now int) {
@@ -158,6 +159,12 @@ func resizeChanges(w store.Workspace, u store.SpecUpdate) string {
 	}
 	if !hooksEqual(w.Hooks, u.Hooks) {
 		out = append(out, "hooks")
+	}
+	if !maps.Equal(w.Env, u.Env) {
+		out = append(out, "env")
+	}
+	if w.Workdir != u.Workdir {
+		out = append(out, "workdir")
 	}
 	return strings.Join(out, ", ")
 }

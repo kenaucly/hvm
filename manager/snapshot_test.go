@@ -560,3 +560,20 @@ func TestTakeSnapshotCarriesAgentProtocol(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 7, stored.AgentProtocol)
 }
+
+func TestSnapshotAndCloneCarryEnvironment(t *testing.T) {
+	f := newFixture(t)
+	env := map[string]string{"A": "1"}
+	src := f.createWithEnv(t, 1000, "src", envConfig, env, "~/app")
+	f.snapshotOf(t, src, "base")
+	stored, err := f.st.GetSnapshot(ctx, 1000, "base")
+	require.NoError(t, err)
+	want := [4]any{envImage, "/srv", env, "~/app"}
+	assert.Equal(t, want, [4]any{stored.ImageEnv, stored.ImageWorkdir, stored.Env, stored.Workdir})
+
+	clone, err := f.m.Clone(ctx, 1000, "base", "copy")
+	require.NoError(t, err)
+	row := storeRow(t, f, clone.ID)
+	assert.Equal(t, want, [4]any{row.ImageEnv, row.ImageWorkdir, row.Env, row.Workdir})
+	assert.Equal(t, want, [4]any{clone.ImageEnv, clone.ImageWorkdir, clone.Env, clone.Workdir})
+}
