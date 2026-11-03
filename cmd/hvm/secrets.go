@@ -103,7 +103,8 @@ func secretsFlags(args []string, stderr io.Writer) (path, secretsPath string, ch
 }
 
 // checkSecrets prints to stdout a NAME SOURCE STATUS table of whether each
-// of ws's secrets resolves on this machine, never a value, and returns
+// of ws's secrets resolves on this machine, never a value or a passphrase,
+// SOURCE naming a passphrase's source after the secret's, and returns
 // exit status 1 with no message when a required one does not. The other
 // arguments are resolveSecrets'.
 func checkSecrets(ws *spec.Workspace, dir, secretsPath string, getenv func(string) string, stdout, stderr io.Writer) error {
@@ -127,7 +128,11 @@ func checkSecrets(ws *spec.Workspace, dir, secretsPath string, getenv func(strin
 			status = "missing: " + st.Err.Error()
 			missing = true
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\n", st.Name, st.Source, status)
+		src := st.Source
+		if st.Passphrase != "" {
+			src += " + passphrase " + st.Passphrase
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\n", st.Name, src, status)
 	}
 	if err := tw.Flush(); err != nil {
 		return err

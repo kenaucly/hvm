@@ -224,8 +224,9 @@ func (w *Workspace) ApplyDefaults() {
 }
 
 // resolvePaths makes the build paths absolute and resolves each secret's
-// file against specDir after expanding a leading ~. It returns every
-// secret's error joined, leaving that secret's file as given.
+// file, and its passphrase's, against specDir after expanding a leading ~.
+// It returns every secret's error joined, leaving that secret's file as
+// given.
 func (w *Workspace) resolvePaths(specDir string) error {
 	w.Build.Context = resolve(specDir, w.Build.Context)
 	w.Build.Dockerfile = resolve(w.Build.Context, w.Build.Dockerfile)
@@ -237,6 +238,16 @@ func (w *Workspace) resolvePaths(specDir string) error {
 			continue
 		}
 		w.Secrets[i].File = f
+		if p := w.Secrets[i].Passphrase; p != nil {
+			f, err := resolveFile(w.Secrets[i].Name, specDir, p.File)
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			q := *p
+			q.File = f
+			w.Secrets[i].Passphrase = &q
+		}
 	}
 	return errors.Join(errs...)
 }

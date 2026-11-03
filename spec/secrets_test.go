@@ -363,3 +363,69 @@ func TestSecretTargets(t *testing.T) {
 	assert.EqualError(t, targets.Check(8, "~/a", "alice"), "secrets[8].path: duplicate of secrets[6]")
 	require.NoError(t, targets.Check(9, "~/b", "alice"))
 }
+
+func TestPassphraseAccepted(t *testing.T) {
+	w := load(t, "name: demo\nsecrets:\n  - name: K\n    ssh_key: true\n    file: k\n    passphrase: {env: P}\n")
+	require.Len(t, w.Secrets, 1)
+	assert.Equal(t, &Source{Env: "P"}, w.Secrets[0].Passphrase)
+	assert.Equal(t, "file", w.Secrets[0].Kind(), "the passphrase is not a kind of the source")
+
+	// A relative passphrase file resolves against hvm.yaml's directory.
+	dir := t.TempDir()
+	p := filepath.Join(dir, "hvm.yaml")
+	require.NoError(t, os.WriteFile(p, []byte("name: demo\nsecrets:\n  - {name: K, ssh_key: true, file: k, passphrase: {file: pass}}\n"), 0o644))
+	w, err := Load(p)
+	require.NoError(t, err)
+	assert.Equal(t, &Source{File: filepath.Join(dir, "pass")}, w.Secrets[0].Passphrase)
+
+	dir = t.TempDir()
+	p = filepath.Join(dir, "hvm.secrets.yaml")
+	require.NoError(t, os.WriteFile(p, []byte("K: {file: k, passphrase: {value: pass}}\nL: {file: l, passphrase: {file: lp}}\n"), 0o600))
+	m, err := LoadSecrets(p)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]Source{
+		"K": {File: filepath.Join(dir, "k"), Passphrase: &Source{Value: "pass"}},
+		"L": {File: filepath.Join(dir, "l"), Passphrase: &Source{File: filepath.Join(dir, "lp")}},
+	}, m)
+}
+
+func TestPassphraseRefusals(t *testing.T) {
+	for name, c := range map[string]struct{ entry, msg string }{
+		"without ssh_key": {"{name: K, file: k, passphrase: {env: P}}", "secrets[0].passphrase: needs ssh_key"},
+		"two kinds":       {"{name: K, ssh_key: true, file: k, passphrase: {env: P, file: f}}", "secrets[0].passphrase: env and file given; use one"},
+		"nested":          {"{name: K, ssh_key: true, file: k, passphrase: {passphrase: {env: P}}}", "secrets[0].passphrase: passphrase is not allowed here"},
+		"empty":           {"{name: K, ssh_key: true, file: k, passphrase: {}}", "secrets[0].passphrase: one of env, file, command, value is required"},
+		"bad env name":    {"{name: K, ssh_key: true, file: k, passphrase: {env: a b}}", `secrets[0].passphrase: env "a b" is not a valid variable name; use letters, digits and _`},
+		"value":           {"{name: K, ssh_key: true, file: k, passphrase: {value: x}}", "secret K: passphrase: value is not allowed here; put it in hvm.secrets.yaml"},
+		"unknown key":     {"{name: K, ssh_key: true, file: k, passphrase: {foo: x}}", "field foo not found in type spec.Source"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := loadErr(t, "name: demo\nsecrets:\n  - "+c.entry+"\n")
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), c.msg)
+		})
+	}
+
+	for name, c := range map[string]struct{ body, msg string }{
+		"two kinds":    {"K: {file: k, passphrase: {env: P, value: v}}\n", "secret K: passphrase: env and value given; use one"},
+		"nested":       {"K: {file: k, passphrase: {env: P, passphrase: {env: Q}}}\n", "secret K: passphrase: passphrase is not allowed here"},
+		"empty":        {"K: {file: k, passphrase: {}}\n", "secret K: passphrase: one of env, file, command, value is required"},
+		"bad env name": {"K: {file: k, passphrase: {env: a b}}\n", `secret K: passphrase: env "a b" is not a valid variable name; use letters, digits and _`},
+		"unknown key":  {"K: {file: k, passphrase: {foo: x}}\n", "field foo not found in type spec.Source"},
+	} {
+		t.Run("secrets file "+name, func(t *testing.T) {
+			p := filepath.Join(t.TempDir(), "hvm.secrets.yaml")
+			require.NoError(t, os.WriteFile(p, []byte(c.body), 0o600))
+			_, err := LoadSecrets(p)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), c.msg)
+		})
+	}
+}
+
+func TestCheckOverridesPassphrase(t *testing.T) {
+	decls := []Secret{{Name: "K", SSHKey: true}, {Name: "T"}}
+	assert.NoError(t, CheckOverrides(decls, map[string]Source{"K": {Env: "K", Passphrase: &Source{Env: "P"}}}))
+	err := CheckOverrides(decls, map[string]Source{"T": {Env: "T", Passphrase: &Source{Env: "P"}}})
+	assert.EqualError(t, err, "hvm.secrets.yaml: secret T: passphrase: needs ssh_key")
+}

@@ -423,3 +423,94 @@ func TestCheckOversizedKeyReportsSize(t *testing.T) {
 	require.EqualError(t, err, "secret K: 65 KiB is over the 64 KiB limit")
 	assert.NotContains(t, err.Error(), "not an openssh private key")
 }
+
+func TestResolveDecryptsKey(t *testing.T) {
+	dir := t.TempDir()
+	keyFile := filepath.Join(dir, "key")
+	require.NoError(t, os.WriteFile(keyFile, sshkeytest.Encrypted(t), 0o600))
+	decl := spec.Secret{Name: "K", SSHKey: true, Source: spec.Source{File: keyFile, Passphrase: &spec.Source{Env: "P"}}}
+
+	list, skipped, err := Resolve(dir, []spec.Secret{decl}, nil, fakeEnv(map[string]string{"P": "pass"}), noRunner(t))
+	require.NoError(t, err)
+	assert.Empty(t, skipped)
+	require.Len(t, list, 1)
+	_, err = sshkey.ParsePrivate(list[0].Value)
+	require.NoError(t, err)
+	assert.NotContains(t, string(list[0].Value), "pass")
+
+	// A passphrase from a file, and from a value override.
+	passFile := filepath.Join(dir, "pass")
+	require.NoError(t, os.WriteFile(passFile, []byte("pass"), 0o600))
+	fromFile := decl
+	fromFile.Passphrase = &spec.Source{File: passFile}
+	list, _, err = Resolve(dir, []spec.Secret{fromFile}, nil, fakeEnv(nil), noRunner(t))
+	require.NoError(t, err)
+	_, err = sshkey.ParsePrivate(list[0].Value)
+	require.NoError(t, err)
+	override := map[string]spec.Source{"K": {File: keyFile, Passphrase: &spec.Source{Value: "pass"}}}
+	list, _, err = Resolve(dir, []spec.Secret{{Name: "K", SSHKey: true}}, override, fakeEnv(nil), noRunner(t))
+	require.NoError(t, err)
+	_, err = sshkey.ParsePrivate(list[0].Value)
+	require.NoError(t, err)
+
+	_, _, err = Resolve(dir, []spec.Secret{decl}, nil, fakeEnv(map[string]string{"P": "wrong"}), noRunner(t))
+	require.EqualError(t, err, "secret K: wrong passphrase")
+	assert.ErrorIs(t, err, sshkey.ErrWrongPassphrase)
+
+	_, _, err = Resolve(dir, []spec.Secret{decl}, nil, fakeEnv(nil), noRunner(t))
+	require.EqualError(t, err, "secret K: passphrase: variable P is not set")
+
+	// An optional secret is skipped when its passphrase does not resolve,
+	// and fails on a wrong one, as on a key that does not parse.
+	optional := decl
+	optional.Optional = true
+	list, skipped, err = Resolve(dir, []spec.Secret{optional}, nil, fakeEnv(nil), noRunner(t))
+	require.NoError(t, err)
+	assert.Empty(t, list)
+	assert.Equal(t, []string{"K"}, skipped)
+	_, _, err = Resolve(dir, []spec.Secret{optional}, nil, fakeEnv(map[string]string{"P": "wrong"}), noRunner(t))
+	require.EqualError(t, err, "secret K: wrong passphrase")
+
+	// A passphrase over the limit is refused before decrypting.
+	long := strings.Repeat("x", MaxValue+1)
+	_, _, err = Resolve(dir, []spec.Secret{decl}, nil, fakeEnv(map[string]string{"P": long}), noRunner(t))
+	require.EqualError(t, err, "secret K: passphrase: value is longer than 64 KiB")
+
+	// An unencrypted key is sent as it is whatever the passphrase.
+	plain, _ := sshkeytest.Ed25519(t)
+	require.NoError(t, os.WriteFile(keyFile, plain, 0o600))
+	list, _, err = Resolve(dir, []spec.Secret{decl}, nil, fakeEnv(map[string]string{"P": "any"}), noRunner(t))
+	require.NoError(t, err)
+	assert.Equal(t, plain, list[0].Value)
+
+	// A declaration without a source of its own keeps its passphrase on
+	// the variable named after it.
+	own := spec.Secret{Name: "K", SSHKey: true, Source: spec.Source{Passphrase: &spec.Source{Env: "P"}}}
+	_, _, err = Resolve(dir, []spec.Secret{own}, nil, fakeEnv(map[string]string{"K": string(sshkeytest.Encrypted(t)), "P": "wrong"}), noRunner(t))
+	require.EqualError(t, err, "secret K: wrong passphrase")
+}
+
+func TestReportPassphrase(t *testing.T) {
+	dir := t.TempDir()
+	keyFile := filepath.Join(dir, "key")
+	require.NoError(t, os.WriteFile(keyFile, sshkeytest.Encrypted(t), 0o600))
+	decls := []spec.Secret{
+		{Name: "K", SSHKey: true, Source: spec.Source{File: keyFile, Passphrase: &spec.Source{Env: "P"}}},
+		{Name: "O", SSHKey: true, Optional: true, Source: spec.Source{File: keyFile, Passphrase: &spec.Source{Env: "Q"}}},
+		{Name: "W", SSHKey: true, Optional: true, Source: spec.Source{File: keyFile, Passphrase: &spec.Source{Env: "W"}}},
+	}
+	env := fakeEnv(map[string]string{"P": "pass", "W": "wrong"})
+	got, err := Report(dir, decls, nil, env, noRunner(t))
+	require.NoError(t, err)
+	require.Len(t, got, 3)
+	assert.Equal(t, Status{Name: "K", Source: "file " + keyFile, Passphrase: "env P"}, got[0])
+	assert.Equal(t, Status{Name: "O", Source: "file " + keyFile, Passphrase: "env Q", Optional: true, Err: got[1].Err}, got[1])
+	assert.EqualError(t, got[1].Err, "passphrase: variable Q is not set")
+	assert.Equal(t, Status{Name: "W", Source: "file " + keyFile, Passphrase: "env W", Err: sshkey.ErrWrongPassphrase}, got[2])
+
+	// A value passphrase is described by its kind and never shown.
+	got, err = Report(dir, decls[:1], map[string]spec.Source{"K": {File: keyFile, Passphrase: &spec.Source{Value: "wrong"}}}, fakeEnv(nil), noRunner(t))
+	require.NoError(t, err)
+	assert.Equal(t, []Status{{Name: "K", Source: "file " + keyFile, Passphrase: "value", Err: sshkey.ErrWrongPassphrase}}, got)
+	assert.NotContains(t, got[0].Source+got[0].Passphrase, "wrong")
+}

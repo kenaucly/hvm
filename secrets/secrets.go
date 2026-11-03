@@ -63,21 +63,27 @@ func (c *cappedBuffer) Write(p []byte) (int, error) {
 
 // Resolve resolves every declared secret, overrides first, then the
 // declaration's own source, then env(name). dir is hvm.yaml's directory.
-// An optional secret whose source does not resolve is left out, its name
-// added to skipped in declaration order; it fails on the first required
-// secret it cannot resolve, and finishes with Check.
+// A source with a passphrase gives a key decrypted with it, failing an
+// optional secret too when the passphrase is wrong. An optional secret
+// whose source or passphrase does not resolve is left out, its name added
+// to skipped in declaration order; it fails on the first required secret
+// it cannot resolve, and finishes with Check.
 func Resolve(dir string, decls []spec.Secret, overrides map[string]spec.Source, env func(string) string, run Runner) (list []api.Secret, skipped []string, err error) {
 	if err := spec.CheckOverrides(decls, overrides); err != nil {
 		return nil, nil, err
 	}
 	list = make([]api.Secret, 0, len(decls))
 	for _, d := range decls {
-		v, err := resolveOne(source(d, overrides), dir, env, run)
+		src := source(d, overrides)
+		v, passphrase, err := resolveWithPassphrase(src, dir, env, run)
 		switch {
 		case err != nil && d.Optional:
 			skipped = append(skipped, d.Name)
 			continue
 		case err != nil:
+			return nil, nil, fmt.Errorf("secret %s: %w", d.Name, err)
+		}
+		if v, err = decrypt(src, v, passphrase, d.Name); err != nil {
 			return nil, nil, fmt.Errorf("secret %s: %w", d.Name, err)
 		}
 		list = append(list, api.Secret{Name: d.Name, Export: d.Export, SSHKey: d.SSHKey, BuildOnly: d.BuildOnly, Path: d.Path, Owner: d.Owner, Mode: d.Mode, Value: v})
@@ -90,16 +96,20 @@ func Resolve(dir string, decls []spec.Secret, overrides map[string]spec.Source, 
 
 // Status is whether one declared secret resolves on this machine, as Report
 // gives it: never the value. Source is "env NAME", "file /abs/path",
-// "command" or "value"; Err is nil when the source resolves, else the
-// resolve error without the "secret NAME: " prefix. For a secret flagged
-// ssh_key whose source resolves, Err is the sentinel of sshkey.ParsePrivate
-// when the value does not parse, and Optional is then false, as Resolve
-// fails on it whether or not the declaration is optional.
+// "command" or "value", and Passphrase the same for the source's
+// passphrase, "" when it has none; Err is nil when the source resolves,
+// else the resolve error without the "secret NAME: " prefix, a
+// passphrase's prefixed "passphrase: ". For a secret flagged ssh_key whose
+// source resolves, Err is sshkey.ErrWrongPassphrase when the passphrase
+// does not decrypt the key, or the sentinel of sshkey.ParsePrivate when
+// the value does not parse, and Optional is then false, as Resolve fails
+// on it whether or not the declaration is optional.
 type Status struct {
-	Name     string
-	Source   string
-	Optional bool
-	Err      error
+	Name       string
+	Source     string
+	Passphrase string
+	Optional   bool
+	Err        error
 }
 
 // Report resolves every declared secret as Resolve does, without stopping
@@ -113,29 +123,66 @@ func Report(dir string, decls []spec.Secret, overrides map[string]spec.Source, e
 	list := make([]Status, 0, len(decls))
 	for _, d := range decls {
 		src := source(d, overrides)
-		v, err := resolveOne(src, dir, env, run)
+		v, passphrase, err := resolveWithPassphrase(src, dir, env, run)
 		optional := d.Optional
+		if err == nil {
+			if v, err = decrypt(src, v, passphrase, d.Name); err != nil {
+				optional = false
+			}
+		}
 		if err == nil && d.SSHKey {
 			if _, err = sshkey.ParsePrivate(v); err != nil {
 				optional = false
 			}
 		}
-		list = append(list, Status{Name: d.Name, Source: describe(src), Optional: optional, Err: err})
+		st := Status{Name: d.Name, Source: describe(src), Optional: optional, Err: err}
+		if src.Passphrase != nil {
+			st.Passphrase = describe(*src.Passphrase)
+		}
+		list = append(list, st)
 	}
 	return list, nil
 }
 
 // source returns the source d resolves from: its override, else its own,
-// else the variable named after it.
+// else the variable named after it, the passphrase kept with it.
 func source(d spec.Secret, overrides map[string]spec.Source) spec.Source {
 	src, ok := overrides[d.Name]
 	if !ok {
 		src = d.Source
 	}
 	if src.Kind() == "" {
-		src = spec.Source{Env: d.Name}
+		src = spec.Source{Env: d.Name, Passphrase: src.Passphrase}
 	}
 	return src
+}
+
+// resolveWithPassphrase reads the value src names and, when src has a
+// passphrase, the passphrase, else nil; a passphrase that does not resolve
+// or is over MaxValue fails with an error prefixed "passphrase: ".
+func resolveWithPassphrase(src spec.Source, dir string, env func(string) string, run Runner) (value, passphrase []byte, err error) {
+	value, err = resolveOne(src, dir, env, run)
+	if err != nil || src.Passphrase == nil {
+		return value, nil, err
+	}
+	if passphrase, err = resolveOne(*src.Passphrase, dir, env, run); err != nil {
+		return nil, nil, fmt.Errorf("passphrase: %w", err)
+	}
+	if len(passphrase) > MaxValue {
+		return nil, nil, fmt.Errorf("passphrase: value is longer than %d KiB", MaxValue>>10)
+	}
+	return value, passphrase, nil
+}
+
+// decrypt returns v decrypted with passphrase by sshkey.Decrypt, the key
+// carrying comment, when src has a passphrase, and v as it is otherwise or
+// when v is over MaxValue, which Check reports. It clears passphrase.
+func decrypt(src spec.Source, v, passphrase []byte, comment string) ([]byte, error) {
+	defer clear(passphrase)
+	if src.Passphrase == nil || len(v) > MaxValue {
+		return v, nil
+	}
+	return sshkey.Decrypt(v, passphrase, comment)
 }
 
 // describe renders src for Report without its value or command line.

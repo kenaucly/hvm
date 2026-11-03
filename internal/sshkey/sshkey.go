@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/x509"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -36,6 +37,33 @@ func ParsePrivate(value []byte) (any, error) {
 		return nil, ErrNotKey
 	}
 	return key, nil
+}
+
+// ErrWrongPassphrase is Decrypt's error for a passphrase that does not
+// decrypt the key.
+var ErrWrongPassphrase = errors.New("wrong passphrase")
+
+// Decrypt returns key unencrypted: key itself when it is already, else key
+// decrypted with passphrase and encoded as an OpenSSH block carrying
+// comment. A passphrase that does not decrypt it fails with
+// ErrWrongPassphrase and anything else with ErrNotKey. The passphrase is
+// only read.
+func Decrypt(key, passphrase []byte, comment string) ([]byte, error) {
+	if _, err := ssh.ParseRawPrivateKey(key); err == nil {
+		return key, nil
+	}
+	raw, err := ssh.ParseRawPrivateKeyWithPassphrase(key, passphrase)
+	switch {
+	case errors.Is(err, x509.IncorrectPasswordError):
+		return nil, ErrWrongPassphrase
+	case err != nil:
+		return nil, ErrNotKey
+	}
+	block, err := ssh.MarshalPrivateKey(raw, comment)
+	if err != nil {
+		return nil, ErrNotKey
+	}
+	return pem.EncodeToMemory(block), nil
 }
 
 // Generate returns a new ed25519 keypair: the private key as OpenSSH PEM

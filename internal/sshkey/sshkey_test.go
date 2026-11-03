@@ -134,3 +134,34 @@ func TestParsePrivate(t *testing.T) {
 		}
 	})
 }
+
+func TestDecrypt(t *testing.T) {
+	encrypted := sshkeytest.Encrypted(t)
+	original, err := ssh.ParseRawPrivateKeyWithPassphrase(encrypted, []byte("pass"))
+	require.NoError(t, err)
+	want, err := ssh.NewSignerFromKey(original)
+	require.NoError(t, err)
+
+	out, err := sshkey.Decrypt(encrypted, []byte("pass"), "K")
+	require.NoError(t, err)
+	_, err = sshkey.ParsePrivate(out)
+	require.NoError(t, err)
+	assert.True(t, bytes.HasPrefix(out, []byte("-----BEGIN OPENSSH PRIVATE KEY-----\n")), string(out))
+	key, err := ssh.ParseRawPrivateKey(out)
+	require.NoError(t, err)
+	got, err := ssh.NewSignerFromKey(key)
+	require.NoError(t, err)
+	assert.Equal(t, want.PublicKey().Marshal(), got.PublicKey().Marshal())
+
+	_, err = sshkey.Decrypt(encrypted, []byte("wrong"), "K")
+	assert.ErrorIs(t, err, sshkey.ErrWrongPassphrase)
+	assert.EqualError(t, err, "wrong passphrase")
+
+	plain, _ := sshkeytest.Ed25519(t)
+	out, err = sshkey.Decrypt(plain, []byte("anything"), "K")
+	require.NoError(t, err)
+	assert.Equal(t, plain, out)
+
+	_, err = sshkey.Decrypt([]byte("token"), []byte("pass"), "K")
+	assert.ErrorIs(t, err, sshkey.ErrNotKey)
+}

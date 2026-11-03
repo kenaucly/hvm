@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/kenaucly/hvm/api"
+	"github.com/kenaucly/hvm/internal/sshkey/sshkeytest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -699,4 +700,59 @@ func TestSecretsInterruptAfterLostStreamExits130(t *testing.T) {
 	assert.Equal(t, 130, run(cctx, []string{"secrets", "-f", writeFileSecretSpec(t)}, &out, &errb, getenv))
 	assert.Equal(t, "hvm: on_secrets 1/1: sleep 600\n", out.String())
 	assert.Empty(t, errb.String())
+}
+
+// TestSecretsCheckPassphrase pins the SOURCE column of a key with a
+// passphrase source and the status of a wrong passphrase, never printed.
+func TestSecretsCheckPassphrase(t *testing.T) {
+	sock := stubServer(t, http.NewServeMux())
+	dir := writeCheckSpec(t, "  - name: K\n    ssh_key: true\n    file: key\n    passphrase: {env: P}\n")
+	key := filepath.Join(dir, "key")
+	require.NoError(t, os.WriteFile(key, sshkeytest.Encrypted(t), 0o600))
+	src := "file " + key + " + passphrase env P"
+	args := []string{"secrets", "--check", "-f", filepath.Join(dir, "hvm.yaml")}
+
+	want := fmt.Sprintf("%-6s%-*s%s\n", "NAME", len(src)+2, "SOURCE", "STATUS") +
+		fmt.Sprintf("%-6s%-*s%s\n", "K", len(src)+2, src, "ok")
+	var out, errb bytes.Buffer
+	code := run(ctx, args, &out, &errb, envWith(sock, map[string]string{"P": "pass"}))
+	assert.Equal(t, 0, code, errb.String())
+	assert.Equal(t, want, out.String())
+	assert.Empty(t, errb.String())
+
+	want = fmt.Sprintf("%-6s%-*s%s\n", "NAME", len(src)+2, "SOURCE", "STATUS") +
+		fmt.Sprintf("%-6s%-*s%s\n", "K", len(src)+2, src, "missing: wrong passphrase")
+	out.Reset()
+	code = run(ctx, args, &out, &errb, envWith(sock, map[string]string{"P": "nope-pass"}))
+	assert.Equal(t, 1, code)
+	assert.Equal(t, want, out.String())
+	assert.Empty(t, errb.String())
+	assert.NotContains(t, out.String(), "nope-pass")
+}
+
+// TestSecretsWrongPassphraseSendsNothing pins that hvm secrets fails on a
+// wrong passphrase before it reaches hvmd, and sends the decrypted key on
+// the right one.
+func TestSecretsWrongPassphraseSendsNothing(t *testing.T) {
+	var got [][]api.Secret
+	state := "stopped"
+	sock := secretsStub(t, &got, &state)
+	dir := writeCheckSpec(t, "  - name: K\n    ssh_key: true\n    file: key\n    passphrase: {env: P}\n")
+	encrypted := sshkeytest.Encrypted(t)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "key"), encrypted, 0o600))
+	args := []string{"secrets", "-f", filepath.Join(dir, "hvm.yaml")}
+
+	var out, errb bytes.Buffer
+	code := run(ctx, args, &out, &errb, envWith(sock, map[string]string{"P": "nope-pass"}))
+	assert.Equal(t, 1, code)
+	assert.Equal(t, "hvm: secret K: wrong passphrase\n", errb.String())
+	assert.Empty(t, got)
+
+	errb.Reset()
+	code = run(ctx, args, &out, &errb, envWith(sock, map[string]string{"P": "pass"}))
+	require.Equal(t, 0, code, errb.String())
+	require.Len(t, got, 1)
+	require.Len(t, got[0], 1)
+	assert.NotEqual(t, encrypted, got[0][0].Value)
+	assert.True(t, bytes.HasPrefix(got[0][0].Value, []byte("-----BEGIN OPENSSH PRIVATE KEY-----\n")))
 }

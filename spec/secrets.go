@@ -120,16 +120,20 @@ func (t SecretTargets) Check(i int, path, owner string) error {
 	return nil
 }
 
-// Source says where a secret's value comes from; exactly one field is set.
+// Source says where a secret's value comes from; exactly one of Env, File,
+// Command and Value is set. Passphrase, allowed only on a secret flagged
+// ssh_key, is the source of the passphrase the CLI decrypts the key with;
+// it is not a kind of the source and has no Passphrase of its own.
 type Source struct {
-	Env     string `yaml:"env"`
-	File    string `yaml:"file"` // absolute after Load or LoadSecrets
-	Command string `yaml:"command"`
-	Value   string `yaml:"value"` // hvm.secrets.yaml only
+	Env        string  `yaml:"env"`
+	File       string  `yaml:"file"` // absolute after Load or LoadSecrets
+	Command    string  `yaml:"command"`
+	Value      string  `yaml:"value"` // hvm.secrets.yaml only
+	Passphrase *Source `yaml:"passphrase"`
 }
 
 // kinds lists the fields of s that are set, in the order env, file,
-// command, value.
+// command, value; Passphrase is not one of them.
 func (s Source) kinds() []string {
 	var k []string
 	for _, f := range []struct{ name, v string }{{"env", s.Env}, {"file", s.File}, {"command", s.Command}, {"value", s.Value}} {
@@ -151,24 +155,54 @@ func (s Source) Kind() string {
 // checkOne returns the violation for a secret named name whose source sets
 // more than one field, or nil.
 func (s Source) checkOne(name string) error {
+	return s.checkKinds("secret " + name)
+}
+
+// checkKinds returns "prefix: K1 and K2 given; use one" when s sets more
+// than one field, or nil.
+func (s Source) checkKinds(prefix string) error {
 	if k := s.kinds(); len(k) > 1 {
-		return fmt.Errorf("secret %s: %s and %s given; use one", name, k[0], k[1])
+		return fmt.Errorf("%s: %s and %s given; use one", prefix, k[0], k[1])
 	}
 	return nil
 }
 
-// UnmarshalYAML decodes a source mapping, refusing unknown keys.
+// checkPassphrase returns the first violation of s as a passphrase source,
+// each message starting with prefix: a passphrase of its own, no field set,
+// more than one, or an env that is not a variable name; nil for a nil s.
+func (s *Source) checkPassphrase(prefix string) error {
+	switch {
+	case s == nil:
+		return nil
+	case s.Passphrase != nil:
+		return fmt.Errorf("%s: passphrase is not allowed here", prefix)
+	case s.Kind() == "":
+		return fmt.Errorf("%s: one of env, file, command, value is required", prefix)
+	}
+	if err := s.checkKinds(prefix); err != nil {
+		return err
+	}
+	if s.Env != "" && !SecretNamePattern.MatchString(s.Env) {
+		return fmt.Errorf("%s: env %q is not a valid variable name; use letters, digits and _", prefix, s.Env)
+	}
+	return nil
+}
+
+// UnmarshalYAML decodes a source mapping, refusing unknown keys. A nested
+// passphrase decodes with this method too; checkPassphrase refuses one
+// under a passphrase.
 func (s *Source) UnmarshalYAML(node *yaml.Node) error {
 	var raw struct {
-		Env     string `yaml:"env"`
-		File    string `yaml:"file"`
-		Command string `yaml:"command"`
-		Value   string `yaml:"value"`
+		Env        string  `yaml:"env"`
+		File       string  `yaml:"file"`
+		Command    string  `yaml:"command"`
+		Value      string  `yaml:"value"`
+		Passphrase *Source `yaml:"passphrase"`
 	}
 	if err := node.Decode(&raw); err != nil {
 		return err
 	}
-	if err := knownKeys(node, "spec.Source", "env", "file", "command", "value"); err != nil {
+	if err := knownKeys(node, "spec.Source", "env", "file", "command", "value", "passphrase"); err != nil {
 		return err
 	}
 	*s = Source(raw)
@@ -178,9 +212,10 @@ func (s *Source) UnmarshalYAML(node *yaml.Node) error {
 // Secret is one entry of hvm.yaml's secrets list. Optional skips a source
 // that does not resolve instead of failing; Path is where the guest keeps a
 // copy of the value, owned by Owner with permissions Mode. SSHKey says the
-// value is an unencrypted private key, OpenSSH or PEM, for the in-guest ssh
-// agent.
-// BuildOnly says only the image build sees the value, never the guest.
+// value is a private key, OpenSSH or PEM, for the in-guest ssh agent,
+// unencrypted unless Passphrase names the source of its passphrase, which
+// the CLI decrypts it with. BuildOnly says only the image build sees the
+// value, never the guest.
 type Secret struct {
 	Name      string `yaml:"name"`
 	Export    bool   `yaml:"export"`
@@ -197,29 +232,30 @@ type Secret struct {
 // shadows the method promoted from Source.
 func (s *Secret) UnmarshalYAML(node *yaml.Node) error {
 	var raw struct {
-		Name      string `yaml:"name"`
-		Export    bool   `yaml:"export"`
-		Optional  bool   `yaml:"optional"`
-		Path      string `yaml:"path"`
-		Owner     string `yaml:"owner"`
-		Mode      string `yaml:"mode"`
-		SSHKey    bool   `yaml:"ssh_key"`
-		BuildOnly bool   `yaml:"build_only"`
-		Env       string `yaml:"env"`
-		File      string `yaml:"file"`
-		Command   string `yaml:"command"`
-		Value     string `yaml:"value"`
+		Name       string  `yaml:"name"`
+		Export     bool    `yaml:"export"`
+		Optional   bool    `yaml:"optional"`
+		Path       string  `yaml:"path"`
+		Owner      string  `yaml:"owner"`
+		Mode       string  `yaml:"mode"`
+		SSHKey     bool    `yaml:"ssh_key"`
+		BuildOnly  bool    `yaml:"build_only"`
+		Env        string  `yaml:"env"`
+		File       string  `yaml:"file"`
+		Command    string  `yaml:"command"`
+		Value      string  `yaml:"value"`
+		Passphrase *Source `yaml:"passphrase"`
 	}
 	if err := node.Decode(&raw); err != nil {
 		return err
 	}
-	if err := knownKeys(node, "spec.Secret", "name", "export", "optional", "path", "owner", "mode", "ssh_key", "build_only", "env", "file", "command", "value"); err != nil {
+	if err := knownKeys(node, "spec.Secret", "name", "export", "optional", "path", "owner", "mode", "ssh_key", "build_only", "env", "file", "command", "value", "passphrase"); err != nil {
 		return err
 	}
 	*s = Secret{
 		Name: raw.Name, Export: raw.Export, Optional: raw.Optional,
 		Path: raw.Path, Owner: raw.Owner, Mode: raw.Mode, SSHKey: raw.SSHKey, BuildOnly: raw.BuildOnly,
-		Source: Source{Env: raw.Env, File: raw.File, Command: raw.Command, Value: raw.Value},
+		Source: Source{Env: raw.Env, File: raw.File, Command: raw.Command, Value: raw.Value, Passphrase: raw.Passphrase},
 	}
 	return nil
 }
@@ -259,6 +295,13 @@ func validateSecrets(secrets []Secret) []error {
 		if s.Value != "" {
 			errs = append(errs, fmt.Errorf("secret %s: value is not allowed here; put it in hvm.secrets.yaml", s.Name))
 		}
+		if s.Passphrase != nil && !s.SSHKey {
+			errs = append(errs, fmt.Errorf("secrets[%d].passphrase: needs ssh_key", i))
+		} else if err := s.Passphrase.checkPassphrase(fmt.Sprintf("secrets[%d].passphrase", i)); err != nil {
+			errs = append(errs, err)
+		} else if s.Passphrase != nil && s.Passphrase.Value != "" {
+			errs = append(errs, fmt.Errorf("secret %s: passphrase: value is not allowed here; put it in hvm.secrets.yaml", s.Name))
+		}
 		if s.BuildOnly && (s.Export || s.Path != "" || s.Owner != "" || s.Mode != "" || s.SSHKey) {
 			errs = append(errs, fmt.Errorf("secrets[%d]: build_only takes no export, path, owner, mode or ssh_key", i))
 		} else if err := CheckSecretTarget(i, s.Path, s.Owner, s.Mode); err != nil {
@@ -287,7 +330,8 @@ func resolveFile(name, base, p string) (string, error) {
 }
 
 // LoadSecrets reads an hvm.secrets.yaml: a mapping from name to Source,
-// strict, file paths resolved against the file's directory with ~ expanded.
+// strict, file paths, a passphrase's too, resolved against the file's
+// directory with ~ expanded.
 // A missing file is the os.Open error, which wraps fs.ErrNotExist.
 func LoadSecrets(path string) (map[string]Source, error) {
 	abs, err := filepath.Abs(path)
@@ -333,9 +377,21 @@ func LoadSecrets(path string) (map[string]Source, error) {
 			errs = append(errs, fmt.Errorf("secret %s: env %q is not a valid variable name; use letters, digits and _", name, s.Env))
 			continue
 		}
+		if err := s.Passphrase.checkPassphrase("secret " + name + ": passphrase"); err != nil {
+			errs = append(errs, err)
+			continue
+		}
 		if s.File, err = resolveFile(name, filepath.Dir(abs), s.File); err != nil {
 			errs = append(errs, err)
 			continue
+		}
+		if s.Passphrase != nil {
+			p := *s.Passphrase
+			if p.File, err = resolveFile(name, filepath.Dir(abs), p.File); err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			s.Passphrase = &p
 		}
 		m[name] = s
 	}
@@ -345,22 +401,27 @@ func LoadSecrets(path string) (map[string]Source, error) {
 	return m, nil
 }
 
-// CheckOverrides fails for a name in overrides that decls does not declare.
+// CheckOverrides fails for a name in overrides that decls does not declare,
+// and for an override with a passphrase whose declaration is not flagged
+// ssh_key; LoadSecrets has checked the rest of an override's passphrase.
 func CheckOverrides(decls []Secret, overrides map[string]Source) error {
-	declared := map[string]bool{}
-	for _, d := range decls {
-		declared[d.Name] = true
+	declared := map[string]*Secret{}
+	for i := range decls {
+		declared[decls[i].Name] = &decls[i]
 	}
-	var undeclared []string
+	names := make([]string, 0, len(overrides))
 	for name := range overrides {
-		if !declared[name] {
-			undeclared = append(undeclared, name)
-		}
+		names = append(names, name)
 	}
-	slices.Sort(undeclared)
+	slices.Sort(names)
 	var errs []error
-	for _, name := range undeclared {
-		errs = append(errs, fmt.Errorf("hvm.secrets.yaml: secret %s is not declared in hvm.yaml", name))
+	for _, name := range names {
+		switch d := declared[name]; {
+		case d == nil:
+			errs = append(errs, fmt.Errorf("hvm.secrets.yaml: secret %s is not declared in hvm.yaml", name))
+		case overrides[name].Passphrase != nil && !d.SSHKey:
+			errs = append(errs, fmt.Errorf("hvm.secrets.yaml: secret %s: passphrase: needs ssh_key", name))
+		}
 	}
 	return errors.Join(errs...)
 }
