@@ -228,8 +228,8 @@ type buildResult struct {
 	Rootfs        string // <dir>/build/rootfs.ext4
 	Data          string // <dir>/build/data.ext4, "" when not seeded
 	ContextDigest string // buildctx.Digest of the upload with the Dockerfile
-	// BuildSecretsDigest is image.SecretsDigest of the secrets the
-	// Dockerfile mounts, "" when it mounts none that has a value.
+	// BuildSecretsDigest is image.SecretsDigest of the secrets and ssh ids
+	// the Dockerfile mounts, "" when it mounts none that has a value.
 	BuildSecretsDigest string
 }
 
@@ -238,16 +238,18 @@ type buildResult struct {
 // big). It leaves <dir>/build in place for commit or the caller to remove, and
 // makes it afresh, replacing any left by an earlier build. It reads buildCtx
 // once, extracting it and taking its buildctx.Digest with dockerfile as
-// res.ContextDigest. Every one of secrets is passed to the user build as a
-// BuildKit secret, in order, and when the Dockerfile mounts one, in any
-// stage, the whole user build runs without the cache: BuildKit serves a
-// COPY --from of a rerun stage from the cache keyed by the step's
-// definition, so skipping the cache for the mounting stage alone would copy
-// a previous build's output. res.BuildSecretsDigest is image.SecretsDigest
-// of the mounted ones. The
-// image carries w's ssh host key, generated at hostKeyPath(dir), and
-// authorizes its owner's key, generated at keyPath on the owner's first
-// create. res.DefaultUser is the image's default user as
+// res.ContextDigest. Every one of secrets, build-only ones included, is
+// passed to the user build as a BuildKit secret, in order, and each ssh id
+// the Dockerfile mounts that names one of them is offered with --ssh. When
+// the Dockerfile mounts a secret or an ssh id, the user build skips the
+// cache for the closure of stages image.SecretMounts reports, the mounting
+// stages and those that take from them, since BuildKit serves a COPY --from
+// of a rerun stage from the cache keyed by the step's definition; a mount
+// it cannot pin to a stage name runs the whole user build without the
+// cache. res.BuildSecretsDigest is image.SecretsDigest of the mounted
+// secrets and ssh ids. The image carries w's ssh host key, generated at
+// hostKeyPath(dir), and authorizes its owner's key, generated at keyPath on
+// the owner's first create. res.DefaultUser is the image's default user as
 // image.DockerBuildx.Build reports it, and the family Build detects from the
 // image's os-release is written to log as "family: <name>"; an image no family
 // supports fails with an error wrapping ErrInvalid and image.ErrUnsupported.
@@ -301,7 +303,9 @@ func (m *Manager) build(ctx context.Context, w store.Workspace, dockerfile strin
 		HostKeyPub:    hostPub,
 		AuthorizedKey: ownerPub,
 		Secrets:       buildSecrets,
-		NoCache:       mounts.Unnamed || len(mounts.Stages) > 0,
+		SSH:           mounts.SSH,
+		NoCache:       mounts.Unnamed,
+		NoCacheStages: mounts.Stages,
 	})
 	if errors.Is(err, image.ErrUnsupported) {
 		return buildResult{}, true, fmt.Errorf("%w: %w", ErrInvalid, err)
@@ -322,7 +326,7 @@ func (m *Manager) build(ctx context.Context, w store.Workspace, dockerfile strin
 		return buildResult{}, true, err
 	}
 	res = buildResult{DefaultUser: defaultUser, Rootfs: filepath.Join(work, "rootfs.ext4"), ContextDigest: digest,
-		BuildSecretsDigest: image.SecretsDigest(mounts.IDs, values)}
+		BuildSecretsDigest: image.SecretsDigest(mounts.Mounted(), values)}
 	if hasData(w) {
 		// The mount path's contents leave root before the root disk is made:
 		// they seed the data disk, or are dropped when the disk is kept.

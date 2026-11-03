@@ -320,3 +320,29 @@ func TestCreateRefusesBadSSHKey(t *testing.T) {
 	_, err = f.st.Get(ctx, 1000, "demo")
 	assert.ErrorIs(t, err, store.ErrNotFound)
 }
+
+// A build-only secret in the list is neither stored nor counted: the same
+// stored set with one added is unchanged.
+func TestSetSecretsBuildOnlyIgnored(t *testing.T) {
+	f := newFixture(t)
+	w := f.createWithSecrets(t, 1000, "demo", []api.Secret{{Name: "A", Value: []byte("1")}})
+	got, unchanged, err := f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "A", Value: []byte("1")}, {Name: "K", BuildOnly: true, Value: []byte("k")}}, io.Discard)
+	require.NoError(t, err)
+	assert.True(t, unchanged)
+	assert.Equal(t, []api.SecretInfo{{Name: "A"}}, got.Secrets)
+	assert.Equal(t, []store.Secret{{Name: "A", Value: []byte("1")}}, secretRows(t, f, w.ID))
+}
+
+func TestSetSecretsDeliveryFailureSetsPending(t *testing.T) {
+	f := newFixture(t)
+	f.withAgent(t, guesttest.Mounting(t, wire.Hello{Protocol: wire.Protocol}))
+	w := f.createWithSecrets(t, 1000, "demo", []api.Secret{{Name: "TOKEN", Value: []byte("t")}})
+	f.r.show = []string{showActive}
+	_, err := f.m.Start(ctx, 1000, "demo", io.Discard)
+	require.NoError(t, err)
+	assert.False(t, storeRow(t, f, w.ID).SecretsPending)
+	f.withAgent(t, guesttest.FailingSetup(t, wire.Hello{Protocol: wire.Protocol}, "secret TOKEN: write: boom"))
+	_, _, err = f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "TOKEN", Value: []byte("t2")}}, io.Discard)
+	require.ErrorIs(t, err, ErrGuest)
+	assert.True(t, storeRow(t, f, w.ID).SecretsPending)
+}

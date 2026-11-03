@@ -11,9 +11,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kenaucly/hvm/agent/wire"
 	"github.com/kenaucly/hvm/api"
 	"github.com/kenaucly/hvm/buildctx"
+	"github.com/kenaucly/hvm/guest/guesttest"
 	"github.com/kenaucly/hvm/image"
+	"github.com/kenaucly/hvm/internal/sshkey/sshkeytest"
 	. "github.com/kenaucly/hvm/manager"
 	"github.com/kenaucly/hvm/storage"
 	"github.com/kenaucly/hvm/store"
@@ -626,17 +629,80 @@ func TestCreatePassesSecretsToTheUserBuild(t *testing.T) {
 	assert.Equal(t, want, storeRow(t, f, w.ID).BuildSecretsDigest)
 }
 
-func TestCreateNamedStageMountNoCache(t *testing.T) {
+func TestCreateNamedStageMountFiltersItsClosure(t *testing.T) {
 	f := newFixture(t)
 	secrets := []api.Secret{{Name: "A", Value: []byte("a")}}
-	dockerfile := "FROM ubuntu:24.04 AS priv\nRUN --mount=type=secret,id=A true\nFROM ubuntu:24.04\nCOPY --from=priv /x /x\n"
+	dockerfile := "FROM ubuntu:24.04 AS priv\nRUN --mount=type=secret,id=A true\nFROM ubuntu:24.04 AS final\nCOPY --from=priv /x /x\n"
 	w, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo", Secrets: secrets}, contextTarWithDockerfile(t, "Dockerfile.hvm", dockerfile), io.Discard)
 	require.NoError(t, err)
 	user, _ := userBuild(t, f)
 	ctxDir := filepath.Join(f.data, "vms", w.ID, "build", "context")
-	assert.True(t, strings.HasSuffix(user, " --no-cache "+ctxDir), user)
-	assert.Equal(t, 1, strings.Count(user, "--no-cache"), "--no-cache is the one cache flag, no stage filter: "+user)
+	assert.True(t, strings.HasSuffix(user, " --no-cache-filter=final --no-cache-filter=priv "+ctxDir), user)
+	assert.NotContains(t, user, " --no-cache ", "the closure is filtered, not the whole build")
 	assert.Equal(t, image.SecretsDigest([]string{"A"}, map[string][]byte{"A": []byte("a")}), storeRow(t, f, w.ID).BuildSecretsDigest)
+}
+
+// sshDockerfile mounts the ssh id DEPLOY_KEY in the named stage s.
+const sshDockerfile = "FROM ubuntu:24.04 AS s\nRUN --mount=type=ssh,id=DEPLOY_KEY ssh-add -l\n"
+
+func TestCreateOffersMountedSSHKey(t *testing.T) {
+	f := newFixture(t)
+	key, _ := sshkeytest.Ed25519(t)
+	secrets := []api.Secret{{Name: "DEPLOY_KEY", Value: key}, {Name: "OTHER", Value: []byte("o")}}
+	w, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo", Secrets: secrets}, contextTarWithDockerfile(t, "Dockerfile.hvm", sshDockerfile), io.Discard)
+	require.NoError(t, err)
+	user, provision := userBuild(t, f)
+	file := filepath.Join(f.data, "vms", w.ID, "build", "secrets", "DEPLOY_KEY")
+	assert.Equal(t, 1, strings.Count(user, " --ssh DEPLOY_KEY="+file+" "), user)
+	assert.NotContains(t, user, "--ssh OTHER")
+	assert.NotContains(t, provision, "--ssh")
+	values := map[string][]byte{"DEPLOY_KEY": key, "OTHER": []byte("o")}
+	want := image.SecretsDigest([]string{"DEPLOY_KEY"}, values)
+	require.NotEmpty(t, want)
+	assert.Equal(t, want, storeRow(t, f, w.ID).BuildSecretsDigest)
+}
+
+func TestCreateSSHMountWithoutSecret(t *testing.T) {
+	f := newFixture(t)
+	secrets := []api.Secret{{Name: "OTHER", Value: []byte("o")}}
+	w, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo", Secrets: secrets}, contextTarWithDockerfile(t, "Dockerfile.hvm", sshDockerfile), io.Discard)
+	require.NoError(t, err)
+	user, _ := userBuild(t, f)
+	assert.NotContains(t, user, "--ssh")
+	assert.Contains(t, user, " --no-cache-filter=s ")
+	assert.Empty(t, storeRow(t, f, w.ID).BuildSecretsDigest)
+}
+
+// A build-only secret is passed to the build and digested when mounted,
+// but never stored, delivered or reported.
+func TestCreateBuildOnlySecretReachesOnlyTheBuild(t *testing.T) {
+	f := newFixture(t)
+	f.withAgent(t, guesttest.Mounting(t, wire.Hello{Protocol: wire.Protocol}))
+	key, _ := sshkeytest.Ed25519(t)
+	secrets := []api.Secret{
+		{Name: "A", BuildOnly: true, Value: []byte("a")},
+		{Name: "B", Value: []byte("b")},
+		{Name: "K", SSHKey: true, Value: key},
+	}
+	dockerfile := "FROM ubuntu:24.04\nRUN --mount=type=secret,id=A true\n"
+	w, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo", Secrets: secrets}, contextTarWithDockerfile(t, "Dockerfile.hvm", dockerfile), io.Discard)
+	require.NoError(t, err)
+	user, _ := userBuild(t, f)
+	assert.Contains(t, user, "--secret id=A,src=")
+	assert.Contains(t, user, "--secret id=B,src=")
+	assert.Contains(t, user, "--secret id=K,src=")
+	assert.Equal(t, []store.Secret{{Name: "B", Value: []byte("b")}, {Name: "K", SSHKey: true, Value: key}}, secretRows(t, f, w.ID))
+	assert.Equal(t, image.SecretsDigest([]string{"A"}, map[string][]byte{"A": []byte("a")}), storeRow(t, f, w.ID).BuildSecretsDigest)
+
+	f.r.show = []string{showActive}
+	_, err = f.m.Start(ctx, 1000, "demo", io.Discard)
+	require.NoError(t, err)
+	setups := f.agent.Setups()
+	require.NotEmpty(t, setups)
+	assert.Equal(t, []wire.Secret{{Name: "B", Value: []byte("b")}, {Name: "K", SSHKey: true, Value: key}}, setups[len(setups)-1].Secrets)
+	got, err := f.m.Get(ctx, 1000, "demo")
+	require.NoError(t, err)
+	assert.Equal(t, []api.SecretInfo{{Name: "B"}, {Name: "K", SSHKey: true}}, got.Secrets)
 }
 
 func TestCreateWithoutMountPassesSecretsOnly(t *testing.T) {

@@ -40,9 +40,21 @@ import (
 // interrupted or unreachable hook's error as runHook words it, each with the
 // workspace.
 //
-// The bool reports an unchanged set: when the rows of list, in name order,
-// equal the stored ones by secretsEqual, whatever the workspace's state,
-// SetSecrets stores, delivers and runs nothing and returns the workspace.
+// Build-only secrets in list are checked with the rest and then dropped, as
+// secretRows drops them: they are neither stored nor delivered.
+//
+// The workspace's SecretsPending flag records a delivery to a running
+// workspace that has still to succeed: it is set before the delivery and
+// cleared once the delivery and the on_secrets hook both succeeded, so a
+// failed delivery, a failed hook or an interruption leaves it set. A
+// stopped or suspended workspace keeps the flag as it is; a start delivers
+// the rows but runs no on_secrets and leaves it set too.
+//
+// The bool reports an unchanged set: when the flag is clear and the rows of
+// list, in name order, equal the stored ones by secretsEqual, whatever the
+// workspace's state, SetSecrets stores, delivers and runs nothing and
+// returns the workspace. With the flag set, the same set is stored,
+// delivered and its hook run as a changed one would be.
 func (m *Manager) SetSecrets(ctx context.Context, ownerUID int, name string, list []api.Secret, log io.Writer) (api.Workspace, bool, error) {
 	rows, err := secretRows(list)
 	if err != nil {
@@ -63,7 +75,7 @@ func (m *Manager) SetSecrets(ctx context.Context, ownerUID int, name string, lis
 		return api.Workspace{}, false, fmt.Errorf("secrets: %w", err)
 	}
 	slices.SortFunc(stored, func(a, b store.Secret) int { return strings.Compare(a.Name, b.Name) })
-	if secretsEqual(rows, stored) {
+	if !w.SecretsPending && secretsEqual(rows, stored) {
 		return m.toAPI(ctx, w), true, nil
 	}
 	// Detach from the request: once the rows are replaced, a client that
@@ -73,6 +85,11 @@ func (m *Manager) SetSecrets(ctx context.Context, ownerUID int, name string, lis
 		return api.Workspace{}, false, err
 	}
 	if w.State == store.StateRunning {
+		// Set before the delivery and cleared only once it and the hook
+		// both succeeded, so a failure in between leaves it set.
+		if err := m.st.SetSecretsPending(bg, w.ID, true); err != nil {
+			return api.Workspace{}, false, err
+		}
 		if err := m.deliver(bg, w, setupFromRows(w, rows)); err != nil {
 			msg := err.Error()
 			var se *guest.SetupError
@@ -85,6 +102,11 @@ func (m *Manager) SetSecrets(ctx context.Context, ownerUID int, name string, lis
 	var herr error
 	if w.State == store.StateRunning {
 		herr = m.runHook(ctx, w, hookOnSecrets, w.Hooks.OnSecrets, log)
+		if herr == nil {
+			if err := m.st.SetSecretsPending(bg, w.ID, false); err != nil {
+				return api.Workspace{}, false, err
+			}
+		}
 	}
 	w, err = m.st.GetByID(bg, w.ID)
 	if err != nil {
@@ -177,15 +199,19 @@ func identityOf(w store.Workspace) wire.Identity {
 	return wire.Identity{Hostname: w.Name, DNS: w.DNS}
 }
 
-// secretRows checks list with secrets.Check, wrapping its error in
-// ErrInvalid, and converts it to store rows.
+// secretRows checks the whole of list with secrets.Check, wrapping its error
+// in ErrInvalid, and converts the entries that are not build-only to store
+// rows, in order: a build-only secret reaches the build and nothing else.
 func secretRows(list []api.Secret) ([]store.Secret, error) {
 	if err := secrets.Check(list); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
-	rows := make([]store.Secret, len(list))
-	for i, s := range list {
-		rows[i] = store.Secret{Name: s.Name, Export: s.Export, SSHKey: s.SSHKey, Value: s.Value, Path: s.Path, Owner: s.Owner, Mode: s.Mode}
+	rows := make([]store.Secret, 0, len(list))
+	for _, s := range list {
+		if s.BuildOnly {
+			continue
+		}
+		rows = append(rows, store.Secret{Name: s.Name, Export: s.Export, SSHKey: s.SSHKey, Value: s.Value, Path: s.Path, Owner: s.Owner, Mode: s.Mode})
 	}
 	return rows, nil
 }

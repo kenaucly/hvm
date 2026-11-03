@@ -448,3 +448,97 @@ func TestSetSecretsHookUnreachable(t *testing.T) {
 	assert.Empty(t, a.Execs())
 	assert.False(t, errors.Is(err, ErrHook))
 }
+
+// setHooks replaces workspace id's hooks with hooks in the store.
+func setHooks(t *testing.T, f *fixture, id string, hooks api.Hooks) {
+	t.Helper()
+	u := SpecUpdateOf(storeRow(t, f, id))
+	u.Hooks = hooks
+	require.NoError(t, f.st.UpdateSpec(ctx, id, u))
+}
+
+// While a delivery or its hook has still to succeed, the same set is not
+// unchanged: it is delivered and the hook runs again until both succeed.
+func TestSetSecretsRedeliversWhilePending(t *testing.T) {
+	f := newFixture(t)
+	a := newHookAgent(t, map[string]hookScript{"reload": {}, "fail": {code: 1}})
+	f.withAgent(t, a.Server)
+	w := f.createWithHooks(t, 1000, "demo", api.Hooks{OnSecrets: []string{"fail"}})
+	_, _, err := f.startLogged(t, 1000, "demo")
+	require.NoError(t, err)
+	list := []api.Secret{{Name: "TOKEN", Value: []byte("t1")}}
+
+	_, unchanged, err := f.m.SetSecrets(ctx, 1000, "demo", list, io.Discard)
+	require.EqualError(t, err, "on_secrets 1/1 failed: exit status 1; secrets delivered")
+	assert.False(t, unchanged)
+	assert.True(t, storeRow(t, f, w.ID).SecretsPending)
+	setups, execs := len(a.Setups()), len(a.Execs())
+
+	_, unchanged, err = f.m.SetSecrets(ctx, 1000, "demo", list, io.Discard)
+	require.EqualError(t, err, "on_secrets 1/1 failed: exit status 1; secrets delivered")
+	assert.False(t, unchanged)
+	assert.Len(t, a.Setups(), setups+1, "delivered again")
+	assert.Len(t, a.Execs(), execs+1, "the hook ran again")
+	assert.True(t, storeRow(t, f, w.ID).SecretsPending)
+
+	setHooks(t, f, w.ID, api.Hooks{OnSecrets: []string{"reload"}})
+	setups, execs = len(a.Setups()), len(a.Execs())
+	_, unchanged, err = f.m.SetSecrets(ctx, 1000, "demo", list, io.Discard)
+	require.NoError(t, err)
+	assert.False(t, unchanged)
+	assert.Len(t, a.Setups(), setups+1, "delivered again")
+	got := a.Execs()
+	require.Len(t, got, execs+1)
+	assert.Equal(t, []string{"/bin/sh", "-c", "reload"}, got[len(got)-1].Argv)
+	assert.False(t, storeRow(t, f, w.ID).SecretsPending)
+
+	setups = len(a.Setups())
+	_, unchanged, err = f.m.SetSecrets(ctx, 1000, "demo", list, io.Discard)
+	require.NoError(t, err)
+	assert.True(t, unchanged)
+	assert.Len(t, a.Setups(), setups, "no new Setup")
+}
+
+// The pending flag outlives a stop and a start: a stopped workspace only
+// stores, a start delivers without clearing it, and the next delivery to
+// the running workspace whose hook succeeds clears it.
+func TestSetSecretsPendingSurvivesStopAndStart(t *testing.T) {
+	f := newFixture(t)
+	a := newHookAgent(t, map[string]hookScript{"reload": {}, "fail": {code: 1}})
+	f.withAgent(t, a.Server)
+	w := f.createWithHooks(t, 1000, "demo", api.Hooks{OnSecrets: []string{"fail"}})
+	_, _, err := f.startLogged(t, 1000, "demo")
+	require.NoError(t, err)
+	list := []api.Secret{{Name: "TOKEN", Value: []byte("t1")}}
+	_, _, err = f.m.SetSecrets(ctx, 1000, "demo", list, io.Discard)
+	require.ErrorIs(t, err, ErrHook)
+	require.True(t, storeRow(t, f, w.ID).SecretsPending)
+
+	ShortenStopTimings(t, 50*time.Millisecond)
+	f.r.show = []string{showExited0}
+	_, err = f.m.Stop(ctx, 1000, "demo", 0)
+	require.NoError(t, err)
+	execs := len(a.Execs())
+	_, unchanged, err := f.m.SetSecrets(ctx, 1000, "demo", list, io.Discard)
+	require.NoError(t, err)
+	assert.False(t, unchanged)
+	assert.Len(t, a.Execs(), execs, "a stopped workspace runs nothing")
+	assert.True(t, storeRow(t, f, w.ID).SecretsPending)
+
+	setHooks(t, f, w.ID, api.Hooks{OnSecrets: []string{"reload"}})
+	setups := len(a.Setups())
+	_, _, err = f.startLogged(t, 1000, "demo")
+	require.NoError(t, err)
+	got := a.Setups()
+	require.Len(t, got, setups+1, "the start delivered")
+	assert.Equal(t, []wire.Secret{{Name: "TOKEN", Value: []byte("t1")}}, got[len(got)-1].Secrets)
+	assert.True(t, storeRow(t, f, w.ID).SecretsPending, "a start runs no on_secrets")
+
+	setups, execs = len(a.Setups()), len(a.Execs())
+	_, unchanged, err = f.m.SetSecrets(ctx, 1000, "demo", list, io.Discard)
+	require.NoError(t, err)
+	assert.False(t, unchanged)
+	assert.Len(t, a.Setups(), setups+1, "delivered again")
+	assert.Equal(t, []string{"on_secrets"}, hooksOf(a.Execs()[execs:]))
+	assert.False(t, storeRow(t, f, w.ID).SecretsPending)
+}
