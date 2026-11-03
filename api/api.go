@@ -56,20 +56,22 @@ type Network struct {
 }
 
 // Hooks are the shell commands a workspace runs in the guest: OnCreate once
-// per root disk, after create and after each rebuild; OnStart after every
-// boot; OnSecrets after hvm secrets delivers to a running workspace. An empty
+// per root disk, after create and after each rebuild; OnDataCreate once per
+// data disk, at the first start after it is made; OnStart after every boot;
+// OnSecrets after hvm secrets delivers to a running workspace. An empty
 // list is the same as none. Timeout, a Go duration string, limits each
 // command; empty means no limit.
 type Hooks struct {
-	Timeout   string   `json:"timeout,omitempty" yaml:"timeout"`
-	OnCreate  []string `json:"on_create,omitempty" yaml:"on_create"`
-	OnStart   []string `json:"on_start,omitempty" yaml:"on_start"`
-	OnSecrets []string `json:"on_secrets,omitempty" yaml:"on_secrets"`
+	Timeout      string   `json:"timeout,omitempty" yaml:"timeout"`
+	OnCreate     []string `json:"on_create,omitempty" yaml:"on_create"`
+	OnDataCreate []string `json:"on_data_create,omitempty" yaml:"on_data_create"`
+	OnStart      []string `json:"on_start,omitempty" yaml:"on_start"`
+	OnSecrets    []string `json:"on_secrets,omitempty" yaml:"on_secrets"`
 }
 
 // IsZero reports whether every hook is empty and no timeout is set.
 func (h Hooks) IsZero() bool {
-	return h.Timeout == "" && len(h.OnCreate) == 0 && len(h.OnStart) == 0 && len(h.OnSecrets) == 0
+	return h.Timeout == "" && len(h.OnCreate) == 0 && len(h.OnDataCreate) == 0 && len(h.OnStart) == 0 && len(h.OnSecrets) == 0
 }
 
 // DataSpec declares the persistent data disk. The key opts in: a nil
@@ -91,6 +93,11 @@ type CreateSpec struct {
 	Data       *DataSpec `json:"data,omitempty"` // nil for no data disk
 	Secrets    []Secret  `json:"secrets,omitempty"`
 	Hooks      Hooks     `json:"hooks,omitzero"` // left out when IsZero
+
+	// Env is the YAML's env, its values unexpanded, and Workdir its
+	// workdir, "" when unset.
+	Env     map[string]string `json:"env,omitempty"`
+	Workdir string            `json:"workdir,omitempty"`
 }
 
 // PlanRequest is the body of a plan request: the spec, build-context digest
@@ -182,9 +189,18 @@ type Workspace struct {
 	HostKey            string       `json:"host_key"`     // the guest sshd's public host key line, "" when the workspace has none
 	Secrets            []SecretInfo `json:"secrets"`      // the workspace's secrets, without values
 	Hooks              Hooks        `json:"hooks"`
-	CreatePending      bool         `json:"create_pending"` // on_create has yet to finish with every command at 0
-	ContextDigest      string       `json:"context_digest"` // the digest of the build context it was built from, "" when not recorded
-	AgentProtocol      int          `json:"agent_protocol"` // the wire protocol of the agent baked into its image, 0 when not recorded
+	CreatePending      bool         `json:"create_pending"`      // on_create has yet to finish with every command at 0
+	DataCreatePending  bool         `json:"data_create_pending"` // on_data_create has yet to finish with every command at 0
+	ContextDigest      string       `json:"context_digest"`      // the digest of the build context it was built from, "" when not recorded
+	AgentProtocol      int          `json:"agent_protocol"`      // the wire protocol of the agent baked into its image, 0 when not recorded
+
+	// Env and Workdir are the YAML's env, its values unexpanded, and its
+	// workdir, "" when unset; ImageEnv is the image's ENV as NAME=value in
+	// the image's order and ImageWorkdir its WORKDIR, "" when it sets none.
+	Env          map[string]string `json:"env,omitempty"`
+	Workdir      string            `json:"workdir,omitempty"`
+	ImageEnv     []string          `json:"image_env,omitempty"`
+	ImageWorkdir string            `json:"image_workdir,omitempty"`
 }
 
 // Snapshot is one labelled snapshot as the API reports it: copies of a

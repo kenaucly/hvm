@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -25,6 +26,12 @@ type Workspace struct {
 	Data      *Data     `yaml:"data"` // nil without the key or with a null value
 	Secrets   []Secret  `yaml:"secrets"`
 	Hooks     api.Hooks `yaml:"hooks"`
+
+	// Env holds variables for hooks, hvm exec and login shells, its values
+	// kept as written; Workdir is where hooks and hvm exec start, "" when
+	// unset.
+	Env     map[string]string `yaml:"env"`
+	Workdir string            `yaml:"workdir"`
 }
 
 // Build locates the Dockerfile the workspace boots from.
@@ -112,6 +119,17 @@ const (
 	MaxHookCommand  = 4096
 	MaxHookCommands = 64
 )
+
+// Env and workdir limits: env holds at most MaxEnvEntries entries of at most
+// MaxEnvValue bytes each, and a workdir is at most MaxWorkdir bytes.
+const (
+	MaxEnvEntries = 64
+	MaxEnvValue   = 4096
+	MaxWorkdir    = 4096
+)
+
+// EnvReservedNames are the env names the agent owns, which env must not set.
+var EnvReservedNames = []string{"HOME", "USER", "HVM_WORKSPACE", "HVM_HOOK", "SSH_AUTH_SOCK", "SSH_AUTH_SOCK_FORWARDED"}
 
 const (
 	defaultContext    = "."
@@ -259,13 +277,20 @@ func (w *Workspace) Validate() error {
 		}
 	}
 	errs = append(errs, validateSecrets(w.Secrets)...)
-	errs = append(errs, validateHooks(w.Hooks)...)
+	errs = append(errs, validateHooks(w.Hooks, w.Data != nil)...)
+	errs = append(errs, validateEnv(w.Env)...)
+	if w.Workdir != "" {
+		if err := CheckWorkdir(w.Workdir); err != nil {
+			errs = append(errs, err)
+		}
+	}
 	return errors.Join(errs...)
 }
 
 // validateHooks returns the violations of the hook limits, the timeout
-// first, then on_create, then on_start, then on_secrets.
-func validateHooks(h api.Hooks) []error {
+// first, then on_create, then on_data_create, which needs a data disk when
+// it holds a command, then on_start, then on_secrets.
+func validateHooks(h api.Hooks, hasData bool) []error {
 	var errs []error
 	if h.Timeout != "" {
 		if d, err := time.ParseDuration(h.Timeout); err != nil || d <= 0 {
@@ -275,7 +300,10 @@ func validateHooks(h api.Hooks) []error {
 	for _, hook := range []struct {
 		key  string
 		cmds []string
-	}{{"on_create", h.OnCreate}, {"on_start", h.OnStart}, {"on_secrets", h.OnSecrets}} {
+	}{{"on_create", h.OnCreate}, {"on_data_create", h.OnDataCreate}, {"on_start", h.OnStart}, {"on_secrets", h.OnSecrets}} {
+		if hook.key == "on_data_create" && len(hook.cmds) > 0 && !hasData {
+			errs = append(errs, errors.New("hooks.on_data_create: needs a data disk"))
+		}
 		if n := len(hook.cmds); n > MaxHookCommands {
 			errs = append(errs, fmt.Errorf("hooks.%s: %d commands is over the limit of %d", hook.key, n, MaxHookCommands))
 		}
@@ -289,6 +317,43 @@ func validateHooks(h api.Hooks) []error {
 		}
 	}
 	return errs
+}
+
+// validateEnv returns the violations of the env limits: the entry count
+// first, then each name in sorted order, its pattern, then its reservation,
+// then its value's length.
+func validateEnv(env map[string]string) []error {
+	var errs []error
+	if n := len(env); n > MaxEnvEntries {
+		errs = append(errs, fmt.Errorf("env: %d entries is over the limit of %d", n, MaxEnvEntries))
+	}
+	names := make([]string, 0, len(env))
+	for name := range env {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		switch {
+		case !SecretNamePattern.MatchString(name):
+			errs = append(errs, fmt.Errorf("env.%s: name must match [A-Za-z_][A-Za-z0-9_]*", name))
+		case slices.Contains(EnvReservedNames, name):
+			errs = append(errs, fmt.Errorf("env.%s: name is reserved", name))
+		case len(env[name]) > MaxEnvValue:
+			errs = append(errs, fmt.Errorf("env.%s: value is longer than %d bytes", name, MaxEnvValue))
+		}
+	}
+	return errs
+}
+
+// CheckWorkdir returns the workdir violation for p, or nil: p must be an
+// absolute path or start with ~/, be clean, hold no NUL and be at most
+// MaxWorkdir bytes.
+func CheckWorkdir(p string) error {
+	if strings.ContainsRune(p, 0) || len(p) > MaxWorkdir ||
+		!(filepath.IsAbs(p) || strings.HasPrefix(p, "~/")) || filepath.Clean(p) != p {
+		return errors.New("workdir: must be an absolute path or start with ~/")
+	}
+	return nil
 }
 
 // CheckMount returns the data.mount violation for p, or nil.

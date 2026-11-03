@@ -77,11 +77,14 @@ func TestExampleCommentedKeysAreValid(t *testing.T) {
 			assert.Empty(t, w.Secrets[6].Path)
 			assert.True(t, w.Secrets[7].BuildOnly)
 			assert.Equal(t, api.Hooks{
-				Timeout:   "10m",
-				OnCreate:  []string{"git clone https://github.com/acme/app ~/app"},
-				OnStart:   []string{"~/app/scripts/warm-cache"},
-				OnSecrets: []string{"~/app/scripts/reload-secrets"},
+				Timeout:      "10m",
+				OnCreate:     []string{"curl -fsSL https://github.com/acme/app/raw/main/install-tools | sh"},
+				OnDataCreate: []string{"git clone https://github.com/acme/app ~/app"},
+				OnStart:      []string{"~/app/scripts/warm-cache"},
+				OnSecrets:    []string{"~/app/scripts/reload-secrets"},
 			}, w.Hooks)
+			assert.Equal(t, map[string]string{"PATH": "$HOME/.local/bin:$PATH", "POETRY_VIRTUALENVS_IN_PROJECT": "true"}, w.Env)
+			assert.Equal(t, "~/app", w.Workdir)
 
 			overrides, err := LoadSecrets(uncomment(t, ex.dir, dir, "hvm.secrets.yaml"))
 			require.NoError(t, err)

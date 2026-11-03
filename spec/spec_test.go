@@ -3,6 +3,7 @@ package spec
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -231,4 +232,107 @@ func TestValidateHooks(t *testing.T) {
 	assert.NoError(t, validate(api.Hooks{Timeout: "250ms"}), "any positive duration passes")
 	assert.Equal(t, 4096, MaxHookCommand)
 	assert.Equal(t, 64, MaxHookCommands)
+}
+
+func TestLoadDataHook(t *testing.T) {
+	w := load(t, "name: demo\ndata: {}\nhooks:\n  on_data_create: [echo]\n")
+	assert.Equal(t, []string{"echo"}, w.Hooks.OnDataCreate)
+	assert.False(t, api.Hooks{OnDataCreate: []string{"echo"}}.IsZero(), "on_data_create alone is not zero")
+
+	_, err := loadErr(t, "name: demo\nhooks:\n  on_data_create: [echo]\n")
+	assert.ErrorContains(t, err, "hooks.on_data_create: needs a data disk")
+	_, err = loadErr(t, "name: demo\nhooks:\n  on_data_create: []\n")
+	assert.NoError(t, err, "an empty list needs no data disk")
+
+	validate := func(h api.Hooks, data *Data) error {
+		w := Workspace{Name: "demo", Hooks: h, Data: data}
+		w.ApplyDefaults()
+		return w.Validate()
+	}
+	many := make([]string, 65)
+	for i := range many {
+		many[i] = "true"
+	}
+	assert.EqualError(t, validate(api.Hooks{OnDataCreate: many}, &Data{}), "hooks.on_data_create: 65 commands is over the limit of 64")
+	assert.EqualError(t, validate(api.Hooks{OnDataCreate: []string{""}}, &Data{}), "hooks.on_data_create[0]: command is empty")
+	assert.EqualError(t, validate(api.Hooks{OnDataCreate: []string{""}}, nil),
+		"hooks.on_data_create: needs a data disk\nhooks.on_data_create[0]: command is empty",
+		"the missing disk comes before the per-command checks")
+	assert.EqualError(t, validate(api.Hooks{OnCreate: []string{""}, OnDataCreate: []string{""}, OnStart: []string{""}}, &Data{}),
+		"hooks.on_create[0]: command is empty\nhooks.on_data_create[0]: command is empty\nhooks.on_start[0]: command is empty",
+		"on_data_create is checked between on_create and on_start")
+}
+
+func TestLoadEnvAndWorkdir(t *testing.T) {
+	w := load(t, "name: demo\nenv:\n  PATH: \"$HOME/.local/bin:$PATH\"\n  LANG: C\n  TILDE: ~/x\nworkdir: ~/app\n")
+	assert.Equal(t, map[string]string{"PATH": "$HOME/.local/bin:$PATH", "LANG": "C", "TILDE": "~/x"}, w.Env, "values load as given, unexpanded")
+	assert.Equal(t, "~/app", w.Workdir)
+	assert.Equal(t, "/srv/app", load(t, "name: demo\nworkdir: /srv/app\n").Workdir)
+	w = load(t, "name: demo\n")
+	assert.Nil(t, w.Env)
+	assert.Empty(t, w.Workdir)
+
+	const msg = "workdir: must be an absolute path or start with ~/"
+	for _, p := range []string{"app", "/srv/../app", "/srv/app/", `"~"`, "~/a/../b", "/" + strings.Repeat("a", 4096)} {
+		_, err := loadErr(t, "name: demo\nworkdir: "+p+"\n")
+		assert.ErrorContains(t, err, msg, p)
+	}
+	assert.EqualError(t, CheckWorkdir("/a\x00b"), msg, "a NUL")
+	assert.NoError(t, CheckWorkdir("/"+strings.Repeat("a", 4095)), "4096 bytes pass")
+	assert.NoError(t, CheckWorkdir("/"))
+	assert.Equal(t, 4096, MaxWorkdir)
+}
+
+// sixtyFive is an env of 65 valid entries.
+func sixtyFive() map[string]string {
+	env := make(map[string]string, 65)
+	for i := range 65 {
+		env["V"+strconv.Itoa(i)] = "x"
+	}
+	return env
+}
+
+func TestValidateEnv(t *testing.T) {
+	validate := func(env map[string]string) error {
+		w := Workspace{Name: "a", Env: env}
+		w.ApplyDefaults()
+		return w.Validate()
+	}
+	for _, c := range []struct {
+		env  map[string]string
+		want string
+	}{
+		{map[string]string{"1X": "a"}, "env.1X: name must match [A-Za-z_][A-Za-z0-9_]*"},
+		{map[string]string{"A-B": "a"}, "env.A-B: name must match [A-Za-z_][A-Za-z0-9_]*"},
+		{map[string]string{"": "a"}, "env.: name must match [A-Za-z_][A-Za-z0-9_]*"},
+		{map[string]string{"HOME": "/x"}, "env.HOME: name is reserved"},
+		{map[string]string{"USER": "x"}, "env.USER: name is reserved"},
+		{map[string]string{"HVM_WORKSPACE": "x"}, "env.HVM_WORKSPACE: name is reserved"},
+		{map[string]string{"HVM_HOOK": "x"}, "env.HVM_HOOK: name is reserved"},
+		{map[string]string{"SSH_AUTH_SOCK": "/x"}, "env.SSH_AUTH_SOCK: name is reserved"},
+		{map[string]string{"SSH_AUTH_SOCK_FORWARDED": "/x"}, "env.SSH_AUTH_SOCK_FORWARDED: name is reserved"},
+		{map[string]string{"X": strings.Repeat("v", 4097)}, "env.X: value is longer than 4096 bytes"},
+		{sixtyFive(), "env: 65 entries is over the limit of 64"},
+	} {
+		assert.EqualError(t, validate(c.env), c.want)
+	}
+	ok := sixtyFive()
+	delete(ok, "V0")
+	ok["V1"] = strings.Repeat("v", 4096)
+	assert.NoError(t, validate(ok), "64 entries and a 4096-byte value pass")
+	assert.NoError(t, validate(map[string]string{"PATH": "/x", "LANG": "C", "TERM": "xterm", "_a1": ""}), "PATH, LANG and TERM are allowed")
+	assert.EqualError(t, validate(map[string]string{"Z": strings.Repeat("v", 4097), "HOME": "/x", "1A": "a"}),
+		"env.1A: name must match [A-Za-z_][A-Za-z0-9_]*\nenv.HOME: name is reserved\nenv.Z: value is longer than 4096 bytes",
+		"errors come out sorted by name")
+	assert.Equal(t, []string{"HOME", "USER", "HVM_WORKSPACE", "HVM_HOOK", "SSH_AUTH_SOCK", "SSH_AUTH_SOCK_FORWARDED"}, EnvReservedNames)
+	assert.Equal(t, 64, MaxEnvEntries)
+	assert.Equal(t, 4096, MaxEnvValue)
+}
+
+// Validate reports the hooks, then env, then workdir.
+func TestValidateOrderHooksEnvWorkdir(t *testing.T) {
+	w := Workspace{Name: "a", Hooks: api.Hooks{OnStart: []string{""}}, Env: map[string]string{"HOME": "x"}, Workdir: "app"}
+	w.ApplyDefaults()
+	assert.EqualError(t, w.Validate(),
+		"hooks.on_start[0]: command is empty\nenv.HOME: name is reserved\nworkdir: must be an absolute path or start with ~/")
 }

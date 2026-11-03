@@ -64,3 +64,38 @@ func TestWorkspaceAgentProtocol(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(b), `"agent_protocol":9`)
 }
+
+// on_data_create alone makes hooks non-zero and rides under its name.
+func TestHooksOnDataCreate(t *testing.T) {
+	assert.False(t, Hooks{OnDataCreate: []string{"true"}}.IsZero())
+	b, err := json.Marshal(CreateSpec{Name: "demo", Hooks: Hooks{OnDataCreate: []string{"true"}}})
+	require.NoError(t, err)
+	assert.Contains(t, string(b), `"hooks":{"on_data_create":["true"]}`)
+}
+
+// env and workdir are left out of a CreateSpec's JSON unless set.
+func TestCreateSpecEnvWorkdir(t *testing.T) {
+	b, err := json.Marshal(CreateSpec{Name: "demo"})
+	require.NoError(t, err)
+	assert.NotContains(t, string(b), `"env"`)
+	assert.NotContains(t, string(b), `"workdir"`)
+	b, err = json.Marshal(CreateSpec{Name: "demo", Env: map[string]string{"A": "b"}, Workdir: "~/app"})
+	require.NoError(t, err)
+	assert.Contains(t, string(b), `"env":{"A":"b"}`)
+	assert.Contains(t, string(b), `"workdir":"~/app"`)
+}
+
+// A workspace reports data_create_pending always and its environment when set.
+func TestWorkspaceEnvFields(t *testing.T) {
+	b, err := json.Marshal(Workspace{})
+	require.NoError(t, err)
+	assert.Contains(t, string(b), `"data_create_pending":false`)
+	for _, k := range []string{`"env"`, `"workdir"`, `"image_env"`, `"image_workdir"`} {
+		assert.NotContains(t, string(b), k)
+	}
+	b, err = json.Marshal(Workspace{DataCreatePending: true, Env: map[string]string{"A": "b"}, Workdir: "/w", ImageEnv: []string{"P=/x"}, ImageWorkdir: "/i"})
+	require.NoError(t, err)
+	for _, k := range []string{`"data_create_pending":true`, `"env":{"A":"b"}`, `"workdir":"/w"`, `"image_env":["P=/x"]`, `"image_workdir":"/i"`} {
+		assert.Contains(t, string(b), k)
+	}
+}

@@ -47,22 +47,40 @@ network:
 #   mount: /home    # default /home
 #   size_gib: 10    # 1 to 1024, default 10
 
+# Variables for hooks, hvm exec and login shells, set over the image's ENV.
+# At most 64; a name is letters, digits and _, not starting with a digit,
+# and not HOME, USER, HVM_WORKSPACE, HVM_HOOK, SSH_AUTH_SOCK or
+# SSH_AUTH_SOCK_FORWARDED; a value is at most 4096 bytes. $NAME and ${NAME}
+# in a value expand in the guest against the default user's environment and
+# the image's ENV; a ~ is kept as written, so name the home as $HOME. Every
+# user in the guest can read these and hvm inspect shows them: a value that
+# must stay private belongs in secrets. The workdir is where hooks and hvm
+# exec start, in place of the image's WORKDIR: an absolute, clean path or ~/
+# for the user's home; one that does not exist yet falls back to the home.
+# hvm resize or hvm apply applies a change without a build.
+# env:
+#   PATH: $HOME/.local/bin:$PATH
+#   POETRY_VIRTUALENVS_IN_PROJECT: "true"
+# workdir: ~/app
+
 # Commands hvmd runs in the guest, each as /bin/sh -c COMMAND, as the image's
 # USER in its home directory, with no terminal, the exported secrets in the
 # environment and HVM_HOOK set to the hook's name. They run once the data disk
 # is mounted and the secrets are written, and their output streams through
 # hvm start or hvm secrets, which return after them. A command that exits
 # other than 0 ends its hook and fails the command with exit 1, the workspace
-# left running; an on_create that has not finished with every command at 0
-# runs again at the next start. A command still running past the timeout is
-# stopped and fails its hook as a non-zero exit does. A hook holds at most 64
-# commands of at most 4096 bytes each; hvm resize or hvm rebuild applies a
-# change.
+# left running; an on_create or on_data_create that has not finished with
+# every command at 0 runs again at the next start. A command still running
+# past the timeout is stopped and fails its hook as a non-zero exit does. A
+# hook holds at most 64 commands of at most 4096 bytes each; hvm resize or
+# hvm rebuild applies a change.
 # hooks:
 #   timeout: 10m    # each command; absent means no limit
 #   on_create:      # once per root disk: the first start after create or rebuild
+#     - curl -fsSL https://github.com/acme/app/raw/main/install-tools | sh
+#   on_data_create: # once per data disk: the first start after it is made, after on_create; needs data
 #     - git clone https://github.com/acme/app ~/app
-#   on_start:       # after every boot, after on_create; not on a resume
+#   on_start:       # after every boot, after on_create and on_data_create; not on a resume
 #     - ~/app/scripts/warm-cache
 #   on_secrets:     # after hvm secrets delivers to a running workspace
 #     - ~/app/scripts/reload-secrets
