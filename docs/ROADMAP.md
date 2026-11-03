@@ -631,7 +631,8 @@ one function, `internal/sshkey.ParsePrivate`, so the three refuse it with
 the same words. A load builds a fresh keyring and swaps it in once every
 key is added, so a ring a user locked with `ssh-add -x` or a key that
 fails to add never touches the set being served, and a connection opened
-before a load keeps the ring it connected to.
+before a load keeps the ring it connected to, emptied by the load that
+replaced it, so it never signs with a dropped key or sees a later set.
 
 Deferred to later:
 
@@ -645,6 +646,46 @@ Deferred to later:
   `docs/superpowers/specs/2026-10-22-phase7d-consolidation-design.md` and
   not yet implemented, is the phase that follows, its migration renumbered
   11 and its smoke checks 81 to 88.
+
+Deferred to 7d from the 7e reviews, every item the task reviews and the
+final review set aside as minor:
+
+- `agent/sshagent.go`: a failed final chown of the directory in `up`
+  leaves a renamed `agent.sock` with nothing listening; remove it on that
+  error path. `Load` with the listener up does not re-check that the
+  socket file still exists, nor re-apply a changed uid; an `Lstat` for a
+  socket before the early return, falling through to `up`, closes both.
+  The `Keyring.Dir` doc should say `Close` leaves the socket and the
+  directory in place.
+- `agent/secrets.go`: the `SecretWriter` doc names the not-a-key text but
+  not the passphrase text; the `NewRunSecrets` doc should warn that a test
+  must never pass a flagged key with nil keys, since the package keyring's
+  directory is fixed by the first root it sees.
+- Agent tests: a failed chown or rename leaving no `.agent.sock.tmp`; the
+  leftover tmp removed before the bind; a refusal after a successful
+  flagged set keeping the old keys and files; the no-socket assertion of
+  `TestWriteSecretsRefusesBadKey` cannot fail on a fresh keyring; the
+  snippet test reads shell variables, so a `printenv` through a child
+  would pin the `export`; `builder_test.go` pins the snippet as a second
+  escaped literal.
+- `internal/sshkey`: `ParsePrivate` drops the underlying parse error
+  behind `ErrNotKey`; its doc, the README, the example comment and the
+  reference say "unencrypted OpenSSH private key" though PEM RSA, EC and
+  PKCS#8 keys parse too; the `pem` result of `sshkeytest.Ed25519` shadows
+  the `encoding/pem` import; `TestParsePrivate` has no subtests.
+- `secrets.Check` parses an oversized flagged value before the size line
+  refuses it, and `Report` shows only the parse error.
+- Test polish: `TestProtocolEightFields` asserts 9 under a name about 8;
+  nine schema-version literals in `store_test.go` could be
+  `len(migrations)`; `TestCreateRefusesBadSSHKey` passed before the change
+  it sits beside; two new `manager` tests lack a one-line comment.
+- Docs: the 7a spec's decision bullet ending "hooks and `hvm exec` still
+  get none" lacks a 7e amendment; the README's `ssh_key` example reuses
+  the name `git_ssh_key` from the `path` example above it; the skill's
+  "Check secrets resolve" row omits that an unparsable flagged key exits 1
+  even when optional; the README's mixed-set wording could say a login then
+  has no working agent under `SSH_AUTH_SOCK` and should use
+  `SSH_AUTH_SOCK_FORWARDED`.
 
 ### 5: later
 

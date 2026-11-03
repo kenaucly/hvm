@@ -294,7 +294,10 @@ has its roadmap row and section; the agent relay into `hvm exec` and hooks
 and the one lock across every `hvm apply` step move to a later phase,
 which gets their row when it is designed. 7d's migration becomes 11 and
 its smoke checks 81 to 88, since 7e took migration 10 and checks 75 to
-80, and the `agent_protocol` its last check shows is 9.
+80, and the `agent_protocol` its last check shows is 9. 7d also closes
+the items the 7e reviews set aside, listed in the roadmap's 7e section
+under "Deferred to 7d from the 7e reviews"; its plan gains a task for them
+when it is picked up.
 
 ## Execution
 
