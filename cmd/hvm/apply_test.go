@@ -133,17 +133,31 @@ func strippedSecrets() []api.Secret {
 
 func TestApplyDryRunPrintsPlan(t *testing.T) {
 	dir := writeSecretsSpec(t)
-	s := &applyStub{plan: api.Plan{Steps: []api.PlanStep{
-		{Op: "stop", Reason: "workspace is running"},
-		{Op: "rebuild", Reason: "build context changed"},
-		{Op: "secrets", Reason: "2 declared"},
-		{Op: "start"},
-	}}}
-	code, out, errb := runApply(ctx, newApplyStub(t, s), dir, "--dry-run")
-	require.Equal(t, 0, code, errb)
-	assert.Equal(t, "plan for demo:\n  stop: workspace is running\n  rebuild: build context changed\n  secrets: 2 declared\n  start\n", out)
-	assert.Empty(t, errb)
-	assert.Equal(t, []string{planReq}, s.requests())
+	for _, tc := range []struct {
+		steps []api.PlanStep
+		want  string
+	}{
+		{[]api.PlanStep{
+			{Op: "stop", Reason: "workspace is running"},
+			{Op: "rebuild", Reason: "build context changed"},
+			{Op: "secrets", Reason: "2 declared"},
+			{Op: "start"},
+		}, "plan for demo:\n  stop: workspace is running\n  rebuild: build context changed\n  secrets: 2 declared\n  start\n"},
+		// A change to env and workdir on a workspace whose on_data_create
+		// is pending.
+		{[]api.PlanStep{
+			{Op: "stop", Reason: "on_data_create pending"},
+			{Op: "resize", Reason: "env, workdir"},
+			{Op: "start"},
+		}, "plan for demo:\n  stop: on_data_create pending\n  resize: env, workdir\n  start\n"},
+	} {
+		s := &applyStub{plan: api.Plan{Steps: tc.steps}}
+		code, out, errb := runApply(ctx, newApplyStub(t, s), dir, "--dry-run")
+		require.Equal(t, 0, code, errb)
+		assert.Equal(t, tc.want, out)
+		assert.Empty(t, errb)
+		assert.Equal(t, []string{planReq}, s.requests())
+	}
 }
 
 func TestApplyDryRunNoChanges(t *testing.T) {

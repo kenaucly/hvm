@@ -195,6 +195,27 @@ func TestBuildSpecFillsData(t *testing.T) {
 	assert.Equal(t, want, ctxDir)
 }
 
+// TestCreateSpecCarriesEnvAndWorkdir checks that hvm.yaml's env, its
+// values unexpanded, and workdir reach the CreateSpec, and that a file
+// without them gives nil and "".
+func TestCreateSpecCarriesEnvAndWorkdir(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "hvm.yaml")
+	os.WriteFile(path, []byte("name: demo\nenv:\n  GOPATH: $HOME/go\n  EDITOR: vim\nworkdir: ~/src\n"), 0o644)
+	ws, err := spec.Load(path)
+	require.NoError(t, err)
+	cs := createSpec(ws)
+	assert.Equal(t, map[string]string{"GOPATH": "$HOME/go", "EDITOR": "vim"}, cs.Env)
+	assert.Equal(t, "~/src", cs.Workdir)
+
+	os.WriteFile(path, []byte("name: demo\n"), 0o644)
+	ws, err = spec.Load(path)
+	require.NoError(t, err)
+	cs = createSpec(ws)
+	assert.Nil(t, cs.Env)
+	assert.Equal(t, "", cs.Workdir)
+}
+
 func TestRebuildPacksContextAndStreamsLog(t *testing.T) {
 	path := writeDataSpec(t)
 	mux := http.NewServeMux()

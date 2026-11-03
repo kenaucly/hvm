@@ -230,6 +230,8 @@ func createSpec(ws *spec.Workspace) api.CreateSpec {
 		},
 		Network: api.Network{DNS: ws.Network.DNS},
 		Hooks:   ws.Hooks,
+		Env:     ws.Env,
+		Workdir: ws.Workdir,
 	}
 	if ws.Data != nil {
 		cs.Data = &api.DataSpec{Mount: ws.Data.Mount, SizeGiB: api.Int(ws.Data.SizeGiB)}
@@ -367,7 +369,7 @@ func exec(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.Wr
 	}
 	fs := newFlagSet("exec", stderr)
 	user := fs.String("user", "", "run as this user (default root)")
-	workdir := fs.String("workdir", "", "run in this directory (default the user's home)")
+	workdir := fs.String("workdir", "", "run in this directory (default the configured workdir, else the user's home)")
 	stdinFlag := fs.Bool("stdin", false, "forward stdin even when it is a terminal (implied by -t)")
 	var tty bool
 	fs.BoolVar(&tty, "t", false, "run the command on a terminal")
