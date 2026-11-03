@@ -80,7 +80,7 @@ func Resolve(dir string, decls []spec.Secret, overrides map[string]spec.Source, 
 		case err != nil:
 			return nil, nil, fmt.Errorf("secret %s: %w", d.Name, err)
 		}
-		list = append(list, api.Secret{Name: d.Name, Export: d.Export, SSHKey: d.SSHKey, Path: d.Path, Owner: d.Owner, Mode: d.Mode, Value: v})
+		list = append(list, api.Secret{Name: d.Name, Export: d.Export, SSHKey: d.SSHKey, BuildOnly: d.BuildOnly, Path: d.Path, Owner: d.Owner, Mode: d.Mode, Value: v})
 	}
 	if err := Check(list); err != nil {
 		return nil, nil, err

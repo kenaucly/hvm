@@ -187,6 +187,8 @@ func TestLoadHooks(t *testing.T) {
 	assert.Equal(t, api.Hooks{OnCreate: []string{"git clone x ~/app", "cd ~/app && make"}, OnStart: []string{"true"}, OnSecrets: nil}, w.Hooks)
 	assert.True(t, load(t, "name: demo\n").Hooks.IsZero())
 	assert.True(t, load(t, "name: demo\nhooks: {on_create: [], on_start: []}\n").Hooks.IsZero(), "an empty list is the same as none")
+	assert.Equal(t, api.Hooks{Timeout: "10m", OnStart: []string{"true"}}, load(t, "name: demo\nhooks: {timeout: 10m, on_start: [\"true\"]}\n").Hooks)
+	assert.False(t, api.Hooks{Timeout: "1s"}.IsZero(), "a timeout alone is not zero")
 }
 
 func TestLoadHooksRejectsUnknownKey(t *testing.T) {
@@ -215,6 +217,9 @@ func TestValidateHooks(t *testing.T) {
 		"too long":          {api.Hooks{OnCreate: []string{strings.Repeat("x", 4097)}}, "hooks.on_create[0]: command is longer than 4096 bytes"},
 		"too many commands": {api.Hooks{OnStart: many(65)}, "hooks.on_start: 65 commands is over the limit of 64"},
 		"on_secrets":        {api.Hooks{OnSecrets: []string{""}}, "hooks.on_secrets[0]: command is empty"},
+		"timeout zero":      {api.Hooks{Timeout: "0s"}, "hooks.timeout: must be a positive duration such as 10m"},
+		"timeout negative":  {api.Hooks{Timeout: "-1m"}, "hooks.timeout: must be a positive duration such as 10m"},
+		"timeout garbage":   {api.Hooks{Timeout: "soon"}, "hooks.timeout: must be a positive duration such as 10m"},
 	} {
 		t.Run(name, func(t *testing.T) { assert.EqualError(t, validate(c.hooks), c.msg) })
 	}
@@ -223,6 +228,7 @@ func TestValidateHooks(t *testing.T) {
 		OnStart:   many(MaxHookCommands),
 		OnSecrets: many(MaxHookCommands),
 	}), "a 4096-byte command and 64 commands pass")
+	assert.NoError(t, validate(api.Hooks{Timeout: "250ms"}), "any positive duration passes")
 	assert.Equal(t, 4096, MaxHookCommand)
 	assert.Equal(t, 64, MaxHookCommands)
 }

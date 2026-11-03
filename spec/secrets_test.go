@@ -19,6 +19,13 @@ func TestLoadSecretsList(t *testing.T) {
 		{Name: "npmrc"},
 		{Name: "OPENAI_API_KEY", Export: true, Source: Source{Command: "op read op://dev/openai/credential"}},
 	}, w.Secrets)
+
+	dir := t.TempDir()
+	p := filepath.Join(dir, "hvm.yaml")
+	require.NoError(t, os.WriteFile(p, []byte("name: demo\nsecrets:\n  - name: K\n    file: k\n    build_only: true\n"), 0o644))
+	w, err = Load(p)
+	require.NoError(t, err)
+	assert.Equal(t, []Secret{{Name: "K", BuildOnly: true, Source: Source{File: filepath.Join(dir, "k")}}}, w.Secrets)
 }
 
 func TestSourceKind(t *testing.T) {
@@ -88,6 +95,26 @@ func TestValidateSecrets(t *testing.T) {
 			[]Secret{{Name: "a", Path: "/etc/k", Owner: "alice"}, {Name: "b", Path: "/etc/k", Owner: "bob"}},
 			"secrets[1].path: duplicate of secrets[0]",
 		},
+		"build_only with export": {
+			[]Secret{{Name: "K", BuildOnly: true, Export: true}},
+			"secrets[0]: build_only takes no export, path, owner, mode or ssh_key",
+		},
+		"build_only with path": {
+			[]Secret{{Name: "K", BuildOnly: true, Path: "/x"}},
+			"secrets[0]: build_only takes no export, path, owner, mode or ssh_key",
+		},
+		"build_only with owner": {
+			[]Secret{{Name: "K", BuildOnly: true, Owner: "root"}},
+			"secrets[0]: build_only takes no export, path, owner, mode or ssh_key",
+		},
+		"build_only with mode": {
+			[]Secret{{Name: "K", BuildOnly: true, Mode: "0600"}},
+			"secrets[0]: build_only takes no export, path, owner, mode or ssh_key",
+		},
+		"build_only with ssh_key": {
+			[]Secret{{Name: "K", BuildOnly: true, SSHKey: true}},
+			"secrets[0]: build_only takes no export, path, owner, mode or ssh_key",
+		},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -101,6 +128,8 @@ func TestValidateSecrets(t *testing.T) {
 	w = base(Secret{Name: "a", Path: "~/.k"}, Secret{Name: "b", Path: "/root/.k"}, Secret{Name: "c", Path: "/etc/k"},
 		Secret{Name: "d", Path: "~/.k", Owner: "alice"}, Secret{Name: "e", Path: "~/.k", Owner: "bob"})
 	assert.NoError(t, w.Validate(), "paths are compared as written: the CLI cannot know homes")
+	w = base(Secret{Name: "K", BuildOnly: true, Optional: true, Source: Source{File: "k"}})
+	assert.NoError(t, w.Validate(), "build_only goes with optional and a source")
 	assert.Contains(t, ReservedNames, "HVM_HOOK", "hooks see HVM_HOOK after the secrets")
 	assert.Contains(t, ReservedNames, "SSH_AUTH_SOCK")
 	assert.Contains(t, ReservedNames, "SSH_AUTH_SOCK_FORWARDED")

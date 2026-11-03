@@ -54,9 +54,12 @@ network:
 # hvm start or hvm secrets, which return after them. A command that exits
 # other than 0 ends its hook and fails the command with exit 1, the workspace
 # left running; an on_create that has not finished with every command at 0
-# runs again at the next start. A hook holds at most 64 commands of at most
-# 4096 bytes each; hvm resize or hvm rebuild applies a change.
+# runs again at the next start. A command still running past the timeout is
+# stopped and fails its hook as a non-zero exit does. A hook holds at most 64
+# commands of at most 4096 bytes each; hvm resize or hvm rebuild applies a
+# change.
 # hooks:
+#   timeout: 10m    # each command; absent means no limit
 #   on_create:      # once per root disk: the first start after create or rebuild
 #     - git clone https://github.com/acme/app ~/app
 #   on_start:       # after every boot, after on_create; not on a resume
@@ -86,6 +89,11 @@ network:
 # on the tmpfs, until the secret or its path leaves this file. The owner,
 # default the image's USER, and the mode, default 0600, from 0400 to 0777,
 # need a path; no two secrets may give one path for the same owner.
+#
+# With build_only: true, the image build alone sees a secret, as a BuildKit
+# secret or ssh mount; hvmd never stores it and the guest never gets it, so
+# it takes no export, path, owner, mode or ssh_key. hvm create, hvm rebuild
+# and hvm apply resolve it on every build.
 secrets:
   - name: GITHUB_TOKEN    # no source: hvm.secrets.yaml, else $GITHUB_TOKEN
     export: true
@@ -108,3 +116,6 @@ secrets:
   # - name: git_ssh_key
   #   ssh_key: true       # loaded into an ssh agent in the guest; must be an unencrypted OpenSSH key
   #   file: ~/.ssh/id_ed25519_work
+  # - name: DEPLOY_KEY
+  #   file: ~/.ssh/id_ed25519_deploy
+  #   build_only: true   # the build alone sees it, as a secret or an ssh mount; never stored, never in the guest

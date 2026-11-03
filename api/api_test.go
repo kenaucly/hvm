@@ -36,3 +36,31 @@ func TestSecretSSHKeyOmitted(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(b), `"ssh_key":true`)
 }
+
+// The build_only flag is left out of a Secret's JSON unless set.
+func TestSecretBuildOnlyOmitted(t *testing.T) {
+	b, err := json.Marshal(Secret{Name: "k", Value: []byte("v")})
+	require.NoError(t, err)
+	assert.NotContains(t, string(b), "build_only")
+	b, err = json.Marshal(Secret{Name: "k", BuildOnly: true, Value: []byte("v")})
+	require.NoError(t, err)
+	assert.Contains(t, string(b), `"build_only":true`)
+}
+
+// A hook timeout rides in the hooks mapping and alone makes it non-zero.
+func TestHooksTimeout(t *testing.T) {
+	assert.False(t, Hooks{Timeout: "1s"}.IsZero())
+	b, err := json.Marshal(CreateSpec{Name: "demo", Hooks: Hooks{Timeout: "10m"}})
+	require.NoError(t, err)
+	assert.Contains(t, string(b), `"hooks":{"timeout":"10m"}`)
+}
+
+// A workspace reports its agent protocol, 0 included.
+func TestWorkspaceAgentProtocol(t *testing.T) {
+	b, err := json.Marshal(Workspace{})
+	require.NoError(t, err)
+	assert.Contains(t, string(b), `"agent_protocol":0`)
+	b, err = json.Marshal(Workspace{AgentProtocol: 9})
+	require.NoError(t, err)
+	assert.Contains(t, string(b), `"agent_protocol":9`)
+}

@@ -179,42 +179,45 @@ func (s *Source) UnmarshalYAML(node *yaml.Node) error {
 // that does not resolve instead of failing; Path is where the guest keeps a
 // copy of the value, owned by Owner with permissions Mode. SSHKey says the
 // value is an unencrypted openssh private key for the in-guest ssh agent.
+// BuildOnly says only the image build sees the value, never the guest.
 type Secret struct {
-	Name     string `yaml:"name"`
-	Export   bool   `yaml:"export"`
-	Optional bool   `yaml:"optional"`
-	Path     string `yaml:"path"`
-	Owner    string `yaml:"owner"`
-	Mode     string `yaml:"mode"`
-	SSHKey   bool   `yaml:"ssh_key"`
-	Source   `yaml:",inline"`
+	Name      string `yaml:"name"`
+	Export    bool   `yaml:"export"`
+	Optional  bool   `yaml:"optional"`
+	Path      string `yaml:"path"`
+	Owner     string `yaml:"owner"`
+	Mode      string `yaml:"mode"`
+	SSHKey    bool   `yaml:"ssh_key"`
+	BuildOnly bool   `yaml:"build_only"`
+	Source    `yaml:",inline"`
 }
 
 // UnmarshalYAML decodes a secrets list entry, refusing unknown keys. It
 // shadows the method promoted from Source.
 func (s *Secret) UnmarshalYAML(node *yaml.Node) error {
 	var raw struct {
-		Name     string `yaml:"name"`
-		Export   bool   `yaml:"export"`
-		Optional bool   `yaml:"optional"`
-		Path     string `yaml:"path"`
-		Owner    string `yaml:"owner"`
-		Mode     string `yaml:"mode"`
-		SSHKey   bool   `yaml:"ssh_key"`
-		Env      string `yaml:"env"`
-		File     string `yaml:"file"`
-		Command  string `yaml:"command"`
-		Value    string `yaml:"value"`
+		Name      string `yaml:"name"`
+		Export    bool   `yaml:"export"`
+		Optional  bool   `yaml:"optional"`
+		Path      string `yaml:"path"`
+		Owner     string `yaml:"owner"`
+		Mode      string `yaml:"mode"`
+		SSHKey    bool   `yaml:"ssh_key"`
+		BuildOnly bool   `yaml:"build_only"`
+		Env       string `yaml:"env"`
+		File      string `yaml:"file"`
+		Command   string `yaml:"command"`
+		Value     string `yaml:"value"`
 	}
 	if err := node.Decode(&raw); err != nil {
 		return err
 	}
-	if err := knownKeys(node, "spec.Secret", "name", "export", "optional", "path", "owner", "mode", "ssh_key", "env", "file", "command", "value"); err != nil {
+	if err := knownKeys(node, "spec.Secret", "name", "export", "optional", "path", "owner", "mode", "ssh_key", "build_only", "env", "file", "command", "value"); err != nil {
 		return err
 	}
 	*s = Secret{
 		Name: raw.Name, Export: raw.Export, Optional: raw.Optional,
-		Path: raw.Path, Owner: raw.Owner, Mode: raw.Mode, SSHKey: raw.SSHKey,
+		Path: raw.Path, Owner: raw.Owner, Mode: raw.Mode, SSHKey: raw.SSHKey, BuildOnly: raw.BuildOnly,
 		Source: Source{Env: raw.Env, File: raw.File, Command: raw.Command, Value: raw.Value},
 	}
 	return nil
@@ -255,7 +258,9 @@ func validateSecrets(secrets []Secret) []error {
 		if s.Value != "" {
 			errs = append(errs, fmt.Errorf("secret %s: value is not allowed here; put it in hvm.secrets.yaml", s.Name))
 		}
-		if err := CheckSecretTarget(i, s.Path, s.Owner, s.Mode); err != nil {
+		if s.BuildOnly && (s.Export || s.Path != "" || s.Owner != "" || s.Mode != "" || s.SSHKey) {
+			errs = append(errs, fmt.Errorf("secrets[%d]: build_only takes no export, path, owner, mode or ssh_key", i))
+		} else if err := CheckSecretTarget(i, s.Path, s.Owner, s.Mode); err != nil {
 			errs = append(errs, err)
 		} else if err := targets.Check(i, s.Path, s.Owner); err != nil {
 			errs = append(errs, err)

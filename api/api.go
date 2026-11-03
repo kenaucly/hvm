@@ -58,16 +58,18 @@ type Network struct {
 // Hooks are the shell commands a workspace runs in the guest: OnCreate once
 // per root disk, after create and after each rebuild; OnStart after every
 // boot; OnSecrets after hvm secrets delivers to a running workspace. An empty
-// list is the same as none.
+// list is the same as none. Timeout, a Go duration string, limits each
+// command; empty means no limit.
 type Hooks struct {
+	Timeout   string   `json:"timeout,omitempty" yaml:"timeout"`
 	OnCreate  []string `json:"on_create,omitempty" yaml:"on_create"`
 	OnStart   []string `json:"on_start,omitempty" yaml:"on_start"`
 	OnSecrets []string `json:"on_secrets,omitempty" yaml:"on_secrets"`
 }
 
-// IsZero reports whether every hook is empty.
+// IsZero reports whether every hook is empty and no timeout is set.
 func (h Hooks) IsZero() bool {
-	return len(h.OnCreate) == 0 && len(h.OnStart) == 0 && len(h.OnSecrets) == 0
+	return h.Timeout == "" && len(h.OnCreate) == 0 && len(h.OnStart) == 0 && len(h.OnSecrets) == 0
 }
 
 // DataSpec declares the persistent data disk. The key opts in: a nil
@@ -125,15 +127,17 @@ type Plan struct {
 // Value marshals as base64. Path, when set, is where the guest also gets a
 // copy, owned by Owner, or the default user when Owner is empty, with Mode,
 // or 0600 when Mode is empty. SSHKey says the value is an unencrypted
-// openssh private key for the in-guest ssh agent.
+// openssh private key for the in-guest ssh agent. BuildOnly says the value
+// is for the image build alone, never stored nor delivered to the guest.
 type Secret struct {
-	Name   string `json:"name"`
-	Export bool   `json:"export"` // also a variable in login shells and hvm exec
-	SSHKey bool   `json:"ssh_key,omitempty"`
-	Path   string `json:"path,omitempty"`
-	Owner  string `json:"owner,omitempty"`
-	Mode   string `json:"mode,omitempty"`
-	Value  []byte `json:"value"`
+	Name      string `json:"name"`
+	Export    bool   `json:"export"` // also a variable in login shells and hvm exec
+	SSHKey    bool   `json:"ssh_key,omitempty"`
+	BuildOnly bool   `json:"build_only,omitempty"`
+	Path      string `json:"path,omitempty"`
+	Owner     string `json:"owner,omitempty"`
+	Mode      string `json:"mode,omitempty"`
+	Value     []byte `json:"value"`
 }
 
 // SecretInfo is a secret as GET reports it: never the value.
@@ -179,6 +183,7 @@ type Workspace struct {
 	Hooks              Hooks        `json:"hooks"`
 	CreatePending      bool         `json:"create_pending"` // on_create has yet to finish with every command at 0
 	ContextDigest      string       `json:"context_digest"` // the digest of the build context it was built from, "" when not recorded
+	AgentProtocol      int          `json:"agent_protocol"` // the wire protocol of the agent baked into its image, 0 when not recorded
 }
 
 // Snapshot is one labelled snapshot as the API reports it: copies of a

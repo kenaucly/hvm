@@ -357,6 +357,13 @@ func TestResolveCarriesSSHKey(t *testing.T) {
 	require.EqualError(t, err, "secret K: not an openssh private key")
 }
 
+func TestResolveCarriesBuildOnly(t *testing.T) {
+	decls := []spec.Secret{{Name: "K", BuildOnly: true, Source: spec.Source{Value: "k"}}}
+	list, _, err := Resolve(t.TempDir(), decls, nil, fakeEnv(nil), noRunner(t))
+	require.NoError(t, err)
+	assert.Equal(t, []api.Secret{{Name: "K", BuildOnly: true, Value: []byte("k")}}, list)
+}
+
 func TestCheckTarget(t *testing.T) {
 	require.EqualError(t, Check([]api.Secret{{Name: "k", Mode: "0600"}}), "secrets[0].mode: needs path")
 	require.NoError(t, Check([]api.Secret{{Name: "k", Path: "/etc/k", Owner: "root", Mode: "0600"}}))

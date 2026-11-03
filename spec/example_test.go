@@ -68,14 +68,16 @@ func TestExampleCommentedKeysAreValid(t *testing.T) {
 				names = append(names, s.Name+":"+s.Kind())
 			}
 			assert.Equal(t, []string{"GITHUB_TOKEN:", "NPMRC:file", "SENTRY_DSN:env", "OPENAI_API_KEY:command",
-				"CLAUDE_CODE_OAUTH_TOKEN:", "GIT_SSH_KEY:file", "git_ssh_key:file"}, names)
+				"CLAUDE_CODE_OAUTH_TOKEN:", "GIT_SSH_KEY:file", "git_ssh_key:file", "DEPLOY_KEY:file"}, names)
 			assert.True(t, w.Secrets[4].Optional)
 			key := w.Secrets[5]
 			assert.Equal(t, []string{"~/.ssh/id_ed25519", "root", "0600"}, []string{key.Path, key.Owner, key.Mode})
 			assert.False(t, key.SSHKey)
 			assert.True(t, w.Secrets[6].SSHKey)
 			assert.Empty(t, w.Secrets[6].Path)
+			assert.True(t, w.Secrets[7].BuildOnly)
 			assert.Equal(t, api.Hooks{
+				Timeout:   "10m",
 				OnCreate:  []string{"git clone https://github.com/acme/app ~/app"},
 				OnStart:   []string{"~/app/scripts/warm-cache"},
 				OnSecrets: []string{"~/app/scripts/reload-secrets"},

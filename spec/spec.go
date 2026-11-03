@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/kenaucly/hvm/api"
 	"gopkg.in/yaml.v3"
@@ -262,10 +263,15 @@ func (w *Workspace) Validate() error {
 	return errors.Join(errs...)
 }
 
-// validateHooks returns the violations of the hook limits, on_create first,
-// then on_start, then on_secrets.
+// validateHooks returns the violations of the hook limits, the timeout
+// first, then on_create, then on_start, then on_secrets.
 func validateHooks(h api.Hooks) []error {
 	var errs []error
+	if h.Timeout != "" {
+		if d, err := time.ParseDuration(h.Timeout); err != nil || d <= 0 {
+			errs = append(errs, errors.New("hooks.timeout: must be a positive duration such as 10m"))
+		}
+	}
 	for _, hook := range []struct {
 		key  string
 		cmds []string
