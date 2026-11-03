@@ -70,6 +70,34 @@ func TestSetSecretsDeliversWhenRunning(t *testing.T) {
 	assert.Equal(t, []store.Secret{{Name: "NPMRC", Value: []byte("n")}, {Name: "TOKEN", Export: true, Value: []byte("t2")}}, secretRows(t, f, w.ID))
 }
 
+// An empty list clears the stored rows and delivers a Setup without
+// secrets to a running workspace; with nothing stored it is unchanged.
+func TestSetSecretsEmptyListClearsRows(t *testing.T) {
+	f := newFixture(t)
+	f.withAgent(t, guesttest.Mounting(t, wire.Hello{Protocol: wire.Protocol}))
+	w := f.createWithSecrets(t, 1000, "demo", []api.Secret{{Name: "A", Value: []byte("1")}, {Name: "B", Value: []byte("2")}})
+	f.r.show = []string{showActive}
+	_, err := f.m.Start(ctx, 1000, "demo", io.Discard)
+	require.NoError(t, err)
+	require.Len(t, secretRows(t, f, w.ID), 2)
+	setups := len(f.agent.Setups())
+
+	got, unchanged, err := f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{}, io.Discard)
+	require.NoError(t, err)
+	assert.False(t, unchanged)
+	assert.Equal(t, "running", got.State)
+	assert.Empty(t, got.Secrets)
+	assert.Empty(t, secretRows(t, f, w.ID))
+	all := f.agent.Setups()
+	require.Len(t, all, setups+1, "the empty set was delivered")
+	assert.Empty(t, all[len(all)-1].Secrets)
+
+	f.create(t, 1000, "bare")
+	_, unchanged, err = f.m.SetSecrets(ctx, 1000, "bare", []api.Secret{}, io.Discard)
+	require.NoError(t, err)
+	assert.True(t, unchanged)
+}
+
 func TestSetSecretsDeliveryFailureKeepsRows(t *testing.T) {
 	f := newFixture(t)
 	f.withAgent(t, guesttest.Mounting(t, wire.Hello{Protocol: wire.Protocol}))

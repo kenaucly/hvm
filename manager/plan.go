@@ -37,9 +37,11 @@ import (
 // running or suspended workspace is stopped before either, and one with
 // on_create or on_data_create pending is stopped and started again, the
 // reason naming on_create when both are; a suspended one with nothing to
-// change is left as it is. The secrets step is planned when the spec
-// declares any and no create or rebuild carries them, and start unless
-// req.NoStart when the workspace is stopped now or a stop is planned.
+// change is left as it is. When no create or rebuild carries them, the
+// secrets step is planned with the reason "N declared" when the spec declares
+// any, and "none declared, N stored" when it declares none and the workspace
+// stores N rows, which the step clears. Start is planned unless req.NoStart
+// when the workspace is stopped now or a stop is planned.
 //
 // A workspace in a transient state fails with ErrState; an invalid spec, a
 // spec naming another workspace and a shrink of either disk with an error
@@ -125,6 +127,14 @@ func (m *Manager) Plan(ctx context.Context, ownerUID int, name string, req api.P
 	}
 	if rebuild == "" && len(req.Spec.Secrets) > 0 {
 		steps = append(steps, api.PlanStep{Op: "secrets", Reason: strconv.Itoa(len(req.Spec.Secrets)) + " declared"})
+	} else if rebuild == "" {
+		rows, err := m.st.Secrets(ctx, w.ID)
+		if err != nil {
+			return api.Plan{}, fmt.Errorf("plan: %w", err)
+		}
+		if len(rows) > 0 {
+			steps = append(steps, api.PlanStep{Op: "secrets", Reason: "none declared, " + strconv.Itoa(len(rows)) + " stored"})
+		}
 	}
 	if stopped && !req.NoStart {
 		steps = append(steps, api.PlanStep{Op: "start"})

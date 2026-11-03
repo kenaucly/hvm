@@ -150,6 +150,11 @@ func TestApplyDryRunPrintsPlan(t *testing.T) {
 			{Op: "resize", Reason: "env, workdir"},
 			{Op: "start"},
 		}, "plan for demo:\n  stop: on_data_create pending\n  resize: env, workdir\n  start\n"},
+		// A YAML that dropped its secrets while two are stored.
+		{[]api.PlanStep{
+			{Op: "secrets", Reason: "none declared, 2 stored"},
+			{Op: "start"},
+		}, "plan for demo:\n  secrets: none declared, 2 stored\n  start\n"},
 	} {
 		s := &applyStub{plan: api.Plan{Steps: tc.steps}}
 		code, out, errb := runApply(ctx, newApplyStub(t, s), dir, "--dry-run")
@@ -445,6 +450,23 @@ func TestApplySecretsUnchanged(t *testing.T) {
 	require.Equal(t, 0, code, errb)
 	assert.Equal(t, "plan for demo:\n  secrets: 2 declared\napply: secrets\nsecrets of demo unchanged\napplied demo\n", out)
 	assert.Empty(t, errb)
+}
+
+// A secrets step planned for a YAML that declares none sends an empty list,
+// which clears the stored rows.
+func TestApplyClearsDroppedSecrets(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "hvm.yaml"), []byte("name: demo\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "Dockerfile.hvm"), []byte("FROM ubuntu:24.04\n"), 0o644))
+	s := &applyStub{plan: api.Plan{Steps: []api.PlanStep{{Op: "secrets", Reason: "none declared, 2 stored"}}}}
+	code, out, errb := runApply(ctx, newApplyStub(t, s), dir)
+	require.Equal(t, 0, code, errb)
+	assert.Equal(t, "plan for demo:\n  secrets: none declared, 2 stored\napply: secrets\nsecrets of demo updated\napplied demo\n", out)
+	assert.Empty(t, errb)
+	assert.Empty(t, s.planReq.Spec.Secrets)
+	assert.Equal(t, []string{planReq, secretsReq}, s.requests())
+	require.Len(t, s.secrets, 1)
+	assert.Empty(t, s.secrets[0])
 }
 
 // An op this CLI does not know stops apply before any step runs.

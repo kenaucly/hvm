@@ -1,6 +1,7 @@
 package manager_test
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -47,6 +48,9 @@ func TestPlan(t *testing.T) {
 		state       string
 		pending     bool
 		dataPending bool
+		// stored, when set, is stored as demo's secrets with SetSecrets
+		// while it is stopped, before state is written.
+		stored []api.Secret
 		// setup, when set, changes the fixture before the plan.
 		setup func(t *testing.T, f *fixture, row store.Workspace)
 		// target is the workspace planned, demo when empty.
@@ -71,6 +75,12 @@ func TestPlan(t *testing.T) {
 		{name: "stopped same spec", want: []api.PlanStep{start}},
 		{name: "stopped same spec no start", noStart: true, want: []api.PlanStep{}},
 		{name: "running same spec", state: store.StateRunning, want: []api.PlanStep{}},
+		{name: "running, two stored, none declared", state: store.StateRunning, stored: two,
+			want: []api.PlanStep{{Op: "secrets", Reason: "none declared, 2 stored"}}},
+		{name: "stopped, two stored, none declared", stored: two,
+			want: []api.PlanStep{{Op: "secrets", Reason: "none declared, 2 stored"}, start}},
+		{name: "two stored, none declared, context changed", state: store.StateRunning, stored: two, digest: "E",
+			want: []api.PlanStep{{Op: "stop", Reason: "workspace is running"}, {Op: "rebuild", Reason: "build context changed"}, start}},
 		{name: "running with secrets", state: store.StateRunning,
 			spec: func() api.CreateSpec { cs := demoSpec(); cs.Secrets = two; return cs },
 			want: []api.PlanStep{{Op: "secrets", Reason: "2 declared"}}},
@@ -235,6 +245,10 @@ func TestPlan(t *testing.T) {
 			w := f.createWithData(t, 1000, "demo", "/home", 10)
 			row := storeRow(t, f, w.ID)
 			require.NotEmpty(t, row.ContextDigest)
+			if c.stored != nil {
+				_, _, err := f.m.SetSecrets(ctx, 1000, "demo", c.stored, io.Discard)
+				require.NoError(t, err)
+			}
 			if c.state != "" {
 				require.NoError(t, f.st.SetState(ctx, w.ID, c.state, ""))
 			}
