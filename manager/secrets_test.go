@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -186,15 +187,18 @@ func TestCheckSetupFrame(t *testing.T) {
 	for i := range 400 {
 		rows = append(rows, store.Secret{Name: fmt.Sprintf("S%05d", i), Path: framePath(i)})
 	}
-	size := func() int {
+	// payload is the encoded Setup's payload length: the frame less the
+	// wire's 5-byte header, the length the encoder and the agent's decoder
+	// compare against wire.MaxPayload.
+	payload := func() int {
 		var buf bytes.Buffer
 		require.NoError(t, wire.NewEncoder(&buf).WriteJSON(wire.TypeSetup, SetupFromRows(w, rows)))
-		return buf.Len()
+		return buf.Len() - 5
 	}
-	// Fill the frame to the limit exactly with one image env entry.
-	w.ImageEnv[0] += strings.Repeat("f", wire.MaxPayload-size())
-	require.Equal(t, wire.MaxPayload, size())
-	assert.NoError(t, CheckSetupFrame(w, rows), "a frame at the limit fits")
+	// Fill the payload to the limit exactly with one image env entry.
+	w.ImageEnv[0] += strings.Repeat("f", wire.MaxPayload-payload())
+	require.Equal(t, wire.MaxPayload, payload())
+	assert.NoError(t, CheckSetupFrame(w, rows), "a payload at the limit fits")
 
 	more := append(slices.Clone(rows), store.Secret{Name: "S99999", Path: framePath(99999)})
 	err := CheckSetupFrame(w, more)
@@ -204,7 +208,7 @@ func TestCheckSetupFrame(t *testing.T) {
 	w.ImageEnv[0] += "f"
 	err = CheckSetupFrame(w, rows)
 	require.ErrorIs(t, err, ErrInvalid)
-	assert.EqualError(t, err, frameError, "one byte over the limit")
+	assert.EqualError(t, err, frameError, "a payload one byte over the limit")
 }
 
 func TestSetSecretsRefusesOversizedFrame(t *testing.T) {
@@ -232,9 +236,8 @@ func TestCreateRefusesOversizedFrame(t *testing.T) {
 	_, err = f.st.Get(ctx, 1000, "demo")
 	assert.ErrorIs(t, err, store.ErrNotFound, "the row is removed again")
 	entries, err := os.ReadDir(filepath.Join(f.data, "vms"))
-	if err == nil {
-		assert.Empty(t, entries, "the workspace directory is removed")
-	}
+	assert.True(t, errors.Is(err, fs.ErrNotExist) || err == nil && len(entries) == 0, "the workspace directory is removed: %v %v", entries, err)
+	assert.Contains(t, f.r.calls(), "docker rmi hvm/1000/demo:user", "the user image is dropped")
 }
 
 func TestSetupCarriesTargets(t *testing.T) {

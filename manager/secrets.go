@@ -219,14 +219,16 @@ func setupFromRows(w store.Workspace, rows []store.Secret) wire.Setup {
 }
 
 // checkSetupFrame fails with ErrInvalid when the Setup a start would send
-// workspace w with rows does not fit one wire frame. hvmd measures the
-// encoded frame rather than counting: nothing bounds the number of secrets,
-// and JSON escaping can make a path or an env value up to six times its
-// length, so no sum of the limits keeps a Setup under wire.MaxPayload.
+// workspace w with rows does not fit one wire frame: when the encoder
+// refuses its payload with wire.ErrFrameTooLarge, the agent's decoder's own
+// rule. hvmd measures the encoded frame rather than counting: nothing bounds
+// the number of secrets, and JSON escaping can make a path or an env value up
+// to six times its length, so no sum of the limits keeps a Setup under
+// wire.MaxPayload.
 func checkSetupFrame(w store.Workspace, rows []store.Secret) error {
 	var buf bytes.Buffer
 	err := wire.NewEncoder(&buf).WriteJSON(wire.TypeSetup, setupFromRows(w, rows))
-	if errors.Is(err, wire.ErrFrameTooLarge) || err == nil && buf.Len() > wire.MaxPayload {
+	if errors.Is(err, wire.ErrFrameTooLarge) {
 		return fmt.Errorf("%w: secrets and environment do not fit the setup frame of 2 MiB", ErrInvalid)
 	}
 	return err
