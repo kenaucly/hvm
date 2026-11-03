@@ -824,7 +824,7 @@ func TestWriteSecretsRefusesBadKey(t *testing.T) {
 	assert.Empty(t, l.names, "the keys are parsed before the user is looked up")
 
 	err = sw.WriteSecrets("dev", []wire.Secret{{Name: "A", Value: []byte("1")}, {Name: "K", Value: sshkeytest.Encrypted(t), SSHKey: true}})
-	assert.EqualError(t, err, "secret K: key has a passphrase; decrypt it with a command source or ssh-keygen -p on a copy")
+	assert.EqualError(t, err, "secret K: key has a passphrase; give it as passphrase beside the source, or decrypt a copy with ssh-keygen -p")
 	_, err = os.Stat(root)
 	assert.ErrorIs(t, err, os.ErrNotExist, "nothing is written")
 	assert.NoFileExists(t, k.Socket())

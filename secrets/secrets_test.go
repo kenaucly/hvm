@@ -287,13 +287,13 @@ func TestCheck(t *testing.T) {
 	require.EqualError(t, err, "secret K: not an openssh private key")
 	assert.ErrorIs(t, err, sshkey.ErrNotKey)
 	err = Check([]api.Secret{{Name: "K", SSHKey: true, Value: sshkeytest.Encrypted(t)}})
-	require.EqualError(t, err, "secret K: key has a passphrase; decrypt it with a command source or ssh-keygen -p on a copy")
+	require.EqualError(t, err, "secret K: key has a passphrase; give it as passphrase beside the source, or decrypt a copy with ssh-keygen -p")
 	assert.ErrorIs(t, err, sshkey.ErrPassphrase)
 	require.NoError(t, Check([]api.Secret{{Name: "K", Value: []byte("ghp_x")}}), "an unflagged value is not parsed")
 	err = Check([]api.Secret{{Name: "K", SSHKey: true, Value: []byte("ghp_x")}, {Name: "L", SSHKey: true, Value: sshkeytest.Encrypted(t)}})
 	require.EqualError(t, err, strings.Join([]string{
 		"secret K: not an openssh private key",
-		"secret L: key has a passphrase; decrypt it with a command source or ssh-keygen -p on a copy",
+		"secret L: key has a passphrase; give it as passphrase beside the source, or decrypt a copy with ssh-keygen -p",
 	}, "\n"))
 }
 

@@ -448,7 +448,7 @@ func TestCreateRefusesBadSSHKey(t *testing.T) {
 
 	_, err = f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo", Secrets: []api.Secret{{Name: "K", SSHKey: true, Value: sshkeytest.Encrypted(t)}}}, contextTar(t), io.Discard)
 	assert.ErrorIs(t, err, ErrInvalid)
-	assert.ErrorContains(t, err, "secret K: key has a passphrase; decrypt it with a command source or ssh-keygen -p on a copy")
+	assert.ErrorContains(t, err, "secret K: key has a passphrase; give it as passphrase beside the source, or decrypt a copy with ssh-keygen -p")
 	_, err = f.st.Get(ctx, 1000, "demo")
 	assert.ErrorIs(t, err, store.ErrNotFound)
 	assert.Equal(t, -1, indexOf(f.r.calls(), "docker buildx build"), "refused before the build")

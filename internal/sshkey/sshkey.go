@@ -18,7 +18,7 @@ import (
 )
 
 // ErrPassphrase is ParsePrivate's error for a key under a passphrase.
-var ErrPassphrase = errors.New("key has a passphrase; decrypt it with a command source or ssh-keygen -p on a copy")
+var ErrPassphrase = errors.New("key has a passphrase; give it as passphrase beside the source, or decrypt a copy with ssh-keygen -p")
 
 // ErrNotKey is ParsePrivate's error for anything that is not a private key.
 var ErrNotKey = errors.New("not an openssh private key")

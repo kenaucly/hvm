@@ -50,8 +50,8 @@ type SecretWriter interface {
 	// there and the ssh agent serve the keys among them; user "" is root.
 	// Errors read "/run is not a tmpfs", "user dev: unknown user",
 	// "secret K: not an openssh private key",
-	// "secret K: key has a passphrase; decrypt it with a command source or
-	// ssh-keygen -p on a copy",
+	// "secret K: key has a passphrase; give it as passphrase beside the
+	// source, or decrypt a copy with ssh-keygen -p",
 	// "secret npmrc: write: <os error>",
 	// "secret k: owner alice: unknown user",
 	// "secret k: path /run/hvm/x is inside /run/hvm" or

@@ -120,7 +120,7 @@ func TestParsePrivate(t *testing.T) {
 	t.Run("passphrase", func(t *testing.T) {
 		_, err := sshkey.ParsePrivate(sshkeytest.Encrypted(t))
 		assert.True(t, errors.Is(err, sshkey.ErrPassphrase), "%v", err)
-		assert.EqualError(t, err, "key has a passphrase; decrypt it with a command source or ssh-keygen -p on a copy")
+		assert.EqualError(t, err, "key has a passphrase; give it as passphrase beside the source, or decrypt a copy with ssh-keygen -p")
 	})
 	t.Run("not a key", func(t *testing.T) {
 		for name, value := range map[string][]byte{
