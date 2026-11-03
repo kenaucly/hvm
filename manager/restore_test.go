@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kenaucly/hvm/agent/wire"
 	"github.com/kenaucly/hvm/api"
 	. "github.com/kenaucly/hvm/manager"
 	"github.com/kenaucly/hvm/store"
@@ -238,7 +239,7 @@ func TestRestoreCopyFailureWritesSpecBack(t *testing.T) {
 			f.snapshotOf(t, w, "clean")
 			before := storeRow(t, f, w.ID)
 			u := store.SpecUpdate{VCPUs: before.VCPUs, MemoryMiB: before.MemoryMiB, DiskGiB: 12, DNS: before.DNS,
-				DataMount: "/home", DataGiB: 4, DefaultUser: "other", CreatePending: new(bool)}
+				DataMount: "/home", DataGiB: 4, DefaultUser: "other", AgentProtocol: 7, CreatePending: new(bool)}
 			require.NoError(t, f.st.UpdateSpec(ctx, w.ID, u))
 			dir := filepath.Join(f.data, "vms", w.ID)
 			root, data := filepath.Join(dir, "rootfs.ext4"), filepath.Join(dir, "data.ext4")
@@ -255,6 +256,7 @@ func TestRestoreCopyFailureWritesSpecBack(t *testing.T) {
 			assert.Equal(t, "/home", row.DataMount)
 			assert.Equal(t, "other", row.DefaultUser)
 			assert.False(t, row.CreatePending, "the snapshot's pending on_create stays with its disks")
+			assert.Equal(t, 7, row.AgentProtocol, "the agent protocol stays with the old root disk")
 			assert.Equal(t, store.StateStopped, row.State)
 			assertScribbled(t, root, "old root")
 			assertScribbled(t, data, "old data")
@@ -306,4 +308,24 @@ func TestRestoreTakesHooksAndCreatePending(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, got.CreatePending)
 	assert.True(t, storeRow(t, f, w.ID).CreatePending)
+}
+
+func TestRestoreCarriesAgentProtocol(t *testing.T) {
+	f := newFixture(t)
+	src := f.create(t, 1000, "src")
+	setAgentProtocol(t, f, src.ID, 7)
+	f.snapshotOf(t, src, "old")
+	setAgentProtocol(t, f, src.ID, 0)
+	f.snapshotOf(t, src, "unknown")
+
+	w := f.create(t, 1000, "demo")
+	require.Equal(t, wire.Protocol, storeRow(t, f, w.ID).AgentProtocol)
+	got, err := f.m.Restore(ctx, 1000, "demo", "old")
+	require.NoError(t, err)
+	assert.Equal(t, 7, got.AgentProtocol)
+	assert.Equal(t, 7, storeRow(t, f, w.ID).AgentProtocol)
+
+	_, err = f.m.Restore(ctx, 1000, "demo", "unknown")
+	require.NoError(t, err)
+	assert.Equal(t, 0, storeRow(t, f, w.ID).AgentProtocol, "a snapshot that recorded none restores none")
 }

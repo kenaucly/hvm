@@ -717,3 +717,13 @@ func TestCreateWithoutMountPassesSecretsOnly(t *testing.T) {
 	assert.True(t, strings.HasSuffix(user, ",src="+filepath.Join(f.data, "vms", w.ID, "build", "secrets", "GITHUB_TOKEN")+" "+ctxDir), user)
 	assert.Empty(t, storeRow(t, f, w.ID).BuildSecretsDigest)
 }
+
+func TestCreateStoresAgentProtocol(t *testing.T) {
+	f := newFixture(t)
+	w := f.create(t, 1000, "demo")
+	assert.Equal(t, wire.Protocol, w.AgentProtocol)
+	assert.Equal(t, wire.Protocol, storeRow(t, f, w.ID).AgentProtocol)
+	got, err := f.m.Get(ctx, 1000, "demo")
+	require.NoError(t, err)
+	assert.Equal(t, wire.Protocol, got.AgentProtocol, "hvm inspect shows it")
+}

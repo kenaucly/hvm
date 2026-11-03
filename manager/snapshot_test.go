@@ -545,3 +545,13 @@ func TestSnapshotCarriesSSHKey(t *testing.T) {
 	assert.Equal(t, []store.Secret{{Name: "OWN", Value: own, SSHKey: true}}, secretRows(t, f, w.ID))
 	assert.Equal(t, []api.SecretInfo{{Name: "OWN", SSHKey: true}}, got.Secrets)
 }
+
+func TestTakeSnapshotCarriesAgentProtocol(t *testing.T) {
+	f := newFixture(t)
+	src := f.create(t, 1000, "src")
+	setAgentProtocol(t, f, src.ID, 7)
+	f.snapshotOf(t, src, "base")
+	stored, err := f.st.GetSnapshot(ctx, 1000, "base")
+	require.NoError(t, err)
+	assert.Equal(t, 7, stored.AgentProtocol)
+}

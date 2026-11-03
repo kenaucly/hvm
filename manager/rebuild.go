@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/kenaucly/hvm/agent/wire"
 	"github.com/kenaucly/hvm/api"
 	"github.com/kenaucly/hvm/spec"
 	"github.com/kenaucly/hvm/storage"
@@ -26,11 +27,12 @@ import (
 // created and seeded too. The host key is kept, or generated when the
 // workspace has none. The hooks are cs's, and on_create is pending again for
 // the new root disk, written in the same UpdateSpec as the spec. The row
-// records the digest of buildCtx with cs's Dockerfile; a failed build keeps
-// the old one. A workspace that has no data disk after the rebuild loses a
-// data.ext4 left in its directory before the build, an orphan the row does
-// not name; the removal is logged, and a failed one fails the rebuild as
-// "remove orphan data disk: <error>" before anything is built.
+// records the digest of buildCtx with cs's Dockerfile and wire.Protocol as
+// its agent protocol; a failed build keeps the old ones. A workspace that
+// has no data disk after the rebuild loses a data.ext4 left in its directory
+// before the build, an orphan the row does not name; the removal is logged,
+// and a failed one fails the rebuild as "remove orphan data disk: <error>"
+// before anything is built.
 //
 // A suspended workspace fails with ErrState as "workspace is suspended; run
 // hvm stop first", a workspace in any other state with ErrState; one whose
@@ -124,7 +126,7 @@ func (m *Manager) Rebuild(ctx context.Context, ownerUID int, name string, cs api
 	// resize2fs halfway through the data disk.
 	bg := context.WithoutCancel(ctx)
 	u.DefaultUser, u.ContextDigest = res.DefaultUser, res.ContextDigest
-	u.BuildSecretsDigest = res.BuildSecretsDigest
+	u.BuildSecretsDigest, u.AgentProtocol = res.BuildSecretsDigest, wire.Protocol
 	// The new root disk has yet to run on_create.
 	pending := true
 	u.CreatePending = &pending
@@ -171,10 +173,10 @@ func (m *Manager) Rebuild(ctx context.Context, ownerUID int, name string, cs api
 }
 
 // planUpdate diffs sp against w: the SpecUpdate to write, which keeps w's
-// default user, context digest and build-secrets digest, whether the data
-// disk must be seeded (sp has one, w has none) and whether it must be
-// dropped (sp has none, w has one and dropData is set, the update then
-// naming no data disk). Whether a disk must grow is the filesystem's to
+// default user, context digest, build-secrets digest and agent protocol,
+// whether the data disk must be seeded (sp has one, w has none) and whether
+// it must be dropped (sp has none, w has one and dropData is set, the update
+// then naming no data disk). Whether a disk must grow is the filesystem's to
 // say, not the row's: see storage.NeedsGrow. Errors wrap ErrInvalid with
 // the shrink, dropped-disk and name-mismatch messages of the global
 // constraints.
@@ -194,6 +196,7 @@ func planUpdate(w store.Workspace, sp spec.Workspace, dropData bool) (u store.Sp
 		Hooks:              sp.Hooks,
 		ContextDigest:      w.ContextDigest,
 		BuildSecretsDigest: w.BuildSecretsDigest,
+		AgentProtocol:      w.AgentProtocol,
 	}
 	switch {
 	case sp.Data == nil && hasData(w) && dropData:
@@ -226,7 +229,8 @@ func needsGrow(path string, gib int, key string) (bool, error) {
 func specUpdateOf(w store.Workspace) store.SpecUpdate {
 	return store.SpecUpdate{VCPUs: w.VCPUs, MemoryMiB: w.MemoryMiB, DiskGiB: w.DiskGiB, DNS: w.DNS,
 		DataMount: w.DataMount, DataGiB: w.DataGiB, DefaultUser: w.DefaultUser, Hooks: w.Hooks,
-		ContextDigest: w.ContextDigest, BuildSecretsDigest: w.BuildSecretsDigest}
+		ContextDigest: w.ContextDigest, BuildSecretsDigest: w.BuildSecretsDigest,
+		AgentProtocol: w.AgentProtocol}
 }
 
 // reserve checks w updated by u against the owner's quota and writes u, both

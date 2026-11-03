@@ -228,3 +228,14 @@ func TestCloneTakesHooksAndCreatePending(t *testing.T) {
 	assert.False(t, got.CreatePending, "the clone's root disk already ran on_create")
 	assert.False(t, storeRow(t, f, got.ID).CreatePending)
 }
+
+func TestCloneCarriesAgentProtocol(t *testing.T) {
+	f := newFixture(t)
+	src := f.create(t, 1000, "src")
+	setAgentProtocol(t, f, src.ID, 7)
+	f.snapshotOf(t, src, "base")
+	got, err := f.m.Clone(ctx, 1000, "base", "copy")
+	require.NoError(t, err)
+	assert.Equal(t, 7, got.AgentProtocol)
+	assert.Equal(t, 7, storeRow(t, f, got.ID).AgentProtocol)
+}

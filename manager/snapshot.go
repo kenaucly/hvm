@@ -109,7 +109,8 @@ func (m *Manager) TakeSnapshot(ctx context.Context, ownerUID int, name, label st
 // its row, creating, under label, both under createMu, so that the row
 // holds its place in the quota against a concurrent take or suspend by the
 // same owner. The row carries w's spec, default user, secrets, hooks,
-// context digest and whether on_create is pending.
+// context and build-secrets digests, agent protocol and whether on_create
+// is pending.
 func (m *Manager) reserveLabel(ctx context.Context, w store.Workspace, label string) (store.Snapshot, error) {
 	secrets, err := m.st.Secrets(ctx, w.ID)
 	if err != nil {
@@ -127,7 +128,7 @@ func (m *Manager) reserveLabel(ctx context.Context, w store.Workspace, label str
 		VCPUs: w.VCPUs, MemoryMiB: w.MemoryMiB, DiskGiB: w.DiskGiB, DNS: w.DNS,
 		DataMount: w.DataMount, DataGiB: w.DataGiB, DefaultUser: w.DefaultUser,
 		Hooks: w.Hooks, CreatePending: w.CreatePending, ContextDigest: w.ContextDigest,
-		BuildSecretsDigest: w.BuildSecretsDigest,
+		BuildSecretsDigest: w.BuildSecretsDigest, AgentProtocol: w.AgentProtocol,
 	}, secrets)
 	if err != nil {
 		return store.Snapshot{}, labelled(label, err)

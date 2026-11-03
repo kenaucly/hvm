@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kenaucly/hvm/agent/wire"
 	"github.com/kenaucly/hvm/api"
 	"github.com/kenaucly/hvm/image"
 	. "github.com/kenaucly/hvm/manager"
@@ -862,4 +863,56 @@ func TestRebuildDropDataRemovalFailureLogsAndSucceeds(t *testing.T) {
 	assert.Contains(t, logs.String(), `msg="rebuild: remove data disk"`, logs.String())
 	assert.Contains(t, logs.String(), "workspace="+w.ID, logs.String())
 	assert.DirExists(t, data, "the stray directory is left")
+}
+
+// setAgentProtocol writes p as the agent protocol of the workspace with id
+// through the SpecUpdate of its own row.
+func setAgentProtocol(t *testing.T, f *fixture, id string, p int) {
+	t.Helper()
+	row := storeRow(t, f, id)
+	row.AgentProtocol = p
+	require.NoError(t, f.st.UpdateSpec(ctx, id, SpecUpdateOf(row)))
+	require.Equal(t, p, storeRow(t, f, id).AgentProtocol)
+}
+
+func TestRebuildStoresAgentProtocol(t *testing.T) {
+	f := newFixture(t)
+	w := f.create(t, 1000, "demo")
+	setAgentProtocol(t, f, w.ID, 7)
+	got, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo"}, contextTar(t), io.Discard, false)
+	require.NoError(t, err)
+	assert.Equal(t, wire.Protocol, storeRow(t, f, w.ID).AgentProtocol)
+	assert.Equal(t, wire.Protocol, got.AgentProtocol)
+}
+
+func TestRebuildFailedBuildKeepsAgentProtocol(t *testing.T) {
+	f := newFixture(t)
+	w := f.create(t, 1000, "demo")
+	setAgentProtocol(t, f, w.ID, 7)
+	f.r.fail("docker buildx build", errors.New("boom"))
+	_, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo"}, contextTar(t), io.Discard, false)
+	assert.ErrorContains(t, err, "boom")
+	assert.Equal(t, 7, storeRow(t, f, w.ID).AgentProtocol)
+}
+
+func TestResizeKeepsAgentProtocol(t *testing.T) {
+	f := newFixture(t)
+	w := f.createWithData(t, 1000, "demo", "/home", 20)
+	setAgentProtocol(t, f, w.ID, 7)
+	_, err := f.m.Resize(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Resources: res(2, 4096, 10), Data: &api.DataSpec{SizeGiB: api.Int(20)}})
+	require.NoError(t, err)
+	assert.Equal(t, 7, storeRow(t, f, w.ID).AgentProtocol)
+}
+
+func TestResizeFailedGrowKeepsAgentProtocol(t *testing.T) {
+	f := newFixture(t)
+	w := f.createWithData(t, 1000, "demo", "/home", 20)
+	setAgentProtocol(t, f, w.ID, 7)
+	data := filepath.Join(f.data, "vms", w.ID, "data.ext4")
+	f.r.fail("e2fsck -f -p "+data, exitErr(t, 4))
+	_, err := f.m.Resize(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Resources: res(2, 2048, 12), Data: &api.DataSpec{SizeGiB: api.Int(30)}})
+	assert.EqualError(t, err, "exit status 4")
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, 20, row.DataGiB, "the failed grow wrote the old size back")
+	assert.Equal(t, 7, row.AgentProtocol)
 }

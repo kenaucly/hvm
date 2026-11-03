@@ -27,6 +27,13 @@ func TestPlan(t *testing.T) {
 			require.NoError(t, f.st.UpdateSpec(ctx, row.ID, SpecUpdateOf(row)))
 		}
 	}
+	// agentRow writes p as the row's agent protocol.
+	agentRow := func(p int) func(t *testing.T, f *fixture, row store.Workspace) {
+		return func(t *testing.T, f *fixture, row store.Workspace) {
+			row.AgentProtocol = p
+			require.NoError(t, f.st.UpdateSpec(ctx, row.ID, SpecUpdateOf(row)))
+		}
+	}
 	for _, c := range []struct {
 		name string
 		// state and pending are written to demo's row before the plan;
@@ -167,6 +174,20 @@ func TestPlan(t *testing.T) {
 			want:  []api.PlanStep{{Op: "secrets", Reason: "2 declared"}, start}},
 		{name: "build secret added", setup: secretRow(""), secretDigest: "sha256:bb",
 			want: []api.PlanStep{{Op: "rebuild", Reason: "build secret changed"}, start}},
+		{name: "agent outdated", setup: agentRow(7),
+			want: []api.PlanStep{{Op: "rebuild", Reason: "agent outdated"}, start}},
+		{name: "running agent outdated", state: store.StateRunning, setup: agentRow(7),
+			want: []api.PlanStep{{Op: "stop", Reason: "workspace is running"}, {Op: "rebuild", Reason: "agent outdated"}, start}},
+		{name: "agent outdated after image unknown",
+			setup: func(t *testing.T, f *fixture, row store.Workspace) {
+				row.AgentProtocol, row.ContextDigest = 7, ""
+				require.NoError(t, f.st.UpdateSpec(ctx, row.ID, SpecUpdateOf(row)))
+			},
+			want: []api.PlanStep{{Op: "rebuild", Reason: "image unknown"}, start}},
+		{name: "agent outdated before build context changed", setup: agentRow(7), digest: "sha256:other",
+			want: []api.PlanStep{{Op: "rebuild", Reason: "agent outdated"}, start}},
+		{name: "unknown protocol plans nothing", setup: agentRow(0), noStart: true,
+			want: []api.PlanStep{}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFixture(t)

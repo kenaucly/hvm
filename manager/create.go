@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 
+	"github.com/kenaucly/hvm/agent/wire"
 	"github.com/kenaucly/hvm/api"
 	"github.com/kenaucly/hvm/buildctx"
 	"github.com/kenaucly/hvm/image"
@@ -27,7 +28,8 @@ import (
 // directory at its mount path; cs.Secrets are stored with the record, and
 // cs.Hooks with on_create pending, for the first start to run. The record
 // carries the buildctx.Digest of buildCtx with cs's Dockerfile and the
-// image.SecretsDigest of the secrets the Dockerfile mounts. An
+// image.SecretsDigest of the secrets the Dockerfile mounts, and
+// wire.Protocol as the protocol of the agent baked into the image. An
 // invalid spec, secret list, build context or Dockerfile,
 // or a data mount path that is not a directory in the image, fails with an
 // error wrapping ErrInvalid; a disk too small for its contents with
@@ -78,7 +80,7 @@ func (m *Manager) Create(ctx context.Context, ownerUID int, cs api.CreateSpec, b
 		// The row is inserted before the build, which is what reads the
 		// upload, so the default user and the digests are written after it.
 		w.DefaultUser, w.ContextDigest = res.DefaultUser, res.ContextDigest
-		w.BuildSecretsDigest = res.BuildSecretsDigest
+		w.BuildSecretsDigest, w.AgentProtocol = res.BuildSecretsDigest, wire.Protocol
 		err = m.st.UpdateSpec(ctx, w.ID, specUpdateOf(w))
 	}
 	if err != nil {

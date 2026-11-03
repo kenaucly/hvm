@@ -131,6 +131,12 @@ func (m *Manager) Start(ctx context.Context, ownerUID int, name string, log io.W
 		launched, err = m.boot(bg, r, w)
 	}
 	if err != nil {
+		// An agent too old to talk to records its protocol, so hvm apply
+		// plans the rebuild that fixes it.
+		var pe *guest.ProtocolError
+		if errors.As(err, &pe) {
+			err = errors.Join(err, m.st.SetAgentProtocol(bg, w.ID, pe.Protocol))
+		}
 		if launched {
 			// Wait for the unit to die so cleanup's reset-failed can unload
 			// it; a unit left loaded would block the next launch.

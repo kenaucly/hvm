@@ -16,11 +16,12 @@ import (
 // Restore replaces ownerUID's stopped workspace name's disks with copies of the
 // owner's snapshot labelled label: the root disk, the data disk when the
 // snapshot has one, a data disk the snapshot lacks being removed. The row takes
-// the snapshot's disk sizes, data mount, default user, hooks, context digest
-// and whether on_create is pending, all in the one UpdateSpec that reserves
-// the sizes, and keeps its own vCPUs, memory, DNS and secrets. The ssh host
-// key pair is replaced with the snapshot's like the disks, so the key hvm ssh
-// expects is the one the restored root disk carries.
+// the snapshot's disk sizes, data mount, default user, hooks, context and
+// build-secrets digests, agent protocol and whether on_create is pending,
+// all in the one UpdateSpec that reserves the sizes, and keeps its own
+// vCPUs, memory, DNS and secrets. The ssh host key pair is replaced with the
+// snapshot's like the disks, so the key hvm ssh expects is the one the
+// restored root disk carries.
 //
 // A workspace in any state but stopped fails with ErrState as "workspace is
 // <state>; run hvm stop first"; one whose previous unit outlived its kill
@@ -66,7 +67,8 @@ func (m *Manager) Restore(ctx context.Context, ownerUID int, name, label string)
 		VCPUs: w.VCPUs, MemoryMiB: w.MemoryMiB, DNS: w.DNS,
 		DiskGiB: sn.DiskGiB, DataMount: sn.DataMount, DataGiB: sn.DataGiB,
 		DefaultUser: sn.DefaultUser, Hooks: sn.Hooks, ContextDigest: sn.ContextDigest,
-		BuildSecretsDigest: sn.BuildSecretsDigest, CreatePending: &pending,
+		BuildSecretsDigest: sn.BuildSecretsDigest, AgentProtocol: sn.AgentProtocol,
+		CreatePending: &pending,
 	}
 	if err := m.reserve(ctx, bg, w, u); err != nil {
 		return api.Workspace{}, err

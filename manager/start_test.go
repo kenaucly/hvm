@@ -182,6 +182,7 @@ func TestStartFailsAtOnceOnProtocolMismatch(t *testing.T) {
 	assert.Less(t, time.Since(start), 2*time.Second)
 	row, _ := f.st.GetByID(ctx, w.ID)
 	assert.Equal(t, "stopped", row.State)
+	assert.Equal(t, 7, row.AgentProtocol, "the refused start records the protocol the agent announced")
 }
 
 func TestStartAttachesAndMountsDataDisk(t *testing.T) {
