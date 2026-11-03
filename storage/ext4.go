@@ -73,7 +73,8 @@ func MakeExt4(ctx context.Context, r run.Runner, rootDir, outPath string, sizeBy
 	return r.Run(ctx, "mkfs.ext4", "-F", "-q", "-L", opts.Label, "-E", "root_owner="+opts.Owner, "-d", rootDir, outPath)
 }
 
-// treeSize sums the sizes of regular files under root. A missing root is empty.
+// treeSize sums the sizes of regular files under root. A missing root is
+// empty.
 func treeSize(root string) (int64, error) {
 	var total int64
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {

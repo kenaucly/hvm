@@ -92,23 +92,22 @@ func (m *Manager) runHooks(ctx context.Context, w store.Workspace, log io.Writer
 }
 
 // runHook runs cmds, the commands of hook, on_create, on_data_create,
-// on_start or on_secrets, in running workspace w's guest one after the
-// other, each as /bin/sh -c CMD as w's default user in hooks.workdir, or
-// the workspace's working directory, else its home, when that is empty,
-// with hooks.env in name order on top of the workspace's environment and
-// HVM_HOOK set to hook. Before each command it writes
-// the marker line "hvm: <hook> <i>/<n>: <cmd>" to log, on a line of its own
-// even after output without a final newline, and the command's stdout and
-// stderr go to log as they arrive; a nil log discards it all. The first
-// command that exits other than 0 ends the hook with a *HookError. When w's
-// hooks declare a timeout, each command runs under it, an empty or
-// unparsable one meaning no limit, and a command still running when it
-// expires has its connection closed, which terminates it in the guest, and
-// ends the hook with a *HookError that has TimedOut set. When ctx ends during
-// a command, its connection is closed the same way and the error is
-// "<hook> <i>/<n> interrupted" wrapping ctx's error, even under a timeout;
-// any other failure to run it is "<hook> <i>/<n>: guest unreachable:
-// <message>" wrapping ErrGuest.
+// on_start or on_secrets, in running workspace w's guest one after the other,
+// each as /bin/sh -c CMD as w's default user in hooks.workdir, or the
+// workspace's working directory, else its home, when that is empty, with
+// hooks.env in name order on top of the workspace's environment and HVM_HOOK
+// set to hook. Before each command it writes the marker line "hvm: <hook>
+// <i>/<n>: <cmd>" to log, on a line of its own even after output without a
+// final newline, and the command's stdout and stderr go to log as they
+// arrive; a nil log discards it all. The first command that exits other than
+// 0 ends the hook with a *HookError. When w's hooks declare a timeout, each
+// command runs under it, an empty or unparsable one meaning no limit, and a
+// command still running when it expires has its connection closed, which
+// terminates it in the guest, and ends the hook with a *HookError that has
+// TimedOut set. When ctx ends during a command, its connection is closed the
+// same way and the error is "<hook> <i>/<n> interrupted" wrapping ctx's
+// error, even under a timeout; any other failure to run it is "<hook>
+// <i>/<n>: guest unreachable: <message>" wrapping ErrGuest.
 func (m *Manager) runHook(ctx context.Context, w store.Workspace, hook string, cmds []string, log io.Writer) error {
 	if len(cmds) == 0 {
 		return nil

@@ -65,7 +65,8 @@ var ErrNoKeys = errors.New("ssh keys not set")
 // ErrNoAgent reports a DockerBuildx without the path of the hvm-agent binary.
 var ErrNoAgent = errors.New("agent binary path not set")
 
-// DockerBuildx builds images with docker buildx on the default (docker driver) builder.
+// DockerBuildx builds images with docker buildx on the default (docker
+// driver) builder.
 type DockerBuildx struct {
 	Run     run.Runner
 	WorkDir string // scratch dir for the generated provisioning context

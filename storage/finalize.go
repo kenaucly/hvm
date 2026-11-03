@@ -1,4 +1,5 @@
-// Package storage turns a flattened rootfs tarball into a bootable ext4 root disk.
+// Package storage turns a flattened rootfs tarball into a bootable ext4 root
+// disk.
 package storage
 
 import (
@@ -26,12 +27,13 @@ func ExtractTar(ctx context.Context, r run.Runner, tarPath, destDir string) erro
 	return r.Run(ctx, "tar", "--numeric-owner", "--xattrs", "--xattrs-include=*", "-xpf", tarPath, "-C", destDir)
 }
 
-// Finalize writes the guest identity files into the extracted tree at rootDir.
-// BuildKit bind-mounts /etc/hosts and /etc/resolv.conf during RUN, so a
-// Dockerfile cannot set them. Any existing file or symlink at these paths is
-// replaced by a regular file. Every path is resolved through an os.Root on
-// rootDir, so a symlinked directory in the image that points outside the tree
-// (such as an absolute etc -> /elsewhere) is an error, never a write on the host.
+// Finalize writes the guest identity files into the extracted tree at
+// rootDir. BuildKit bind-mounts /etc/hosts and /etc/resolv.conf during RUN,
+// so a Dockerfile cannot set them. Any existing file or symlink at these
+// paths is replaced by a regular file. Every path is resolved through an
+// os.Root on rootDir, so a symlinked directory in the image that points
+// outside the tree (such as an absolute etc -> /elsewhere) is an error, never
+// a write on the host.
 func Finalize(rootDir string, id GuestIdentity) error {
 	root, err := os.OpenRoot(rootDir)
 	if err != nil {

@@ -45,30 +45,29 @@ var agentReadyTimeout = 30 * time.Second
 // suspended one from its snapshot, as the transient unit hvm-vm-<id> and
 // returns it running, which it is once the guest agent answered with the
 // protocol hvmd speaks, answered a Thaw of the data mount on a resume,
-// answered its Setup, which mounts the data disk if the workspace has one
-// and writes the workspace's secrets, and the guest's sshd accepted a
-// connection through it. A workspace in any other state fails with
-// ErrState. For a stopped one the checks run in this order: one whose
-// previous unit outlived its kill and is still active fails with ErrStuck,
-// and one whose unit is gone by now is released first; one without
-// <dir>/ssh_host_ed25519_key.pub, such as one created before phase 4a-2,
-// whose image has no sshd to wait for, fails with ErrState, and so does one
-// whose row has a data disk but whose data.ext4 is missing. For a suspended
-// one: one missing either file under <dir>/snapshot fails with ErrState, and
-// so does one whose snapshot was taken by another Firecracker version or on
-// another host kernel release; then the host key and data disk checks
-// apply as for a stopped one. A suspended row is never stuck, so no unit is
-// consulted. In these cases nothing is touched (see Stop). Once the
-// workspace is recorded starting, the start runs to the end even if ctx is
-// cancelled: it is bounded, and the VM outlives the request. A failed boot
-// is undone, the workspace is left stopped with the error, prefixed by its
-// stage, as its last error, and that error is returned. A stopped workspace
-// whose row still records a snapshot, or that has a <dir>/snapshot, has it
-// dropped before the boot. A resume that fails before Firecracker loaded the
-// snapshot is undone the same way but leaves the workspace suspended, its
-// snapshot untouched; once the load succeeded, or failed in a way that may
-// have let the guest run, the snapshot is spent, and a failure ends as a
-// failed boot does.
+// answered its Setup, which mounts the data disk if the workspace has one and
+// writes the workspace's secrets, and the guest's sshd accepted a connection
+// through it. A workspace in any other state fails with ErrState. For a
+// stopped one the checks run in this order: one whose previous unit outlived
+// its kill and is still active fails with ErrStuck, and one whose unit is
+// gone by now is released first; one without <dir>/ssh_host_ed25519_key.pub,
+// such as one created before phase 4a-2, whose image has no sshd to wait for,
+// fails with ErrState, and so does one whose row has a data disk but whose
+// data.ext4 is missing. For a suspended one: one missing either file under
+// <dir>/snapshot fails with ErrState, and so does one whose snapshot was
+// taken by another Firecracker version or on another host kernel release;
+// then the host key and data disk checks apply as for a stopped one. A
+// suspended row is never stuck, so no unit is consulted. In these cases
+// nothing is touched (see Stop). Once the workspace is recorded starting, the
+// start runs to the end even if ctx is cancelled: it is bounded, and the VM
+// outlives the request. A failed boot is undone, the workspace is left
+// stopped with the error, prefixed by its stage, as its last error, and that
+// error is returned. A stopped workspace whose row still records a snapshot,
+// or that has a <dir>/snapshot, has it dropped before the boot. A resume that
+// fails before Firecracker loaded the snapshot is undone the same way but
+// leaves the workspace suspended, its snapshot untouched; once the load
+// succeeded, or failed in a way that may have let the guest run, the snapshot
+// is spent, and a failure ends as a failed boot does.
 //
 // Once the workspace is running, still under its lock, the hooks run as
 // runHooks runs them, their marker lines and output going to log: a pending
@@ -77,12 +76,12 @@ var agentReadyTimeout = 30 * time.Second
 // a delivery whose on_secrets hook has still to succeed, on_secrets runs
 // next, on a boot and on a resume alike, with the same log, and the flag is
 // cleared once every command exited 0; a failed or interrupted on_secrets
-// leaves it set, and a failed earlier hook runs no on_secrets. The hooks
-// take ctx: a client that goes away terminates the command that runs.
-// Start returns the workspace as it is after the hooks. A hook error leaves
-// it running with no last error: a *HookError is returned as
-// "<error>; workspace is running", on_secrets' too, an interrupted or
-// unreachable hook's error as runHook words it.
+// leaves it set, and a failed earlier hook runs no on_secrets. The hooks take
+// ctx: a client that goes away terminates the command that runs. Start
+// returns the workspace as it is after the hooks. A hook error leaves it
+// running with no last error: a *HookError is returned as "<error>; workspace
+// is running", on_secrets' too, an interrupted or unreachable hook's error as
+// runHook words it.
 func (m *Manager) Start(ctx context.Context, ownerUID int, name string, log io.Writer) (api.Workspace, error) {
 	unlock, err := m.lock(ownerUID, name)
 	if err != nil {
@@ -166,8 +165,8 @@ func (m *Manager) Start(ctx context.Context, ownerUID int, name string, log io.W
 		return api.Workspace{}, errors.Join(herr, err)
 	}
 	if herr == nil && w.SecretsPending {
-		// The Setup above delivered the stored rows; the hook of a
-		// delivery that has still to succeed runs now.
+		// The Setup above delivered the stored rows; the hook of a delivery
+		// that has still to succeed runs now.
 		if herr = m.runHook(ctx, w, hookOnSecrets, w.Hooks.OnSecrets, log); herr == nil {
 			if err := m.st.SetSecretsPending(bg, w.ID, false); err != nil {
 				return api.Workspace{}, err
@@ -349,15 +348,14 @@ func (m *Manager) boot(ctx context.Context, r run.Runner, w store.Workspace) (la
 // resume brings suspended w back from its snapshot: launch, then a snapshot
 // load under configureTimeout that resumes the VM, with no configuration
 // call, the snapshot carrying the machine, and with clock_realtime when
-// clockRealtimeSupported, then the agent wait with a Thaw
-// of w's data mount between the probe and the Setup. A successful load
-// spends the snapshot at once: <dir>/snapshot is removed and the row's
-// snapshot columns are cleared, the jail's links keeping the memory file
-// Firecracker maps for the VM's life. A failed load after which the guest
-// may have run, as loadMayHaveRun decides, spends it too. It returns the
-// first error prefixed with its stage, whether the unit was launched by then
-// and whether the snapshot was spent, after which the guest may have run and
-// a failure cannot leave w suspended.
+// clockRealtimeSupported, then the agent wait with a Thaw of w's data mount
+// between the probe and the Setup. A successful load spends the snapshot at
+// once: <dir>/snapshot is removed and the row's snapshot columns are cleared,
+// the jail's links keeping the memory file Firecracker maps for the VM's
+// life. A failed load after which the guest may have run, as loadMayHaveRun
+// decides, spends it too. It returns the first error prefixed with its stage,
+// whether the unit was launched by then and whether the snapshot was spent,
+// after which the guest may have run and a failure cannot leave w suspended.
 func (m *Manager) resume(ctx context.Context, r run.Runner, w store.Workspace) (launched, spent bool, err error) {
 	jail, _, client, launched, err := m.launch(ctx, r, w, true)
 	if err != nil {
@@ -398,12 +396,11 @@ func (m *Manager) resume(ctx context.Context, r run.Runner, w store.Workspace) (
 }
 
 // loadMayHaveRun reports whether the guest of w may have run from its
-// snapshot although the load failed with err. A fault reply means
-// Firecracker refused the load, so the guest never ran. Any other failure,
-// a timeout or a lost connection, leaves it open, and w's Firecracker is
-// asked: only "Not started" says the guest never ran; any other state, or no
-// answer, counts as run, as Reconcile counts an interrupted resume. The
-// decision is logged.
+// snapshot although the load failed with err. A fault reply means Firecracker
+// refused the load, so the guest never ran. Any other failure, a timeout or a
+// lost connection, leaves it open, and w's Firecracker is asked: only "Not
+// started" says the guest never ran; any other state, or no answer, counts as
+// run, as Reconcile counts an interrupted resume. The decision is logged.
 func (m *Manager) loadMayHaveRun(ctx context.Context, w store.Workspace, err error) bool {
 	var apiErr *fcapi.APIError
 	if errors.As(err, &apiErr) {
@@ -467,18 +464,17 @@ func waitForAPI(ctx context.Context, r run.Runner, unit string, client *fcapi.Cl
 	return waitWithUnit(ctx, r, unit, apiReadyTimeout, client.WaitReady)
 }
 
-// waitForAgent waits up to agentReadyTimeout for the guest agent of
-// workspace id behind the vsock socket at path, owned by owner, to answer a
-// probe, then to answer thaw when it is not nil, as on a resume, then to
-// answer req, and then for the guest's sshd to accept a connection through
-// it, giving up early as waitWithUnit does. The waits share the one budget.
-// A refused or failed probe, thaw or setup is retried every statusPoll; an
-// agent speaking another protocol fails at once, and so does one that
-// answers the thaw or the setup with an error, as "thaw failed: <message>"
-// or "setup failed: <message>". Giving up on the deadline fails with
-// "<stage> did not answer within <timeout>", stage being "guest agent",
-// "thaw", "setup" or "sshd", and logs the last attempt's error, which the
-// returned error leaves out.
+// waitForAgent waits up to agentReadyTimeout for the guest agent of workspace
+// id behind the vsock socket at path, owned by owner, to answer a probe, then
+// to answer thaw when it is not nil, as on a resume, then to answer req, and
+// then for the guest's sshd to accept a connection through it, giving up
+// early as waitWithUnit does. The waits share the one budget. A refused or
+// failed probe, thaw or setup is retried every statusPoll; an agent speaking
+// another protocol fails at once, and so does one that answers the thaw or
+// the setup with an error, as "thaw failed: <message>" or "setup failed:
+// <message>". Giving up on the deadline fails with "<stage> did not answer
+// within <timeout>", stage being "guest agent", "thaw", "setup" or "sshd",
+// and logs the last attempt's error, which the returned error leaves out.
 func waitForAgent(ctx context.Context, r run.Runner, id, unit, path string, owner int, req wire.Setup, thaw *wire.Thaw) error {
 	err := waitWithUnit(ctx, r, unit, agentReadyTimeout, func(ctx context.Context) error {
 		if err := probeLoop(ctx, path, owner); err != nil {
@@ -582,12 +578,11 @@ func thawLoop(ctx context.Context, path string, owner int, req wire.Thaw) error 
 	}
 }
 
-// setupLoop sends the agent req at once and then every
-// statusPoll until it answers Done, answers an error (returned at once as
-// "setup failed: <message>"), announces another protocol (that error is
-// returned as is), or ctx is done (a *probeError is returned). A Setup whose
-// reply was lost can be sent again: the agent answers a repeated one with
-// Done.
+// setupLoop sends the agent req at once and then every statusPoll until it
+// answers Done, answers an error (returned at once as "setup failed:
+// <message>"), announces another protocol (that error is returned as is), or
+// ctx is done (a *probeError is returned). A Setup whose reply was lost can
+// be sent again: the agent answers a repeated one with Done.
 func setupLoop(ctx context.Context, path string, owner int, req wire.Setup) error {
 	tick := time.NewTicker(statusPoll)
 	defer tick.Stop()

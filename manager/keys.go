@@ -9,7 +9,8 @@ import (
 	"github.com/kenaucly/hvm/internal/sshkey"
 )
 
-// SSHKey returns ownerUID's keypair, generating it when the owner has none yet.
+// SSHKey returns ownerUID's keypair, generating it when the owner has none
+// yet.
 func (m *Manager) SSHKey(ctx context.Context, ownerUID int) (api.SSHKey, error) {
 	priv, pub, err := sshkey.Ensure(m.keyPath(ownerUID), ownerKeyComment(ownerUID))
 	if err != nil {
@@ -23,9 +24,9 @@ func ownerKeyComment(ownerUID int) string {
 	return "hvm owner " + strconv.Itoa(ownerUID)
 }
 
-// keyPath returns where ownerUID's ssh key lives: <DataDir>/keys/<uid>/id_ed25519,
-// with its public line beside it as id_ed25519.pub. It outlives the
-// owner's workspaces.
+// keyPath returns where ownerUID's ssh key lives:
+// <DataDir>/keys/<uid>/id_ed25519, with its public line beside it as
+// id_ed25519.pub. It outlives the owner's workspaces.
 func (m *Manager) keyPath(ownerUID int) string {
 	return filepath.Join(m.cfg.DataDir, "keys", strconv.Itoa(ownerUID), "id_ed25519")
 }

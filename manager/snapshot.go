@@ -39,14 +39,14 @@ import (
 // recorded snapshotting, its guest flushes its filesystems and freezes its
 // data mount and its VM is paused for the copy, then resumed and thawed and
 // recorded running again. A failed freeze or pause thaws the guest, leaves
-// the workspace running and fails as "freeze: <message>" or "pause:
-// <error>". A failed copy removes the partial snapshot, resumes and thaws a
-// running workspace and fails as "copy: <error>". If the resume or the thaw
-// fails, the VM is killed and cleaned up, the workspace is recorded stopped
-// with the errors on one line as its last error and the errors are
-// returned; a complete copy is kept and recorded ready all the same. A
-// failure to record the snapshot ready leaves it creating, with its files,
-// for Reconcile to drop, and fails as "keep snapshot: <error>".
+// the workspace running and fails as "freeze: <message>" or "pause: <error>".
+// A failed copy removes the partial snapshot, resumes and thaws a running
+// workspace and fails as "copy: <error>". If the resume or the thaw fails,
+// the VM is killed and cleaned up, the workspace is recorded stopped with the
+// errors on one line as its last error and the errors are returned; a
+// complete copy is kept and recorded ready all the same. A failure to record
+// the snapshot ready leaves it creating, with its files, for Reconcile to
+// drop, and fails as "keep snapshot: <error>".
 func (m *Manager) TakeSnapshot(ctx context.Context, ownerUID int, name, label string) (api.Snapshot, error) {
 	if err := checkLabel(label); err != nil {
 		return api.Snapshot{}, err

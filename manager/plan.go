@@ -22,17 +22,17 @@ import (
 // when needed, in that order. It holds the workspace lock while it reads the
 // row and writes nothing.
 //
-// An unknown name plans create then start, since create carries the whole spec.
-// Otherwise the rebuild reason is the first that holds of an empty recorded
-// context digest, a recorded agent protocol other than wire.Protocol, a
-// context digest other than req's, a build-secrets digest other than req's,
-// a data disk the spec adds, a data disk the spec drops and a data.ext4
-// missing from the workspace's directory. An empty recorded build-secrets
-// digest matches only an empty one in req, so a Dockerfile that mounts no
-// secret plans no rebuild for one; a recorded protocol of 0, unknown, plans
-// no rebuild for the agent. DropsData is the row's mount whenever the spec
-// drops its data disk, whatever the reason and whether or not req.DropData
-// is set, so apply can refuse before it stops anything.
+// An unknown name plans create then start, since create carries the whole
+// spec. Otherwise the rebuild reason is the first that holds of an empty
+// recorded context digest, a recorded agent protocol other than
+// wire.Protocol, a context digest other than req's, a build-secrets digest
+// other than req's, a data disk the spec adds, a data disk the spec drops and
+// a data.ext4 missing from the workspace's directory. An empty recorded
+// build-secrets digest matches only an empty one in req, so a Dockerfile that
+// mounts no secret plans no rebuild for one; a recorded protocol of 0,
+// unknown, plans no rebuild for the agent. DropsData is the row's mount
+// whenever the spec drops its data disk, whatever the reason and whether or
+// not req.DropData is set, so apply can refuse before it stops anything.
 // Without a rebuild, the fields Resize would change make a resize step. A
 // running or suspended workspace is stopped before either, and one with
 // on_create or on_data_create pending is stopped and started again, the
@@ -42,9 +42,9 @@ import (
 // any, and "none declared, N stored" when it declares none and the workspace
 // stores N rows, which the step clears, else "none declared, delivery
 // pending" when the workspace stores none and its secrets_pending flag is
-// set, so an apply whose clearing failed at delivery or in on_secrets
-// retries it. Start is planned unless req.NoStart when the workspace is
-// stopped now or a stop is planned.
+// set, so an apply whose clearing failed at delivery or in on_secrets retries
+// it. Start is planned unless req.NoStart when the workspace is stopped now
+// or a stop is planned.
 //
 // A workspace in a transient state fails with ErrState; an invalid spec, a
 // spec naming another workspace and a shrink of either disk with an error

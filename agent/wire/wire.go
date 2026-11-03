@@ -7,10 +7,10 @@
 // agent answers Connected, Setup applies the workspace's identity and
 // environment, mounts data disks, writes the secrets and ends with Done,
 // Freeze syncs and freezes filesystems and Thaw thaws them and steps the
-// clock forward, each ending with Done. During an exec the agent grants Stdin bytes with
-// Credit frames, StdinWindow on accepting the Exec and CreditStep each time
-// that many more bytes have reached the command; the host never has more
-// Stdin bytes in flight than granted.
+// clock forward, each ending with Done. During an exec the agent grants Stdin
+// bytes with Credit frames, StdinWindow on accepting the Exec and CreditStep
+// each time that many more bytes have reached the command; the host never has
+// more Stdin bytes in flight than granted.
 //
 // An Encoder builds each frame whole and writes it in one call under its
 // mutex, so goroutines may share it without interleaving frames. A Decoder

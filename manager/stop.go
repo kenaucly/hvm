@@ -108,7 +108,8 @@ func (m *Manager) stop(ctx context.Context, w store.Workspace, grace time.Durati
 	return m.st.GetByID(ctx, w.ID)
 }
 
-// stuckLastError is the last error of a workspace whose unit outlived its kill.
+// stuckLastError is the last error of a workspace whose unit outlived its
+// kill.
 const stuckLastError = "still active after kill"
 
 // keepStuck records w stopped with stuckLastError after its unit outlived

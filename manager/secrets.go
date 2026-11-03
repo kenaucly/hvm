@@ -48,13 +48,12 @@ import (
 // secretRows drops them: they are neither stored nor delivered.
 //
 // The workspace's SecretsPending flag records a delivery to a running
-// workspace that has still to succeed: it is set before the rows are
-// replaced and cleared once the delivery and the on_secrets hook both
-// succeeded, so a failed write of the rows, a failed delivery, a failed
-// hook or an interruption leaves it set. A
-// stopped or suspended workspace keeps the flag as it is; the next start
-// delivers the rows and, once its other hooks succeeded, runs on_secrets
-// and clears the flag when that succeeds too.
+// workspace that has still to succeed: it is set before the rows are replaced
+// and cleared once the delivery and the on_secrets hook both succeeded, so a
+// failed write of the rows, a failed delivery, a failed hook or an
+// interruption leaves it set. A stopped or suspended workspace keeps the flag
+// as it is; the next start delivers the rows and, once its other hooks
+// succeeded, runs on_secrets and clears the flag when that succeeds too.
 //
 // The bool reports an unchanged set: when the flag is clear and the rows of
 // list, in name order, equal the stored ones by secretsEqual, whatever the

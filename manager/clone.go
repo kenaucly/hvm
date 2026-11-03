@@ -14,19 +14,19 @@ import (
 
 // Clone makes ownerUID's workspace name from the owner's snapshot labelled
 // label and registers it stopped: its row takes the snapshot's spec, default
-// user, secrets, hooks, context digest, image ENV and WORKDIR, env and workdir
-// and whether on_create and on_data_create are pending, a network index and
-// address of its own as any new workspace does, and the image tag, kernel and
-// Firecracker version a create records now; its directory gets copies of the
-// snapshot's root disk, its data disk when it has one and its ssh host key
-// pair. The first start gives the guest its own name and address. A name that
-// does not match spec.NamePattern fails with ErrInvalid; a label the owner
-// does not have, or whose snapshot is still being taken, as "snapshot <label>
-// not found"; a workspace past the owner's quota with ErrQuota; a name the
-// owner already uses with store.ErrExists as "workspace <name> already
-// exists". A failed copy fails as "copy: <error>". A failure after the row is
-// recorded removes the row and the directory again; there is no image to
-// remove.
+// user, secrets, hooks, context digest, image ENV and WORKDIR, env and
+// workdir and whether on_create and on_data_create are pending, a network
+// index and address of its own as any new workspace does, and the image tag,
+// kernel and Firecracker version a create records now; its directory gets
+// copies of the snapshot's root disk, its data disk when it has one and its
+// ssh host key pair. The first start gives the guest its own name and
+// address. A name that does not match spec.NamePattern fails with ErrInvalid;
+// a label the owner does not have, or whose snapshot is still being taken, as
+// "snapshot <label> not found"; a workspace past the owner's quota with
+// ErrQuota; a name the owner already uses with store.ErrExists as "workspace
+// <name> already exists". A failed copy fails as "copy: <error>". A failure
+// after the row is recorded removes the row and the directory again; there is
+// no image to remove.
 func (m *Manager) Clone(ctx context.Context, ownerUID int, label, name string) (api.Workspace, error) {
 	if !spec.NamePattern.MatchString(name) {
 		return api.Workspace{}, fmt.Errorf("%w: name: must match %s, got %q", ErrInvalid, spec.NamePattern, name)

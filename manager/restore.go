@@ -32,12 +32,12 @@ import (
 // with ErrQuota, the disks untouched. The quota check and the write of the
 // new sizes run together under createMu.
 //
-// The copies are made beside the files they replace as <name>.new and
-// renamed over them, the host key pair and the data disk first, the root
-// disk last; temporaries a crashed restore left are removed first. A failed
-// copy removes the copies, leaves the old files in place, writes the
-// workspace's spec and its two pending flags back and fails as
-// "copy: <error>". The restore runs to the end even if ctx is cancelled.
+// The copies are made beside the files they replace as <name>.new and renamed
+// over them, the host key pair and the data disk first, the root disk last;
+// temporaries a crashed restore left are removed first. A failed copy removes
+// the copies, leaves the old files in place, writes the workspace's spec and
+// its two pending flags back and fails as "copy: <error>". The restore runs
+// to the end even if ctx is cancelled.
 func (m *Manager) Restore(ctx context.Context, ownerUID int, name, label string) (api.Workspace, error) {
 	unlock, err := m.lock(ownerUID, name)
 	if err != nil {
@@ -104,10 +104,10 @@ var restoreLeftovers = func() []string {
 	return names
 }()
 
-// replaceDisks copies src's snapshotFiles, the data disk only when
-// withData, to <name>.new in dir and renames the copies over dir's files,
-// the root disk last. It removes the restoreLeftovers a crashed run left in
-// dir first. A failed copy removes the copies and fails as "copy: <error>".
+// replaceDisks copies src's snapshotFiles, the data disk only when withData,
+// to <name>.new in dir and renames the copies over dir's files, the root disk
+// last. It removes the restoreLeftovers a crashed run left in dir first. A
+// failed copy removes the copies and fails as "copy: <error>".
 func replaceDisks(src, dir string, withData bool) error {
 	for _, stale := range restoreLeftovers {
 		if err := os.Remove(filepath.Join(dir, stale)); err != nil && !errors.Is(err, fs.ErrNotExist) {

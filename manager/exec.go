@@ -18,14 +18,13 @@ import (
 // side of the session: a stream of wire frames on which the caller sends
 // Stdin/StdinEOF and receives Stdout/Stderr/Exit/Error, and which the caller
 // closes. Closing it also gives back the owner's place under Quota.Sessions.
-// An empty req.User runs as the workspace's default user.
-// An empty argv or a request whose JSON exceeds wire.MaxPayload fails with
-// ErrInvalid, before any dial; an owner already at Quota.Sessions open sessions
-// with ErrQuota, before any dial; a workspace that is not running with
-// ErrState, even while another action holds it (so an exec during a start
-// reports "workspace is starting"); one whose row says running while another
-// action holds it with ErrBusy; dial, hello and protocol failures with
-// ErrGuest.
+// An empty req.User runs as the workspace's default user. An empty argv or a
+// request whose JSON exceeds wire.MaxPayload fails with ErrInvalid, before
+// any dial; an owner already at Quota.Sessions open sessions with ErrQuota,
+// before any dial; a workspace that is not running with ErrState, even while
+// another action holds it (so an exec during a start reports "workspace is
+// starting"); one whose row says running while another action holds it with
+// ErrBusy; dial, hello and protocol failures with ErrGuest.
 //
 // Exec never takes the workspace lock, it only checks whether an action
 // holds it, so execs cannot collide with each other and a Stop can proceed

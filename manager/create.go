@@ -85,8 +85,8 @@ func (m *Manager) Create(ctx context.Context, ownerUID int, cs api.CreateSpec, b
 	if err == nil {
 		// The row is inserted before the build, which is what reads the
 		// upload, so the default user, the digests and the image's ENV and
-		// WORKDIR are written after it; the setup frame can only be
-		// measured once the image's ENV is known.
+		// WORKDIR are written after it; the setup frame can only be measured
+		// once the image's ENV is known.
 		w.DefaultUser, w.ContextDigest = res.DefaultUser, res.ContextDigest
 		w.BuildSecretsDigest, w.AgentProtocol = res.BuildSecretsDigest, wire.Protocol
 		w.ImageEnv, w.ImageWorkdir = res.ImageEnv, res.ImageWorkdir
@@ -430,9 +430,9 @@ func (m *Manager) commit(dir string, res buildResult) error {
 }
 
 // readDockerfile returns the contents of dockerfile, which must be a regular
-// file inside the extracted context ctxDir. Extract stores symlinks
-// verbatim, so a symlinked Dockerfile could otherwise make docker read a
-// file outside the context.
+// file inside the extracted context ctxDir. Extract stores symlinks verbatim,
+// so a symlinked Dockerfile could otherwise make docker read a file outside
+// the context.
 func readDockerfile(ctxDir, dockerfile string) ([]byte, error) {
 	root, err := os.OpenRoot(ctxDir)
 	if err != nil {
