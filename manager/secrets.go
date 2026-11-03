@@ -44,9 +44,10 @@ import (
 // secretRows drops them: they are neither stored nor delivered.
 //
 // The workspace's SecretsPending flag records a delivery to a running
-// workspace that has still to succeed: it is set before the delivery and
-// cleared once the delivery and the on_secrets hook both succeeded, so a
-// failed delivery, a failed hook or an interruption leaves it set. A
+// workspace that has still to succeed: it is set before the rows are
+// replaced and cleared once the delivery and the on_secrets hook both
+// succeeded, so a failed write of the rows, a failed delivery, a failed
+// hook or an interruption leaves it set. A
 // stopped or suspended workspace keeps the flag as it is; a start delivers
 // the rows but runs no on_secrets and leaves it set too.
 //
@@ -81,15 +82,18 @@ func (m *Manager) SetSecrets(ctx context.Context, ownerUID int, name string, lis
 	// Detach from the request: once the rows are replaced, a client that
 	// goes away must not cut the delivery short.
 	bg := context.WithoutCancel(ctx)
+	if w.State == store.StateRunning {
+		// Set before the rows are replaced and cleared only once the
+		// delivery and the hook both succeeded, so no failure in between
+		// leaves new rows undelivered behind a clear flag.
+		if err := m.st.SetSecretsPending(bg, w.ID, true); err != nil {
+			return api.Workspace{}, false, err
+		}
+	}
 	if err := m.st.ReplaceSecrets(bg, w.ID, rows); err != nil {
 		return api.Workspace{}, false, err
 	}
 	if w.State == store.StateRunning {
-		// Set before the delivery and cleared only once it and the hook
-		// both succeeded, so a failure in between leaves it set.
-		if err := m.st.SetSecretsPending(bg, w.ID, true); err != nil {
-			return api.Workspace{}, false, err
-		}
 		if err := m.deliver(bg, w, setupFromRows(w, rows)); err != nil {
 			msg := err.Error()
 			var se *guest.SetupError

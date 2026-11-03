@@ -2,6 +2,7 @@ package manager_test
 
 import (
 	"bytes"
+	"database/sql"
 	"errors"
 	"io"
 	"log/slog"
@@ -344,5 +345,49 @@ func TestSetSecretsDeliveryFailureSetsPending(t *testing.T) {
 	f.withAgent(t, guesttest.FailingSetup(t, wire.Hello{Protocol: wire.Protocol}, "secret TOKEN: write: boom"))
 	_, _, err = f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "TOKEN", Value: []byte("t2")}}, io.Discard)
 	require.ErrorIs(t, err, ErrGuest)
+	assert.Equal(t, []store.Secret{{Name: "TOKEN", Value: []byte("t2")}}, secretRows(t, f, w.ID), "the rows were replaced")
 	assert.True(t, storeRow(t, f, w.ID).SecretsPending)
+}
+
+// failSecretWrites makes every insert into the fixture's secrets table fail
+// until the returned func runs, through a trigger added over a second
+// connection to the store's database file.
+func failSecretWrites(t *testing.T, f *fixture) (restore func()) {
+	t.Helper()
+	db, err := sql.Open("sqlite", f.db)
+	require.NoError(t, err)
+	t.Cleanup(func() { db.Close() })
+	_, err = db.Exec("CREATE TRIGGER fail_secrets BEFORE INSERT ON secrets BEGIN SELECT RAISE(ABORT, 'boom'); END")
+	require.NoError(t, err)
+	return func() {
+		_, err := db.Exec("DROP TRIGGER fail_secrets")
+		require.NoError(t, err)
+	}
+}
+
+// The flag is set before the rows are replaced: a failed write leaves the
+// old rows behind a set flag, and the next call with the same old values
+// delivers them rather than returning unchanged.
+func TestSetSecretsReplaceFailureSetsPending(t *testing.T) {
+	f := newFixture(t)
+	f.withAgent(t, guesttest.Mounting(t, wire.Hello{Protocol: wire.Protocol}))
+	w := f.createWithSecrets(t, 1000, "demo", []api.Secret{{Name: "TOKEN", Value: []byte("t")}})
+	f.r.show = []string{showActive}
+	_, err := f.m.Start(ctx, 1000, "demo", io.Discard)
+	require.NoError(t, err)
+	setups := len(f.agent.Setups())
+
+	restore := failSecretWrites(t, f)
+	_, _, err = f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "TOKEN", Value: []byte("t2")}}, io.Discard)
+	require.ErrorContains(t, err, "boom")
+	assert.Equal(t, []store.Secret{{Name: "TOKEN", Value: []byte("t")}}, secretRows(t, f, w.ID), "the old rows stay")
+	assert.True(t, storeRow(t, f, w.ID).SecretsPending)
+	assert.Len(t, f.agent.Setups(), setups, "nothing was delivered")
+
+	restore()
+	_, unchanged, err := f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "TOKEN", Value: []byte("t")}}, io.Discard)
+	require.NoError(t, err)
+	assert.False(t, unchanged)
+	assert.Len(t, f.agent.Setups(), setups+1, "the old rows were delivered")
+	assert.False(t, storeRow(t, f, w.ID).SecretsPending)
 }

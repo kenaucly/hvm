@@ -212,6 +212,7 @@ type fixture struct {
 	agent  *guesttest.Server // the guest agent the VsockSocket hook points at
 	data   string            // DataDir
 	chroot string            // ChrootBase
+	db     string            // the store's database file
 	cfg    Config
 }
 
@@ -226,14 +227,15 @@ func newFixture(t *testing.T) *fixture {
 // newFixtureWithRecorder is newFixture with rec as the Firecracker API.
 func newFixtureWithRecorder(t *testing.T, rec *fcapitest.Server) *fixture {
 	t.Helper()
-	st, err := store.Open(filepath.Join(t.TempDir(), "hvmd.db"))
+	db := filepath.Join(t.TempDir(), "hvmd.db")
+	st, err := store.Open(db)
 	require.NoError(t, err)
 	t.Cleanup(func() { st.Close() })
 	kernel := filepath.Join(t.TempDir(), "vmlinux")
 	require.NoError(t, os.WriteFile(kernel, []byte{0}, 0o644))
 	agent := filepath.Join(t.TempDir(), "hvm-agent")
 	require.NoError(t, os.WriteFile(agent, []byte("AGENT"), 0o700))
-	f := &fixture{st: st, r: &seqRunner{}, rec: rec, data: t.TempDir(), chroot: t.TempDir()}
+	f := &fixture{st: st, r: &seqRunner{}, rec: rec, data: t.TempDir(), chroot: t.TempDir(), db: db}
 	f.r.output("docker run --rm --network none --entrypoint cat", "ID=ubuntu\nID_LIKE=debian\n")
 	f.agent = guesttest.Mounting(t, wire.Hello{Protocol: wire.Protocol, Version: "test"})
 	f.cfg = Config{
