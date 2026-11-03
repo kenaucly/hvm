@@ -72,8 +72,9 @@ var agentReadyTimeout = 30 * time.Second
 //
 // Once the workspace is running, still under its lock, the hooks run as
 // runHooks runs them, their marker lines and output going to log: a pending
-// on_create, then on_start unless the start resumed. The hooks take ctx: a
-// client that goes away terminates the command that runs. Start returns the
+// on_create, a pending on_data_create, then on_start unless the start
+// resumed. The hooks take ctx: a client that goes away terminates the
+// command that runs. Start returns the
 // workspace as it is after the hooks. A hook error leaves it running with no
 // last error: a *HookError is returned as "<error>; workspace is running",
 // an interrupted or unreachable hook's error as runHook words it.

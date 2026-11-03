@@ -26,9 +26,11 @@ import (
 // create interrupted after its row was written leaves it, has the disk
 // created and seeded too. The host key is kept, or generated when the
 // workspace has none. The hooks are cs's, and on_create is pending again for
-// the new root disk, written in the same UpdateSpec as the spec. The row
-// records the digest of buildCtx with cs's Dockerfile and wire.Protocol as
-// its agent protocol; a failed build keeps the old ones. A workspace whose
+// the new root disk, written in the same UpdateSpec as the spec, as is
+// on_data_create when the data disk is created and seeded, a kept or dropped
+// disk leaving that flag as it was. The row records the digest of buildCtx
+// with cs's Dockerfile and wire.Protocol as its agent protocol; a failed
+// build keeps the old ones and both flags. A workspace whose
 // row names no data disk before the rebuild loses a data.ext4 left in its
 // directory before the build, an orphan the row does not name; the removal
 // is logged, and a failed one fails the rebuild as
@@ -111,6 +113,11 @@ func (m *Manager) Rebuild(ctx context.Context, ownerUID int, name string, cs api
 			}
 		}
 	}
+	if seed {
+		// The new data disk has yet to run on_data_create.
+		p := true
+		u.DataCreatePending = &p
+	}
 	next := applyUpdate(w, u)
 	if err := m.checkQuota(ctx, next, w.ID); err != nil {
 		return api.Workspace{}, err
@@ -173,10 +180,10 @@ func (m *Manager) Rebuild(ctx context.Context, ownerUID int, name string, cs api
 }
 
 // planUpdate diffs sp against w: the SpecUpdate to write, which keeps w's
-// default user, context digest, build-secrets digest and agent protocol,
-// whether the data disk must be seeded (sp has one, w has none) and whether
-// it must be dropped (sp has none, w has one and dropData is set, the update
-// then naming no data disk). Whether a disk must grow is the filesystem's to
+// default user, context digest, build-secrets digest and agent protocol and
+// leaves both pending flags nil; whether the data disk must be seeded (sp
+// has one, w has none); and whether it must be dropped (sp has none, w has
+// one and dropData is set, the update then naming no data disk). Whether a disk must grow is the filesystem's to
 // say, not the row's: see storage.NeedsGrow. Errors wrap ErrInvalid with
 // the shrink, dropped-disk and name-mismatch messages of the global
 // constraints.

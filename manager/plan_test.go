@@ -36,10 +36,12 @@ func TestPlan(t *testing.T) {
 	}
 	for _, c := range []struct {
 		name string
-		// state and pending are written to demo's row before the plan;
-		// state "" keeps it stopped.
-		state   string
-		pending bool
+		// state, pending and dataPending, the create_pending and
+		// data_create_pending flags, are written to demo's row before the
+		// plan; state "" keeps it stopped.
+		state       string
+		pending     bool
+		dataPending bool
 		// setup, when set, changes the fixture before the plan.
 		setup func(t *testing.T, f *fixture, row store.Workspace)
 		// target is the workspace planned, demo when empty.
@@ -78,6 +80,13 @@ func TestPlan(t *testing.T) {
 		{name: "stopped create pending", pending: true, want: []api.PlanStep{start}},
 		{name: "running create pending", state: store.StateRunning, pending: true,
 			want: []api.PlanStep{{Op: "stop", Reason: "on_create pending"}, start}},
+		{name: "running data create pending", state: store.StateRunning, dataPending: true,
+			want: []api.PlanStep{{Op: "stop", Reason: "on_data_create pending"}, start}},
+		{name: "running both pending", state: store.StateRunning, pending: true, dataPending: true,
+			want: []api.PlanStep{{Op: "stop", Reason: "on_create pending"}, start}},
+		{name: "suspended data create pending", state: store.StateSuspended, dataPending: true,
+			want: []api.PlanStep{{Op: "stop", Reason: "workspace is suspended"}, start}},
+		{name: "stopped data create pending", dataPending: true, want: []api.PlanStep{start}},
 		{name: "running digest changed", state: store.StateRunning, digest: "E",
 			want: []api.PlanStep{{Op: "stop", Reason: "workspace is running"}, {Op: "rebuild", Reason: "build context changed"}, start}},
 		{name: "suspended digest changed", state: store.StateSuspended, digest: "E",
@@ -134,6 +143,13 @@ func TestPlan(t *testing.T) {
 				return cs
 			},
 			want: []api.PlanStep{{Op: "resize", Reason: "dns, hooks"}, start}},
+		{name: "resize data hook",
+			spec: func() api.CreateSpec {
+				cs := demoSpec()
+				cs.Hooks = api.Hooks{OnDataCreate: []string{"seed"}}
+				return cs
+			},
+			want: []api.PlanStep{{Op: "resize", Reason: "hooks"}, start}},
 		{name: "rebuild replaces a resize", digest: "E",
 			spec: func() api.CreateSpec {
 				cs := demoSpec()
@@ -198,6 +214,7 @@ func TestPlan(t *testing.T) {
 				require.NoError(t, f.st.SetState(ctx, w.ID, c.state, ""))
 			}
 			require.NoError(t, f.st.SetCreatePending(ctx, w.ID, c.pending))
+			require.NoError(t, f.st.SetDataCreatePending(ctx, w.ID, c.dataPending))
 			if c.setup != nil {
 				c.setup(t, f, row)
 			}

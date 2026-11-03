@@ -727,3 +727,14 @@ func TestCreateStoresAgentProtocol(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, wire.Protocol, got.AgentProtocol, "hvm inspect shows it")
 }
+
+func TestCreateWithDataSetsDataCreatePending(t *testing.T) {
+	f := newFixture(t)
+	w := f.createWithData(t, 1000, "demo", "/home", 10)
+	assert.True(t, w.DataCreatePending)
+	assert.True(t, storeRow(t, f, w.ID).DataCreatePending, "the new data disk has yet to run on_data_create")
+
+	w = f.create(t, 1000, "bare")
+	assert.False(t, w.DataCreatePending)
+	assert.False(t, storeRow(t, f, w.ID).DataCreatePending, "no data disk, nothing pending")
+}

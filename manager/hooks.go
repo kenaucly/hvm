@@ -17,9 +17,10 @@ import (
 
 // The hooks a workspace runs, by the names the agent exports as HVM_HOOK.
 const (
-	hookOnCreate  = "on_create"
-	hookOnStart   = "on_start"
-	hookOnSecrets = "on_secrets"
+	hookOnCreate     = "on_create"
+	hookOnDataCreate = "on_data_create"
+	hookOnStart      = "on_start"
+	hookOnSecrets    = "on_secrets"
 )
 
 // HookError reports that command Index of the Count commands of Hook exited
@@ -56,12 +57,14 @@ func (e *hookInterrupted) Unwrap() error { return e.err }
 
 // runHooks runs the hooks a start of w runs once the guest's sshd answered:
 // on_create when w's row says it is pending, then, once every on_create
-// command exited 0, the row's create_pending cleared, then on_start unless
-// the start resumed w from a snapshot. A failed or interrupted hook ends the
-// sequence with runHook's error, create_pending left as it was.
+// command exited 0, the row's create_pending cleared; then on_data_create
+// when the row says it is pending, then, once every on_data_create command
+// exited 0, the row's data_create_pending cleared; then on_start unless the
+// start resumed w from a snapshot. A failed or interrupted hook ends the
+// sequence with runHook's error, its pending flag left as it was.
 func (m *Manager) runHooks(ctx context.Context, w store.Workspace, log io.Writer, resumed bool) error {
-	// One writer for both hooks, so on_start's first marker knows where
-	// on_create's output ended.
+	// One writer for every hook, so each first marker knows where the
+	// previous hook's output ended.
 	log = trackLines(log)
 	if w.CreatePending {
 		if err := m.runHook(ctx, w, hookOnCreate, w.Hooks.OnCreate, log); err != nil {
@@ -71,15 +74,24 @@ func (m *Manager) runHooks(ctx context.Context, w store.Workspace, log io.Writer
 			return err
 		}
 	}
+	if w.DataCreatePending {
+		if err := m.runHook(ctx, w, hookOnDataCreate, w.Hooks.OnDataCreate, log); err != nil {
+			return err
+		}
+		if err := m.st.SetDataCreatePending(context.WithoutCancel(ctx), w.ID, false); err != nil {
+			return err
+		}
+	}
 	if resumed {
 		return nil
 	}
 	return m.runHook(ctx, w, hookOnStart, w.Hooks.OnStart, log)
 }
 
-// runHook runs cmds, the commands of hook, in running workspace w's guest
-// one after the other, each as /bin/sh -c CMD as w's default user in its
-// home directory, with HVM_HOOK set to hook. Before each command it writes
+// runHook runs cmds, the commands of hook, on_create, on_data_create,
+// on_start or on_secrets, in running workspace w's guest one after the
+// other, each as /bin/sh -c CMD as w's default user in its home directory,
+// with HVM_HOOK set to hook. Before each command it writes
 // the marker line "hvm: <hook> <i>/<n>: <cmd>" to log, on a line of its own
 // even after output without a final newline, and the command's stdout and
 // stderr go to log as they arrive; a nil log discards it all. The first
@@ -167,8 +179,9 @@ func (l *lineEnd) Write(p []byte) (int, error) {
 }
 
 // hooksEqual reports whether a and b hold the same timeout and the same
-// commands, an empty list being the same as none.
+// commands in each of the four lists, an empty list being the same as none.
 func hooksEqual(a, b api.Hooks) bool {
-	return a.Timeout == b.Timeout && slices.Equal(a.OnCreate, b.OnCreate) && slices.Equal(a.OnStart, b.OnStart) &&
+	return a.Timeout == b.Timeout && slices.Equal(a.OnCreate, b.OnCreate) &&
+		slices.Equal(a.OnDataCreate, b.OnDataCreate) && slices.Equal(a.OnStart, b.OnStart) &&
 		slices.Equal(a.OnSecrets, b.OnSecrets)
 }

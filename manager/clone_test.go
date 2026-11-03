@@ -209,24 +209,31 @@ func TestCloneOutlivesSource(t *testing.T) {
 
 func TestCloneTakesHooksAndCreatePending(t *testing.T) {
 	f := newFixture(t)
-	hooks := api.Hooks{OnCreate: []string{"make setup"}, OnStart: []string{"make serve"}}
-	src, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo", Hooks: hooks}, contextTar(t), io.Discard)
+	hooks := api.Hooks{OnCreate: []string{"make setup"}, OnDataCreate: []string{"make seed"}, OnStart: []string{"make serve"}}
+	src, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo", Hooks: hooks, Data: &api.DataSpec{Mount: "/home", SizeGiB: api.Int(3)}}, contextTar(t), io.Discard)
 	require.NoError(t, err)
 	f.snapshotOf(t, src, "pending")
 	require.NoError(t, f.st.SetCreatePending(ctx, src.ID, false))
+	require.NoError(t, f.st.SetDataCreatePending(ctx, src.ID, false))
 	f.snapshotOf(t, src, "done")
 
 	got, err := f.m.Clone(ctx, 1000, "pending", "demo2")
 	require.NoError(t, err)
 	assert.Equal(t, hooks, got.Hooks)
 	assert.True(t, got.CreatePending)
-	assert.True(t, storeRow(t, f, got.ID).CreatePending)
+	assert.True(t, got.DataCreatePending)
+	row := storeRow(t, f, got.ID)
+	assert.True(t, row.CreatePending)
+	assert.True(t, row.DataCreatePending)
 
 	got, err = f.m.Clone(ctx, 1000, "done", "demo3")
 	require.NoError(t, err)
 	assert.Equal(t, hooks, storeRow(t, f, got.ID).Hooks)
 	assert.False(t, got.CreatePending, "the clone's root disk already ran on_create")
-	assert.False(t, storeRow(t, f, got.ID).CreatePending)
+	assert.False(t, got.DataCreatePending, "the clone's data disk already ran on_data_create")
+	row = storeRow(t, f, got.ID)
+	assert.False(t, row.CreatePending)
+	assert.False(t, row.DataCreatePending)
 }
 
 func TestCloneCarriesAgentProtocol(t *testing.T) {

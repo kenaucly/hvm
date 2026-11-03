@@ -239,7 +239,8 @@ func TestRestoreCopyFailureWritesSpecBack(t *testing.T) {
 			f.snapshotOf(t, w, "clean")
 			before := storeRow(t, f, w.ID)
 			u := store.SpecUpdate{VCPUs: before.VCPUs, MemoryMiB: before.MemoryMiB, DiskGiB: 12, DNS: before.DNS,
-				DataMount: "/home", DataGiB: 4, DefaultUser: "other", AgentProtocol: 7, CreatePending: new(bool)}
+				DataMount: "/home", DataGiB: 4, DefaultUser: "other", AgentProtocol: 7, CreatePending: new(bool),
+				DataCreatePending: new(bool)}
 			require.NoError(t, f.st.UpdateSpec(ctx, w.ID, u))
 			dir := filepath.Join(f.data, "vms", w.ID)
 			root, data := filepath.Join(dir, "rootfs.ext4"), filepath.Join(dir, "data.ext4")
@@ -256,6 +257,7 @@ func TestRestoreCopyFailureWritesSpecBack(t *testing.T) {
 			assert.Equal(t, "/home", row.DataMount)
 			assert.Equal(t, "other", row.DefaultUser)
 			assert.False(t, row.CreatePending, "the snapshot's pending on_create stays with its disks")
+			assert.False(t, row.DataCreatePending, "the snapshot's pending on_data_create stays with its disks")
 			assert.Equal(t, 7, row.AgentProtocol, "the agent protocol stays with the old root disk")
 			assert.Equal(t, store.StateStopped, row.State)
 			assertScribbled(t, root, "old root")
@@ -285,29 +287,38 @@ func TestRestoreRemovesStaleTemporaries(t *testing.T) {
 
 func TestRestoreTakesHooksAndCreatePending(t *testing.T) {
 	f := newFixture(t)
-	hooks := api.Hooks{OnCreate: []string{"make setup"}, OnStart: []string{"make serve"}}
-	src, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "src", Hooks: hooks}, contextTar(t), io.Discard)
+	hooks := api.Hooks{OnCreate: []string{"make setup"}, OnDataCreate: []string{"make seed"}, OnStart: []string{"make serve"}}
+	data := &api.DataSpec{Mount: "/home", SizeGiB: api.Int(3)}
+	src, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "src", Hooks: hooks, Data: data}, contextTar(t), io.Discard)
 	require.NoError(t, err)
 	require.NoError(t, f.st.SetCreatePending(ctx, src.ID, false))
+	require.NoError(t, f.st.SetDataCreatePending(ctx, src.ID, false))
 	f.snapshotOf(t, src, "done")
 	require.NoError(t, f.st.SetCreatePending(ctx, src.ID, true))
+	require.NoError(t, f.st.SetDataCreatePending(ctx, src.ID, true))
 	f.snapshotOf(t, src, "pending")
 
-	w, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo", Hooks: api.Hooks{OnSecrets: []string{"other"}}}, contextTar(t), io.Discard)
+	w, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo", Hooks: api.Hooks{OnSecrets: []string{"other"}}, Data: data}, contextTar(t), io.Discard)
 	require.NoError(t, err)
 	require.True(t, w.CreatePending)
+	require.True(t, w.DataCreatePending)
 	got, err := f.m.Restore(ctx, 1000, "demo", "done")
 	require.NoError(t, err)
 	assert.Equal(t, hooks, got.Hooks)
 	assert.False(t, got.CreatePending)
+	assert.False(t, got.DataCreatePending)
 	row := storeRow(t, f, w.ID)
 	assert.Equal(t, hooks, row.Hooks)
 	assert.False(t, row.CreatePending)
+	assert.False(t, row.DataCreatePending)
 
 	got, err = f.m.Restore(ctx, 1000, "demo", "pending")
 	require.NoError(t, err)
 	assert.True(t, got.CreatePending)
-	assert.True(t, storeRow(t, f, w.ID).CreatePending)
+	assert.True(t, got.DataCreatePending)
+	row = storeRow(t, f, w.ID)
+	assert.True(t, row.CreatePending)
+	assert.True(t, row.DataCreatePending)
 }
 
 func TestRestoreCarriesAgentProtocol(t *testing.T) {

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"io"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -642,4 +644,107 @@ func TestSetSecretsHookTimesOut(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the exec connection was not closed")
 	}
+}
+
+// createWithDataHooks is createWithHooks for a workspace with a data disk at
+// /home, a directory in its image.
+func (f *fixture) createWithDataHooks(t *testing.T, owner int, name string, hooks api.Hooks) api.Workspace {
+	t.Helper()
+	tree := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(tree, "home"), 0o755))
+	f.r.tree = tree
+	f.r.output("docker image inspect", imageConfig("dev\n"))
+	w, err := f.m.Create(ctx, owner, api.CreateSpec{Name: name, Hooks: hooks, Data: &api.DataSpec{Mount: "/home"}}, contextTar(t), io.Discard)
+	require.NoError(t, err)
+	return w
+}
+
+func TestStartRunsDataHookOnceInOrder(t *testing.T) {
+	f := newFixture(t)
+	a := newHookAgent(t, map[string]hookScript{"c": {}, "d": {out: "seeded\n"}, "s": {}})
+	f.withAgent(t, a.Server)
+	w := f.createWithDataHooks(t, 1000, "demo", api.Hooks{OnCreate: []string{"c"}, OnDataCreate: []string{"d"}, OnStart: []string{"s"}})
+	assert.True(t, w.CreatePending)
+	assert.True(t, w.DataCreatePending)
+
+	got, log, err := f.startLogged(t, 1000, "demo")
+	require.NoError(t, err)
+	assert.Equal(t, "hvm: on_create 1/1: c\nhvm: on_data_create 1/1: d\nseeded\nhvm: on_start 1/1: s\n", log)
+	assert.Equal(t, []wire.ExecRequest{
+		{Argv: []string{"/bin/sh", "-c", "c"}, User: "dev", Hook: "on_create"},
+		{Argv: []string{"/bin/sh", "-c", "d"}, User: "dev", Hook: "on_data_create"},
+		{Argv: []string{"/bin/sh", "-c", "s"}, User: "dev", Hook: "on_start"},
+	}, a.Execs())
+	assert.False(t, got.DataCreatePending, "the workspace returned is the row after the hooks")
+	row := storeRow(t, f, w.ID)
+	assert.False(t, row.CreatePending)
+	assert.False(t, row.DataCreatePending)
+
+	n := len(a.Execs())
+	_, log, err = f.restart(t, 1000, "demo")
+	require.NoError(t, err)
+	assert.Equal(t, "hvm: on_start 1/1: s\n", log, "on_data_create runs once per data disk")
+	assert.Equal(t, []string{"on_start"}, hooksOf(a.Execs()[n:]))
+	row = storeRow(t, f, w.ID)
+	assert.False(t, row.CreatePending)
+	assert.False(t, row.DataCreatePending)
+}
+
+func TestStartDataHookFailureKeepsPending(t *testing.T) {
+	f := newFixture(t)
+	a := newHookAgent(t, map[string]hookScript{"c": {}, "d": {code: 1}, "s": {}})
+	f.withAgent(t, a.Server)
+	w := f.createWithDataHooks(t, 1000, "demo", api.Hooks{OnCreate: []string{"c"}, OnDataCreate: []string{"d"}, OnStart: []string{"s"}})
+
+	got, log, err := f.startLogged(t, 1000, "demo")
+	require.EqualError(t, err, "on_data_create 1/1 failed: exit status 1; workspace is running")
+	assert.ErrorIs(t, err, ErrHook)
+	assert.Equal(t, "hvm: on_create 1/1: c\nhvm: on_data_create 1/1: d\n", log)
+	assert.Equal(t, "running", got.State)
+	row := storeRow(t, f, w.ID)
+	assert.True(t, row.DataCreatePending)
+	assert.False(t, row.CreatePending, "on_create finished before on_data_create failed")
+	assert.Equal(t, []string{"on_create", "on_data_create"}, hooksOf(a.Execs()), "on_start does not run")
+
+	n := len(a.Execs())
+	_, log, err = f.restart(t, 1000, "demo")
+	require.ErrorIs(t, err, ErrHook)
+	assert.Equal(t, "hvm: on_data_create 1/1: d\n", log)
+	assert.Equal(t, []string{"on_data_create"}, hooksOf(a.Execs()[n:]), "on_create is not run again")
+	assert.True(t, storeRow(t, f, w.ID).DataCreatePending)
+}
+
+func TestStartResumeRunsPendingDataHook(t *testing.T) {
+	clocksource(t, "tsc\n")
+	f := newFixture(t)
+	a := newHookAgent(t, map[string]hookScript{"d": {out: "seeded\n"}, "s": {}})
+	f.withAgent(t, a.Server)
+	w := f.createWithDataHooks(t, 1000, "demo", api.Hooks{OnDataCreate: []string{"d"}, OnStart: []string{"s"}})
+	_, _, err := f.startLogged(t, 1000, "demo")
+	require.NoError(t, err)
+	running, err := f.m.Get(ctx, 1000, "demo")
+	require.NoError(t, err)
+
+	require.NoError(t, f.st.SetDataCreatePending(ctx, w.ID, true))
+	f.suspend(t, running)
+	n := len(a.Execs())
+	_, log, err := f.startLogged(t, 1000, "demo")
+	require.NoError(t, err)
+	assert.Equal(t, "hvm: on_data_create 1/1: d\nseeded\n", log, "a resume runs no on_start")
+	assert.Equal(t, []string{"on_data_create"}, hooksOf(a.Execs()[n:]))
+	assert.False(t, storeRow(t, f, w.ID).DataCreatePending)
+}
+
+func TestStartEmptiedDataHookClears(t *testing.T) {
+	f := newFixture(t)
+	a := newHookAgent(t, map[string]hookScript{"s": {}})
+	f.withAgent(t, a.Server)
+	w := f.createWithDataHooks(t, 1000, "demo", api.Hooks{OnStart: []string{"s"}})
+	require.True(t, w.DataCreatePending)
+
+	_, log, err := f.startLogged(t, 1000, "demo")
+	require.NoError(t, err)
+	assert.Equal(t, "hvm: on_start 1/1: s\n", log)
+	assert.Equal(t, []string{"on_start"}, hooksOf(a.Execs()))
+	assert.False(t, storeRow(t, f, w.ID).DataCreatePending, "an empty on_data_create still ends the pending state")
 }

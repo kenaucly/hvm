@@ -916,3 +916,57 @@ func TestResizeFailedGrowKeepsAgentProtocol(t *testing.T) {
 	assert.Equal(t, 20, row.DataGiB, "the failed grow wrote the old size back")
 	assert.Equal(t, 7, row.AgentProtocol)
 }
+
+// rebuildData rebuilds owner's workspace name with a data disk at /home of
+// gib GiB.
+func (f *fixture) rebuildData(t *testing.T, owner int, name string, gib int) (api.Workspace, error) {
+	t.Helper()
+	return f.m.Rebuild(ctx, owner, name, api.CreateSpec{Name: name, Data: &api.DataSpec{Mount: "/home", SizeGiB: api.Int(gib)}}, contextTar(t), io.Discard, false)
+}
+
+func TestRebuildGainingDataSetsDataCreatePending(t *testing.T) {
+	f := newFixture(t)
+	w := f.create(t, 1000, "demo")
+	require.False(t, storeRow(t, f, w.ID).DataCreatePending)
+	got, err := f.rebuildData(t, 1000, "demo", 10)
+	require.NoError(t, err)
+	assert.True(t, got.DataCreatePending)
+	assert.True(t, storeRow(t, f, w.ID).DataCreatePending, "the new data disk runs on_data_create")
+}
+
+func TestRebuildReseedSetsDataCreatePending(t *testing.T) {
+	f := newFixture(t)
+	w := f.createWithData(t, 1000, "demo", "/home", 10)
+	require.NoError(t, f.st.SetDataCreatePending(ctx, w.ID, false))
+	require.NoError(t, os.Remove(filepath.Join(f.data, "vms", w.ID, "data.ext4")))
+	_, err := f.rebuildData(t, 1000, "demo", 10)
+	require.NoError(t, err)
+	assert.True(t, storeRow(t, f, w.ID).DataCreatePending, "a data disk made again runs on_data_create again")
+}
+
+func TestRebuildKeepingDataLeavesTheFlag(t *testing.T) {
+	for _, pending := range []bool{false, true} {
+		t.Run(strconv.FormatBool(pending), func(t *testing.T) {
+			f := newFixture(t)
+			w := f.createWithData(t, 1000, "demo", "/home", 10)
+			require.NoError(t, f.st.SetDataCreatePending(ctx, w.ID, pending))
+			got, err := f.rebuildData(t, 1000, "demo", 10)
+			require.NoError(t, err)
+			assert.Equal(t, pending, got.DataCreatePending)
+			row := storeRow(t, f, w.ID)
+			assert.Equal(t, pending, row.DataCreatePending, "the kept data disk keeps its flag")
+			assert.True(t, row.CreatePending, "the new root disk runs on_create")
+		})
+	}
+}
+
+func TestRebuildFailureLeavesDataCreatePending(t *testing.T) {
+	f := newFixture(t)
+	w := f.create(t, 1000, "demo")
+	f.r.fail("docker buildx build", errors.New("boom"))
+	_, err := f.rebuildData(t, 1000, "demo", 10)
+	require.ErrorContains(t, err, "boom")
+	row := storeRow(t, f, w.ID)
+	assert.False(t, row.DataCreatePending, "a failed build seeds nothing")
+	assert.Empty(t, row.DataMount)
+}

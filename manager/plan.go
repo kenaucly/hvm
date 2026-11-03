@@ -34,8 +34,9 @@ import (
 // is set, so apply can refuse before it stops anything.
 // Without a rebuild, the fields Resize would change make a resize step. A
 // running or suspended workspace is stopped before either, and one with
-// on_create pending is stopped and started again; a suspended one with nothing
-// to change is left as it is. The secrets step is planned when the spec
+// on_create or on_data_create pending is stopped and started again, the
+// reason naming on_create when both are; a suspended one with nothing to
+// change is left as it is. The secrets step is planned when the spec
 // declares any and no create or rebuild carries them, and start unless
 // req.NoStart when the workspace is stopped now or a stop is planned.
 //
@@ -107,10 +108,12 @@ func (m *Manager) Plan(ctx context.Context, ownerUID int, name string, req api.P
 	}
 	switch {
 	case w.State == store.StateStopped:
-	case rebuild != "" || resize != "" || w.State == store.StateSuspended && w.CreatePending:
+	case rebuild != "" || resize != "" || w.State == store.StateSuspended && (w.CreatePending || w.DataCreatePending):
 		steps = append(steps, api.PlanStep{Op: "stop", Reason: "workspace is " + w.State})
 	case w.CreatePending:
 		steps = append(steps, api.PlanStep{Op: "stop", Reason: "on_create pending"})
+	case w.DataCreatePending:
+		steps = append(steps, api.PlanStep{Op: "stop", Reason: "on_data_create pending"})
 	}
 	stopped := w.State == store.StateStopped || len(steps) > 0
 	if rebuild != "" {

@@ -17,8 +17,9 @@ import (
 // owner's snapshot labelled label: the root disk, the data disk when the
 // snapshot has one, a data disk the snapshot lacks being removed. The row takes
 // the snapshot's disk sizes, data mount, default user, hooks, context and
-// build-secrets digests, agent protocol and whether on_create is pending,
-// all in the one UpdateSpec that reserves the sizes, and keeps its own
+// build-secrets digests, agent protocol and whether on_create and
+// on_data_create are pending, all in the one UpdateSpec that reserves the
+// sizes, and keeps its own
 // vCPUs, memory, DNS and secrets. The ssh host key pair is replaced with the
 // snapshot's like the disks, so the key hvm ssh expects is the one the
 // restored root disk carries.
@@ -36,7 +37,7 @@ import (
 // renamed over them, the host key pair and the data disk first, the root
 // disk last; temporaries a crashed restore left are removed first. A failed
 // copy removes the copies, leaves the old files in place, writes the
-// workspace's spec and its on_create flag back and fails as
+// workspace's spec and its two pending flags back and fails as
 // "copy: <error>". The restore runs to the end even if ctx is cancelled.
 func (m *Manager) Restore(ctx context.Context, ownerUID int, name, label string) (api.Workspace, error) {
 	unlock, err := m.lock(ownerUID, name)
@@ -61,14 +62,15 @@ func (m *Manager) Restore(ctx context.Context, ownerUID int, name, label string)
 	// Detach from the request: a client that goes away must not leave the
 	// reservation without the disks it stands for.
 	bg := context.WithoutCancel(ctx)
-	// Whether on_create is pending goes with the root disk.
-	pending := sn.CreatePending
+	// Whether on_create is pending goes with the root disk, and whether
+	// on_data_create is with the data disk.
+	pending, dataPending := sn.CreatePending, sn.DataCreatePending
 	u := store.SpecUpdate{
 		VCPUs: w.VCPUs, MemoryMiB: w.MemoryMiB, DNS: w.DNS,
 		DiskGiB: sn.DiskGiB, DataMount: sn.DataMount, DataGiB: sn.DataGiB,
 		DefaultUser: sn.DefaultUser, Hooks: sn.Hooks, ContextDigest: sn.ContextDigest,
 		BuildSecretsDigest: sn.BuildSecretsDigest, AgentProtocol: sn.AgentProtocol,
-		CreatePending: &pending,
+		CreatePending: &pending, DataCreatePending: &dataPending,
 	}
 	if err := m.reserve(ctx, bg, w, u); err != nil {
 		return api.Workspace{}, err
@@ -76,7 +78,7 @@ func (m *Manager) Restore(ctx context.Context, ownerUID int, name, label string)
 	dir := m.dir(w.ID)
 	if err := replaceDisks(m.snapshotDir(sn.ID), dir, sn.DataMount != ""); err != nil {
 		back := specUpdateOf(w)
-		back.CreatePending = &w.CreatePending
+		back.CreatePending, back.DataCreatePending = &w.CreatePending, &w.DataCreatePending
 		return api.Workspace{}, m.writeBack(bg, w.ID, back, err)
 	}
 	if sn.DataMount == "" {

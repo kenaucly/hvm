@@ -458,21 +458,24 @@ func TestRemoveWorkspaceKeepsSnapshots(t *testing.T) {
 
 func TestTakeSnapshotRecordsHooksAndCreatePending(t *testing.T) {
 	f := newFixture(t)
-	hooks := api.Hooks{OnCreate: []string{"make setup"}, OnSecrets: []string{"reload"}}
-	w, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo", Hooks: hooks}, contextTar(t), io.Discard)
+	hooks := api.Hooks{OnCreate: []string{"make setup"}, OnDataCreate: []string{"make seed"}, OnSecrets: []string{"reload"}}
+	w, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo", Hooks: hooks, Data: &api.DataSpec{Mount: "/home", SizeGiB: api.Int(3)}}, contextTar(t), io.Discard)
 	require.NoError(t, err)
 	f.snapshotOf(t, w, "pending")
 	sn, err := f.st.GetSnapshot(ctx, 1000, "pending")
 	require.NoError(t, err)
 	assert.Equal(t, hooks, sn.Hooks)
 	assert.True(t, sn.CreatePending)
+	assert.True(t, sn.DataCreatePending)
 
 	require.NoError(t, f.st.SetCreatePending(ctx, w.ID, false))
+	require.NoError(t, f.st.SetDataCreatePending(ctx, w.ID, false))
 	f.snapshotOf(t, w, "done")
 	sn, err = f.st.GetSnapshot(ctx, 1000, "done")
 	require.NoError(t, err)
 	assert.Equal(t, hooks, sn.Hooks)
 	assert.False(t, sn.CreatePending)
+	assert.False(t, sn.DataCreatePending)
 }
 
 func TestSnapshotCloneRestoreCarryContextDigest(t *testing.T) {

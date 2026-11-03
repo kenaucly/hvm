@@ -14,9 +14,10 @@ import (
 
 // Clone makes ownerUID's workspace name from the owner's snapshot labelled
 // label and registers it stopped: its row takes the snapshot's spec, default
-// user, secrets, hooks, context digest and whether on_create is pending, a
-// network index and address of its own as any new workspace does, and the image
-// tag, kernel and Firecracker version a create records now; its directory gets
+// user, secrets, hooks, context digest and whether on_create and
+// on_data_create are pending, a network index and address of its own as any
+// new workspace does, and the image tag, kernel and Firecracker version a
+// create records now; its directory gets
 // copies of the snapshot's root disk, its data disk when it has one and its ssh
 // host key pair. The first start gives the guest its own name and address. A
 // name that does not match spec.NamePattern fails with ErrInvalid; a label the
@@ -57,6 +58,7 @@ func (m *Manager) Clone(ctx context.Context, ownerUID int, label, name string) (
 		KernelPath:         m.cfg.Kernel,
 		Hooks:              sn.Hooks,
 		CreatePending:      sn.CreatePending,
+		DataCreatePending:  sn.DataCreatePending,
 		ContextDigest:      sn.ContextDigest,
 		BuildSecretsDigest: sn.BuildSecretsDigest,
 		AgentProtocol:      sn.AgentProtocol,

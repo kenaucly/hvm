@@ -26,9 +26,10 @@ import (
 // output of the build commands goes to log, and nothing else does. With
 // cs.Data, the workspace also gets a data disk seeded from the image's
 // directory at its mount path; cs.Secrets are stored with the record, and
-// cs.Hooks with on_create pending, for the first start to run. The record
-// carries the buildctx.Digest of buildCtx with cs's Dockerfile and the
-// image.SecretsDigest of the secrets the Dockerfile mounts, and
+// cs.Hooks with on_create pending, and on_data_create pending with cs.Data,
+// for the first start to run. The record carries the buildctx.Digest of
+// buildCtx with cs's Dockerfile and the image.SecretsDigest of the secrets
+// the Dockerfile mounts, and
 // wire.Protocol as the protocol of the agent baked into the image. An
 // invalid spec, secret list, build context or Dockerfile,
 // or a data mount path that is not a directory in the image, fails with an
@@ -62,8 +63,10 @@ func (m *Manager) Create(ctx context.Context, ownerUID int, cs api.CreateSpec, b
 		FirecrackerVersion: m.cfg.FirecrackerVersion,
 		KernelPath:         m.cfg.Kernel,
 		Hooks:              sp.Hooks,
-		// The new root disk has yet to run on_create.
-		CreatePending: true,
+		// The new root disk has yet to run on_create, and the new data
+		// disk, when there is one, on_data_create.
+		CreatePending:     true,
+		DataCreatePending: sp.Data != nil,
 	}
 	if sp.Data != nil {
 		row.DataMount, row.DataGiB = sp.Data.Mount, sp.Data.SizeGiB
