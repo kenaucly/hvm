@@ -25,7 +25,10 @@ func NewLabelMounter(resolve func(label string) (string, error), mountinfo func(
 // at record, using isTmpfs, lookup, chown and log in place of the real
 // ones and keys as its Keys; nil keeps the real one. An empty record
 // panics: a test must never reach the default, which on the host is
-// hvmd's own data directory.
+// hvmd's own data directory. A test must never pass a flagged key with nil
+// keys either: the package keyring's directory is fixed by the first root
+// it sees and would then point into one test's temporary directory for the
+// whole test binary.
 func NewRunSecrets(root, record string, isTmpfs func(dir string) (bool, error), lookup func(user string) (uid, gid int, home string, err error), chown func(f *os.File, uid, gid int) error, log *slog.Logger, keys *Keyring) RunSecrets {
 	if record == "" {
 		panic("NewRunSecrets: empty record")

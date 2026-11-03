@@ -127,8 +127,9 @@ type Plan struct {
 // Value marshals as base64. Path, when set, is where the guest also gets a
 // copy, owned by Owner, or the default user when Owner is empty, with Mode,
 // or 0600 when Mode is empty. SSHKey says the value is an unencrypted
-// openssh private key for the in-guest ssh agent. BuildOnly says the value
-// is for the image build alone, never stored nor delivered to the guest.
+// private key, OpenSSH or PEM, for the in-guest ssh agent. BuildOnly says
+// the value is for the image build alone, never stored nor delivered to the
+// guest.
 type Secret struct {
 	Name      string `json:"name"`
 	Export    bool   `json:"export"` // also a variable in login shells and hvm exec

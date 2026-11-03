@@ -14,9 +14,9 @@ import (
 
 // Ed25519 returns a fresh unencrypted ed25519 key in the OpenSSH format and
 // its public key.
-func Ed25519(t testing.TB) (pem []byte, pub ssh.PublicKey) {
+func Ed25519(t testing.TB) (private []byte, pub ssh.PublicKey) {
 	t.Helper()
-	public, private, err := ed25519.GenerateKey(rand.Reader)
+	public, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatalf("generate ed25519 key: %v", err)
 	}
@@ -24,7 +24,7 @@ func Ed25519(t testing.TB) (pem []byte, pub ssh.PublicKey) {
 	if err != nil {
 		t.Fatalf("encode public key: %v", err)
 	}
-	return marshal(t, private), pub
+	return marshal(t, key), pub
 }
 
 // RSA returns a fresh unencrypted 2048-bit RSA key in the OpenSSH format.

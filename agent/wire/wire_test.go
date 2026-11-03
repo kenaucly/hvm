@@ -113,10 +113,10 @@ func TestSetupCarriesIdentity(t *testing.T) {
 	assert.Equal(t, req, got)
 }
 
-// TestProtocolEightFields pins the fields protocol 8 adds under their JSON
-// names, each left out when zero so that the payloads of protocol 7 are
-// unchanged.
-func TestProtocolEightFields(t *testing.T) {
+// TestProtocolFields pins the fields protocols 8 and 9 added under their
+// JSON names, each left out when zero so that the payloads of the protocol
+// before are unchanged, and the protocol number.
+func TestProtocolFields(t *testing.T) {
 	assert.Equal(t, 9, Protocol)
 	for _, tc := range []struct {
 		v        any
@@ -127,6 +127,12 @@ func TestProtocolEightFields(t *testing.T) {
 		{
 			Secret{Name: "k", Value: []byte("v"), Path: "~/.ssh/id", Owner: "dev", Mode: 0o400},
 			`{"name":"k","export":false,"value":"dg==","path":"~/.ssh/id","owner":"dev","mode":256}`,
+			Secret{Name: "k", Value: []byte("v")},
+			`{"name":"k","export":false,"value":"dg=="}`,
+		},
+		{
+			Secret{Name: "k", Value: []byte("v"), SSHKey: true},
+			`{"name":"k","export":false,"value":"dg==","ssh_key":true}`,
 			Secret{Name: "k", Value: []byte("v")},
 			`{"name":"k","export":false,"value":"dg=="}`,
 		},

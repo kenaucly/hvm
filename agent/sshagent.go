@@ -27,7 +27,8 @@ type LoadedKey struct {
 // key export, so a client can sign with a key, never read it.
 type Keyring struct {
 	// Dir is the directory that holds the socket, made 0700 and owned by
-	// the keys' user while a key is loaded and removed when none is.
+	// the keys' user while a key is loaded and removed when none is. Close
+	// leaves the socket and the directory in place.
 	Dir string
 
 	chown func(path string, uid, gid int) error // nil means os.Lchown
@@ -52,8 +53,11 @@ func (k *Keyring) Socket() string {
 // being served, never touches that ring. With at least one key it then
 // makes sure the socket is up, the directory 0700 and the socket 0600, both
 // owned by uid and gid; with none it closes the listener and removes the
-// socket and the directory. A connection keeps the ring it was accepted
-// with, emptied when a Load replaces it, so it never sees a later set.
+// socket and the directory. With the listener already up, a socket file
+// that is gone or no longer a socket brings it up again, and otherwise the
+// socket and the directory are chowned to uid and gid, so a changed user
+// takes them over. A connection keeps the ring it was accepted with,
+// emptied when a Load replaces it, so it never sees a later set.
 func (k *Keyring) Load(keys []LoadedKey, uid, gid int) error {
 	ring, ok := sshagent.NewKeyring().(sshagent.ExtendedAgent)
 	if !ok {
@@ -70,6 +74,24 @@ func (k *Keyring) Load(keys []LoadedKey, uid, gid int) error {
 		k.swap(ring)
 		return k.down()
 	}
+	if k.listener != nil {
+		fi, err := os.Lstat(k.Socket())
+		if err != nil || fi.Mode()&fs.ModeSocket == 0 {
+			// Removed, or replaced by something else: nobody can reach
+			// the listener, so bind it again.
+			if err := k.closeListener(); err != nil {
+				return fmt.Errorf("ssh agent: %w", err)
+			}
+		} else {
+			chown := k.chownFunc()
+			if err := chown(k.Socket(), uid, gid); err != nil {
+				return fmt.Errorf("ssh agent: %w", err)
+			}
+			if err := chown(k.Dir, uid, gid); err != nil {
+				return fmt.Errorf("ssh agent: %w", err)
+			}
+		}
+	}
 	// The listener's first connection waits for k.mu, so it is served the
 	// new ring, never an empty one.
 	if k.listener == nil {
@@ -81,8 +103,9 @@ func (k *Keyring) Load(keys []LoadedKey, uid, gid int) error {
 	return nil
 }
 
-// Close closes the listener. Connections already accepted are served until
-// their clients close them.
+// Close closes the listener and leaves the socket and the directory in
+// place. Connections already accepted are served until their clients close
+// them.
 func (k *Keyring) Close() error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -106,13 +129,11 @@ func (k *Keyring) swap(ring sshagent.ExtendedAgent) {
 // mode and owner and renames it over Dir/agent.sock, which replaces a stale
 // socket file without following it, then starts accepting. The directory
 // stays root's until the socket is in place, so the user it is chowned to
-// last never owns it while the temporary socket is chmodded and renamed.
+// last never owns it while the temporary socket is chmodded and renamed. A
+// failure removes the temporary socket and, once renamed, Dir/agent.sock, so
+// no socket is left that nobody listens on.
 func (k *Keyring) up(uid, gid int) error {
-	chown := k.chown
-	if chown == nil {
-		// Lchown, since the user may own a directory left from before.
-		chown = os.Lchown
-	}
+	chown := k.chownFunc()
 	if err := os.MkdirAll(k.Dir, 0o700); err != nil {
 		return err
 	}
@@ -139,8 +160,10 @@ func (k *Keyring) up(uid, gid int) error {
 	if err == nil {
 		err = chown(tmp, uid, gid)
 	}
+	renamed := false
 	if err == nil {
 		err = os.Rename(tmp, k.Socket())
+		renamed = err == nil
 	}
 	if err == nil {
 		err = chown(k.Dir, uid, gid)
@@ -148,11 +171,24 @@ func (k *Keyring) up(uid, gid int) error {
 	if err != nil {
 		l.Close()
 		os.Remove(tmp)
+		if renamed {
+			os.Remove(k.Socket())
+		}
 		return err
 	}
 	k.listener = l
 	go k.serve(l)
 	return nil
+}
+
+// chownFunc returns the chown Load and up set owners with.
+func (k *Keyring) chownFunc() func(path string, uid, gid int) error {
+	if k.chown == nil {
+		// Lchown, since the user may own a directory left from before
+		// and put a link in it.
+		return os.Lchown
+	}
+	return k.chown
 }
 
 // down closes the listener and removes the socket and the directory. A

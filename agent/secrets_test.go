@@ -828,6 +828,23 @@ func TestWriteSecretsRefusesBadKey(t *testing.T) {
 	_, err = os.Stat(root)
 	assert.ErrorIs(t, err, os.ErrNotExist, "nothing is written")
 	assert.NoFileExists(t, k.Socket())
+
+	// A refusal after a good flagged set keeps that set's files and keys.
+	ed, pub := sshkeytest.Ed25519(t)
+	require.NoError(t, sw.WriteSecrets("dev", []wire.Secret{{Name: "A", Value: []byte("1")}, {Name: "K", Value: ed, SSHKey: true}}))
+	keys, err := dialAgent(t, k.Socket()).List()
+	require.NoError(t, err)
+	require.Len(t, keys, 1)
+
+	err = sw.WriteSecrets("dev", []wire.Secret{{Name: "A", Value: []byte("1")}, {Name: "K", Value: []byte("x"), SSHKey: true}})
+	assert.EqualError(t, err, "secret K: not an openssh private key")
+	assert.Equal(t, string(ed), readString(t, filepath.Join(root, "secrets", "K")))
+	assert.Equal(t, sockLine(k), readString(t, filepath.Join(root, "env")))
+	keys, err = dialAgent(t, k.Socket()).List()
+	require.NoError(t, err)
+	require.Len(t, keys, 1)
+	assert.Equal(t, "K", keys[0].Comment)
+	assert.Equal(t, pub.Marshal(), keys[0].Marshal())
 }
 
 func TestWriteSecretsKeyWithPath(t *testing.T) {

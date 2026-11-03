@@ -84,6 +84,22 @@ func TestSecretsProfileSocketPrecedence(t *testing.T) {
 			assert.Equal(t, "unset", run(`printf "%s" "${_hvm_sock-unset}"`), "the snippet leaves no _hvm_sock behind")
 		})
 	}
+	// The snippet's variables are exported, so a child process sees both.
+	t.Run("exported to children", func(t *testing.T) {
+		if _, err := exec.LookPath("printenv"); err != nil {
+			t.Skip("needs printenv")
+		}
+		dir := t.TempDir()
+		envPath := filepath.Join(dir, "env")
+		require.NoError(t, os.WriteFile(envPath, []byte(cases[0].env), 0o600))
+		script := filepath.Join(dir, "hvm-secrets.sh")
+		require.NoError(t, os.WriteFile(script, []byte(strings.ReplaceAll(string(image.SecretsProfile), "/run/hvm/env", envPath)), 0o644))
+		cmd := exec.Command("sh", "-c", ". "+script+"; printenv SSH_AUTH_SOCK SSH_AUTH_SOCK_FORWARDED")
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "SSH_AUTH_SOCK=/tmp-fwd/agent.1"}
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, string(out))
+		assert.Equal(t, "/run/hvm/ssh/agent.sock\n/tmp-fwd/agent.1\n", string(out))
+	})
 }
 
 func TestProvisionDockerfileAuthorizesDefaultUser(t *testing.T) {

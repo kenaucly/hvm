@@ -185,9 +185,10 @@ func resolveOne(src spec.Source, dir string, env func(string) string, run Runner
 }
 
 // Check validates names, uniqueness, reserved names, the target fields and
-// their uniqueness, the NUL rule for exported values, that a value flagged
-// ssh_key is an unencrypted openssh private key, and both size limits;
-// the CLI and hvmd both call it.
+// their uniqueness, the NUL rule for exported values, both size limits and
+// that a value flagged ssh_key is an unencrypted private key, OpenSSH or
+// PEM, parsed only when it is within the size limit so an oversized value
+// gets the one error; the CLI and hvmd both call it.
 func Check(list []api.Secret) error {
 	var errs []error
 	seen := map[string]bool{}
@@ -208,13 +209,12 @@ func Check(list []api.Secret) error {
 		if s.Export && bytes.IndexByte(s.Value, 0) >= 0 {
 			errs = append(errs, fmt.Errorf("secret %s: exported value contains a NUL byte", s.Name))
 		}
-		if s.SSHKey {
+		if len(s.Value) > MaxValue {
+			errs = append(errs, fmt.Errorf("secret %s: %d KiB is over the %d KiB limit", s.Name, (len(s.Value)+1023)/1024, MaxValue>>10))
+		} else if s.SSHKey {
 			if _, err := sshkey.ParsePrivate(s.Value); err != nil {
 				errs = append(errs, fmt.Errorf("secret %s: %w", s.Name, err))
 			}
-		}
-		if len(s.Value) > MaxValue {
-			errs = append(errs, fmt.Errorf("secret %s: %d KiB is over the %d KiB limit", s.Name, (len(s.Value)+1023)/1024, MaxValue>>10))
 		}
 		total += len(s.Value)
 	}

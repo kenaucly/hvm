@@ -382,3 +382,109 @@ func TestKeyringClose(t *testing.T) {
 	_, err := net.Dial("unix", k.Socket())
 	assert.Error(t, err)
 }
+
+// failingChown records like chownRecorder and fails the call numbered
+// failOn, counting from one, with boom; zero never fails.
+type failingChown struct {
+	chownRecorder
+	calls, failOn int
+}
+
+func (f *failingChown) chown(path string, uid, gid int) error {
+	f.mu.Lock()
+	f.calls++
+	fail := f.calls == f.failOn
+	f.mu.Unlock()
+	if fail {
+		return errors.New("boom")
+	}
+	return f.chownRecorder.chown(path, uid, gid)
+}
+
+func TestKeyringFailedChownLeavesNoSocket(t *testing.T) {
+	skipWithoutUnixSocket(t)
+	// The third chown is the directory's final one, after the rename.
+	fc := &failingChown{failOn: 3}
+	k := agent.NewKeyring(filepath.Join(t.TempDir(), "ssh"), fc.chown)
+	t.Cleanup(func() { k.Close() })
+	edPEM, _ := sshkeytest.Ed25519(t)
+	keys := []agent.LoadedKey{{Name: "git_ssh_key", Key: parseKey(t, edPEM)}}
+
+	err := k.Load(keys, 2001, 3001)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "boom")
+	_, err = os.Lstat(k.Socket())
+	assert.ErrorIs(t, err, fs.ErrNotExist, "no socket nobody listens on")
+	_, err = os.Lstat(filepath.Join(k.Dir, ".agent.sock.tmp"))
+	assert.ErrorIs(t, err, fs.ErrNotExist, "no temporary socket")
+
+	require.NoError(t, k.Load(keys, 2001, 3001))
+	listed, err := dialAgent(t, k.Socket()).List()
+	require.NoError(t, err)
+	assert.Len(t, listed, 1)
+}
+
+func TestKeyringRemovesLeftoverTmp(t *testing.T) {
+	k, _ := newKeyring(t)
+	tmp := filepath.Join(k.Dir, ".agent.sock.tmp")
+	require.NoError(t, os.MkdirAll(k.Dir, 0o700))
+	require.NoError(t, os.WriteFile(tmp, []byte("left"), 0o600))
+	edPEM, _ := sshkeytest.Ed25519(t)
+
+	require.NoError(t, k.Load([]agent.LoadedKey{{Name: "git_ssh_key", Key: parseKey(t, edPEM)}}, 2001, 3001))
+	_, err := os.Lstat(tmp)
+	assert.ErrorIs(t, err, fs.ErrNotExist)
+	keys, err := dialAgent(t, k.Socket()).List()
+	require.NoError(t, err)
+	assert.Len(t, keys, 1)
+}
+
+func TestKeyringReupsMissingSocket(t *testing.T) {
+	for name, replace := range map[string]func(t *testing.T, sock string){
+		"removed": func(t *testing.T, sock string) {
+			require.NoError(t, os.Remove(sock))
+		},
+		"regular file": func(t *testing.T, sock string) {
+			require.NoError(t, os.Remove(sock))
+			require.NoError(t, os.WriteFile(sock, []byte("not a socket"), 0o600))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			k, _ := newKeyring(t)
+			edPEM, _ := sshkeytest.Ed25519(t)
+			keys := []agent.LoadedKey{{Name: "git_ssh_key", Key: parseKey(t, edPEM)}}
+			require.NoError(t, k.Load(keys, 2001, 3001))
+			replace(t, k.Socket())
+
+			require.NoError(t, k.Load(keys, 2001, 3001))
+			listed, err := dialAgent(t, k.Socket()).List()
+			require.NoError(t, err)
+			require.Len(t, listed, 1)
+			assert.Equal(t, "git_ssh_key", listed[0].Comment)
+		})
+	}
+}
+
+func TestKeyringRechownsOnLoad(t *testing.T) {
+	k, rec := newKeyring(t)
+	edPEM, _ := sshkeytest.Ed25519(t)
+	keys := []agent.LoadedKey{{Name: "git_ssh_key", Key: parseKey(t, edPEM)}}
+	require.NoError(t, k.Load(keys, 2001, 3001))
+	require.NoError(t, k.Load(keys, 2002, 3002))
+
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	require.GreaterOrEqual(t, len(rec.chowns), 2)
+	assert.Equal(t, []pathChown{
+		{path: k.Socket(), uid: 2002, gid: 3002},
+		{path: k.Dir, uid: 2002, gid: 3002},
+	}, rec.chowns[len(rec.chowns)-2:], "the socket then the directory take the new owner")
+	tmp := filepath.Join(k.Dir, ".agent.sock.tmp")
+	var binds int
+	for _, c := range rec.chowns {
+		if c.path == tmp {
+			binds++
+		}
+	}
+	assert.Equal(t, 1, binds, "the socket is not bound again")
+}

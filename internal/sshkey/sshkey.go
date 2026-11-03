@@ -21,9 +21,11 @@ var ErrPassphrase = errors.New("key has a passphrase; decrypt it with a command 
 // ErrNotKey is ParsePrivate's error for anything that is not a private key.
 var ErrNotKey = errors.New("not an openssh private key")
 
-// ParsePrivate parses value as an unencrypted private key, returning the key
-// ssh.ParseRawPrivateKey returns. A key under a passphrase fails with
-// ErrPassphrase and anything else that does not parse with ErrNotKey.
+// ParsePrivate parses value as an unencrypted private key, OpenSSH or PEM,
+// returning the key ssh.ParseRawPrivateKey returns; the error names the
+// OpenSSH form, since that is what ssh-keygen writes. A key under a
+// passphrase fails with ErrPassphrase and anything else that does not parse
+// with ErrNotKey.
 func ParsePrivate(value []byte) (any, error) {
 	key, err := ssh.ParseRawPrivateKey(value)
 	var missing *ssh.PassphraseMissingError

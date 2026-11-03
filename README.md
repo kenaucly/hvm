@@ -528,7 +528,7 @@ A source is `env NAME`, `file PATH`, `command` or `value`. The exit status
 is 1 when a required secret is missing and 0 otherwise. The check is
 whether each source resolves, not whether a value passes the size limits,
 and a `command` source still runs. A secret flagged `ssh_key: true` whose
-value is not an unencrypted OpenSSH private key shows
+value is not an unencrypted private key, OpenSSH or PEM, shows
 `missing: not an openssh private key`, or
 `missing: key has a passphrase; decrypt it with a command source or ssh-keygen -p on a copy`,
 and the exit status is 1, even when the entry is optional.
@@ -578,28 +578,31 @@ point. `optional`, `path`, `owner` and `mode` belong in `hvm.yaml` only;
 `ssh_key: true` gives the workspace an ssh agent of its own:
 
 ```yaml
-  - name: git_ssh_key
+  - name: work_key
     ssh_key: true
     file: ~/.ssh/id_ed25519_work
 ```
 
-The value must be an unencrypted OpenSSH private key. It is loaded into an
-in-memory ssh agent inside the guest, part of the guest agent, at every
-start, resume and delivery, and served on `/run/hvm/ssh/agent.sock`, mode
-0600 in a 0700 directory owned by the default user, which exists exactly
-while a key is loaded; `ssh-add -l` in the guest names the key after its
-secret. The key leaves that agent only as signatures, while the file under
-`/run/hvm/secrets` is readable by the owner as every secret is, so an entry
-that wants only the agent's exposure gives no `path`. The flag belongs in
-`hvm.yaml` only, and combines with `export`, `path`, `owner` and `mode`.
+The value must be an unencrypted private key, OpenSSH or PEM, as ssh-keygen
+writes it. It is loaded into an in-memory ssh agent inside the guest, part
+of the guest agent, at every start, resume and delivery, and served on
+`/run/hvm/ssh/agent.sock`, mode 0600 in a 0700 directory owned by the
+default user, which exists exactly while a key is loaded; `ssh-add -l` in
+the guest names the key after its secret. The key leaves that agent only as
+signatures, while the file under `/run/hvm/secrets` is readable by the
+owner as every secret is, so an entry that wants only the agent's exposure
+gives no `path`. The flag belongs in `hvm.yaml` only, and combines with
+`export`, `path`, `owner` and `mode`.
 
 The in-guest agent wins: while a key is loaded, `/run/hvm/env` exports
 `SSH_AUTH_SOCK` as its socket, so login shells, `hvm exec` and the hooks
 see it, and whatever they start keeps its keys when the laptop sleeps. A
 login with a forwarded agent keeps that socket as
 `SSH_AUTH_SOCK_FORWARDED`, for the rare command that needs a laptop-only
-key: `SSH_AUTH_SOCK=$SSH_AUTH_SOCK_FORWARDED git push`. Without a loaded
-key nothing changes, and a forwarded agent stays `SSH_AUTH_SOCK`. A
+key: `SSH_AUTH_SOCK=$SSH_AUTH_SOCK_FORWARDED git push`. When the
+workspace's key is not the one a host wants, a login has no working key
+under `SSH_AUTH_SOCK` for that host and reaches it the same way. Without a
+loaded key nothing changes, and a forwarded agent stays `SSH_AUTH_SOCK`. A
 non-login shell, `hvm ssh demo -- cmd` among them, keeps the forwarded
 socket sshd gave it, and gets the in-guest one through `bash -l` or by
 sourcing `/run/hvm/env`, as for the exported secrets.
@@ -607,9 +610,9 @@ sourcing `/run/hvm/env`, as for the exported secrets.
 A key under a passphrase is refused, not prompted for: `hvm create`,
 `hvm rebuild`, `hvm secrets` and `hvm apply` fail before sending anything
 with
-`hvm: secret git_ssh_key: key has a passphrase; decrypt it with a command source or ssh-keygen -p on a copy`,
+`hvm: secret work_key: key has a passphrase; decrypt it with a command source or ssh-keygen -p on a copy`,
 and any other value that is not a key with
-`hvm: secret git_ssh_key: not an openssh private key`. Give the entry a
+`hvm: secret work_key: not an openssh private key`. Give the entry a
 `command:` source that prints the decrypted key, or decrypt a copy with
 `ssh-keygen -p -f COPY` and point `file:` at it. `ssh-add -D`, or `ssh-add`
 of another key, in the guest changes the agent until the next start or
@@ -851,10 +854,10 @@ cp -r skills/hvm path/to/project/.claude/skills/hvm   # from a clone, for one pr
   terminal and without a timeout. Hooks and `hvm exec` get no forwarded
   laptop agent, only the in-guest one when a key is flagged `ssh_key`; a
   step that needs a laptop-only key runs through `hvm ssh demo -- CMD`.
-- A secret flagged `ssh_key` must be an unencrypted OpenSSH private key;
-  a key under a passphrase is refused, and certificates are not loaded. A
-  suspended workspace's memory file on the host holds the loaded keys, as
-  it holds the secrets tmpfs.
+- A secret flagged `ssh_key` must be an unencrypted private key, OpenSSH
+  or PEM; a key under a passphrase is refused, and certificates are not
+  loaded. A suspended workspace's memory file on the host holds the loaded
+  keys, as it holds the secrets tmpfs.
 - The in-guest ssh agent's keyring lives in `hvm-agent`'s memory, so after
   an agent crash and its systemd restart the socket is gone until the next
   `hvm start` or an `hvm secrets` delivery with a changed set; a resume

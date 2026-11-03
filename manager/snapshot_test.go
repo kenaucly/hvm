@@ -523,6 +523,8 @@ func TestSnapshotCloneRestoreCarryBuildSecretsDigest(t *testing.T) {
 	assert.Equal(t, want, storeRow(t, f, w.ID).BuildSecretsDigest)
 }
 
+// TestSnapshotCarriesSSHKey pins that a clone and a restore keep the
+// ssh_key flag of the secrets they copy or keep.
 func TestSnapshotCarriesSSHKey(t *testing.T) {
 	f := newFixture(t)
 	key, _ := sshkeytest.Ed25519(t)

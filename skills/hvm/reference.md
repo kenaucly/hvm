@@ -18,7 +18,7 @@ remedy; `hvm inspect NAME` shows `last_error` for a failed start.
 | `apply stopped at STEP; run hvm apply again to continue` (exit 1, 125 when the connection to hvmd was lost) | the `hvm:` line above it is the failed step's own, as its command prints it; fix that, then `hvm apply` again plans from the workspace's state now and carries on |
 | `secret NAME: variable VAR is not set` | the source did not resolve on this machine; set it or fix `hvm.secrets.yaml` |
 | `hvm.secrets.yaml: secret NAME is not declared in hvm.yaml` | declare it under `secrets` or remove the entry |
-| `secret NAME: not an openssh private key` | a secret flagged `ssh_key: true` holds something other than an OpenSSH private key; point its source at the private key, not the `.pub`; `hvm secrets --check` shows it as `missing: not an openssh private key` |
+| `secret NAME: not an openssh private key` | a secret flagged `ssh_key: true` holds something other than a private key, OpenSSH or PEM; point its source at the private key, not the `.pub`; `hvm secrets --check` shows it as `missing: not an openssh private key` |
 | `secret NAME: key has a passphrase; decrypt it with a command source or ssh-keygen -p on a copy` | a flagged key is encrypted and is never prompted for; give the entry a `command:` source that prints the decrypted key, or run `ssh-keygen -p` on a copy and point `file:` at the copy |
 | `secret NAME: not set, skipped` (stderr, no `hvm:`) | an `optional: true` secret did not resolve; the command went on without it |
 | `hvm.yaml: hooks.on_create[1]: command is empty`, `... command is longer than 4096 bytes`, `hooks.on_start: 65 commands is over the limit of 64` | fix the hook list; an unknown hook name is the YAML decoder's `field on_stop not found in type api.Hooks` |
@@ -76,11 +76,12 @@ remedy; `hvm inspect NAME` shows `last_error` for a failed start.
   delivery after the secret or its `path` leaves the set (the agent lists
   the copies in `/var/lib/hvm/paths`; a rebuild loses the list, so a copy
   on the data disk dropped with a rebuild stays until removed by hand).
-  A secret flagged `ssh_key: true` is also loaded into an ssh agent in the
-  guest on `/run/hvm/ssh/agent.sock`, which exists only while a key is
-  loaded; `/run/hvm/env` then exports `SSH_AUTH_SOCK` as that socket, so
-  login shells, `hvm exec` and hooks use it, and a login with a forwarded
-  agent keeps that one as `SSH_AUTH_SOCK_FORWARDED`. A non-login shell,
+  A secret flagged `ssh_key: true`, an unencrypted private key, OpenSSH or
+  PEM, is also loaded into an ssh agent in the guest on
+  `/run/hvm/ssh/agent.sock`, which exists only while a key is loaded;
+  `/run/hvm/env` then exports `SSH_AUTH_SOCK` as that socket, so login
+  shells, `hvm exec` and hooks use it, and a login with a forwarded agent
+  keeps that one as `SSH_AUTH_SOCK_FORWARDED`. A non-login shell,
   `hvm ssh NAME -- cmd` among them, keeps the forwarded socket.
 - Hooks run in the guest through hvmd, not through the CLI: after the
   boot, the data disk mount and the secrets, as `/bin/sh -c CMD`, default

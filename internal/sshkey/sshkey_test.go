@@ -94,35 +94,43 @@ func TestEnsureConcurrentCallsAgree(t *testing.T) {
 }
 
 func TestParsePrivate(t *testing.T) {
-	pem, pub := sshkeytest.Ed25519(t)
-	key, err := sshkey.ParsePrivate(pem)
-	require.NoError(t, err)
-	switch key.(type) {
-	case *ed25519.PrivateKey, ed25519.PrivateKey:
-	default:
-		t.Fatalf("ed25519 key parsed as %T", key)
-	}
-
-	key, err = sshkey.ParsePrivate(sshkeytest.RSA(t))
-	require.NoError(t, err)
-	assert.IsType(t, &rsa.PrivateKey{}, key)
-
-	_, err = sshkey.ParsePrivate(bytes.TrimRight(pem, "\n"))
-	assert.NoError(t, err, "no trailing newline")
-	_, err = sshkey.ParsePrivate(bytes.ReplaceAll(pem, []byte("\n"), []byte("\r\n")))
-	assert.NoError(t, err, "crlf line endings")
-
-	_, err = sshkey.ParsePrivate(sshkeytest.Encrypted(t))
-	assert.True(t, errors.Is(err, sshkey.ErrPassphrase), "%v", err)
-	assert.EqualError(t, err, "key has a passphrase; decrypt it with a command source or ssh-keygen -p on a copy")
-
-	for name, value := range map[string][]byte{
-		"token":       []byte("ghp_token"),
-		"nil":         nil,
-		"public line": ssh.MarshalAuthorizedKey(pub),
-	} {
-		_, err := sshkey.ParsePrivate(value)
-		assert.True(t, errors.Is(err, sshkey.ErrNotKey), "%s: %v", name, err)
-		assert.EqualError(t, err, "not an openssh private key", name)
-	}
+	private, pub := sshkeytest.Ed25519(t)
+	t.Run("ed25519", func(t *testing.T) {
+		key, err := sshkey.ParsePrivate(private)
+		require.NoError(t, err)
+		switch key.(type) {
+		case *ed25519.PrivateKey, ed25519.PrivateKey:
+		default:
+			t.Fatalf("ed25519 key parsed as %T", key)
+		}
+	})
+	t.Run("rsa", func(t *testing.T) {
+		key, err := sshkey.ParsePrivate(sshkeytest.RSA(t))
+		require.NoError(t, err)
+		assert.IsType(t, &rsa.PrivateKey{}, key)
+	})
+	t.Run("no trailing newline", func(t *testing.T) {
+		_, err := sshkey.ParsePrivate(bytes.TrimRight(private, "\n"))
+		assert.NoError(t, err)
+	})
+	t.Run("crlf", func(t *testing.T) {
+		_, err := sshkey.ParsePrivate(bytes.ReplaceAll(private, []byte("\n"), []byte("\r\n")))
+		assert.NoError(t, err)
+	})
+	t.Run("passphrase", func(t *testing.T) {
+		_, err := sshkey.ParsePrivate(sshkeytest.Encrypted(t))
+		assert.True(t, errors.Is(err, sshkey.ErrPassphrase), "%v", err)
+		assert.EqualError(t, err, "key has a passphrase; decrypt it with a command source or ssh-keygen -p on a copy")
+	})
+	t.Run("not a key", func(t *testing.T) {
+		for name, value := range map[string][]byte{
+			"token":       []byte("ghp_token"),
+			"nil":         nil,
+			"public line": ssh.MarshalAuthorizedKey(pub),
+		} {
+			_, err := sshkey.ParsePrivate(value)
+			assert.True(t, errors.Is(err, sshkey.ErrNotKey), "%s: %v", name, err)
+			assert.EqualError(t, err, "not an openssh private key", name)
+		}
+	})
 }

@@ -114,7 +114,7 @@ secrets:
   #   owner: root         # default the image's USER
   #   mode: "0600"        # default 0600
   # - name: git_ssh_key
-  #   ssh_key: true       # loaded into an ssh agent in the guest; must be an unencrypted OpenSSH key
+  #   ssh_key: true       # loaded into an ssh agent in the guest; must be an unencrypted key, OpenSSH or PEM
   #   file: ~/.ssh/id_ed25519_work
   # - name: DEPLOY_KEY
   #   file: ~/.ssh/id_ed25519_deploy

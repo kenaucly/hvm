@@ -415,3 +415,11 @@ func TestReport(t *testing.T) {
 	assert.EqualError(t, got[3].Err, "open "+missing+": no such file or directory")
 	assert.Equal(t, Status{Name: "O", Source: "value", Err: sshkey.ErrNotKey}, got[4])
 }
+
+// TestCheckOversizedKeyReportsSize pins one error for a flagged value over
+// the limit: the size, never a parse error for a value no key is as long as.
+func TestCheckOversizedKeyReportsSize(t *testing.T) {
+	err := Check([]api.Secret{{Name: "K", Value: bytes.Repeat([]byte("x"), MaxValue+1), SSHKey: true}})
+	require.EqualError(t, err, "secret K: 65 KiB is over the 64 KiB limit")
+	assert.NotContains(t, err.Error(), "not an openssh private key")
+}

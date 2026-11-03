@@ -300,6 +300,7 @@ func TestSetSecretsSSHKeyFlagChangeStores(t *testing.T) {
 	assert.True(t, unchanged)
 }
 
+// TestStartCarriesSSHKey pins that a start's Setup carries the ssh_key flag.
 func TestStartCarriesSSHKey(t *testing.T) {
 	f := newFixture(t)
 	f.withAgent(t, guesttest.Mounting(t, wire.Hello{Protocol: wire.Protocol}))
@@ -313,6 +314,8 @@ func TestStartCarriesSSHKey(t *testing.T) {
 	assert.Equal(t, []wire.Secret{{Name: "K", Value: key, SSHKey: true}}, got[len(got)-1].Secrets)
 }
 
+// TestCreateRefusesBadSSHKey pins that a flagged value that is not an
+// unencrypted key refuses the create before any build.
 func TestCreateRefusesBadSSHKey(t *testing.T) {
 	f := newFixture(t)
 	_, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo", Secrets: []api.Secret{{Name: "K", SSHKey: true, Value: []byte("x")}}}, contextTar(t), io.Discard)
@@ -320,6 +323,13 @@ func TestCreateRefusesBadSSHKey(t *testing.T) {
 	assert.ErrorContains(t, err, "secret K: not an openssh private key")
 	_, err = f.st.Get(ctx, 1000, "demo")
 	assert.ErrorIs(t, err, store.ErrNotFound)
+
+	_, err = f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo", Secrets: []api.Secret{{Name: "K", SSHKey: true, Value: sshkeytest.Encrypted(t)}}}, contextTar(t), io.Discard)
+	assert.ErrorIs(t, err, ErrInvalid)
+	assert.ErrorContains(t, err, "secret K: key has a passphrase; decrypt it with a command source or ssh-keygen -p on a copy")
+	_, err = f.st.Get(ctx, 1000, "demo")
+	assert.ErrorIs(t, err, store.ErrNotFound)
+	assert.Equal(t, -1, indexOf(f.r.calls(), "docker buildx build"), "refused before the build")
 }
 
 // A build-only secret in the list is neither stored nor counted: the same

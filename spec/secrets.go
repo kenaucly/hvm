@@ -178,7 +178,8 @@ func (s *Source) UnmarshalYAML(node *yaml.Node) error {
 // Secret is one entry of hvm.yaml's secrets list. Optional skips a source
 // that does not resolve instead of failing; Path is where the guest keeps a
 // copy of the value, owned by Owner with permissions Mode. SSHKey says the
-// value is an unencrypted openssh private key for the in-guest ssh agent.
+// value is an unencrypted private key, OpenSSH or PEM, for the in-guest ssh
+// agent.
 // BuildOnly says only the image build sees the value, never the guest.
 type Secret struct {
 	Name      string `yaml:"name"`

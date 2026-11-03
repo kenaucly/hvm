@@ -94,7 +94,7 @@ secrets:                      # names only, never values
     owner: dev                # default the default user; needs path
     mode: "0600"              # default 0600, 0400 to 0777; needs path
   - name: git_ssh_key
-    ssh_key: true             # loaded into an in-guest ssh agent on /run/hvm/ssh/agent.sock; unencrypted OpenSSH key only
+    ssh_key: true             # loaded into an in-guest ssh agent on /run/hvm/ssh/agent.sock; unencrypted private key, OpenSSH or PEM
 ```
 
 ```yaml
@@ -131,7 +131,7 @@ needs either, a clone with a secret key or a dependency install, in an
 | Process that outlives the exec | `hvm exec NAME -- sh -c 'setsid CMD >/var/log/cmd.log 2>&1 </dev/null &'` (the agent kills the session's process group) or a systemd unit |
 | Reach a guest port | from the host, `curl http://ADDRESS:PORT/` with ADDRESS from `hvm ls` (owner or root only); from a laptop or for loopback-only servers, `hvm forward NAME LOCAL:REMOTE &` then `127.0.0.1:LOCAL` |
 | Copy files in or out | `hvm ssh-config NAME > NAME.ssh` then `rsync -a -e "ssh -F NAME.ssh" ./src/ NAME.default.hvm:src` (trailing slash: contents into `~/src`; rsync in the guest too) or `scp -F NAME.ssh file NAME.default.hvm:/path`; the alias is `NAME.<context>.hvm`, `default` for the local socket, as `hvm ssh-config` prints it; without rsync, `tar c . \| hvm exec NAME -- tar x -C /dst` or `hvm exec NAME -- cat /path > file` |
-| Check secrets resolve | `hvm secrets --check -f hvm.yaml`: NAME SOURCE STATUS, `ok`, `missing: <reason>` or `optional, missing: <reason>`; no values, nothing sent; exit 1 when a required one is missing |
+| Check secrets resolve | `hvm secrets --check -f hvm.yaml`: NAME SOURCE STATUS, `ok`, `missing: <reason>` or `optional, missing: <reason>`; no values, nothing sent; exit 1 when a required one is missing; a flagged `ssh_key` value that is not a key is `missing: <reason>` and exits 1 even when optional |
 | Rotate a secret | `hvm secrets -f hvm.yaml` (running workspaces get it at once and run `on_secrets`; open shells keep old values); the same values print `secrets of NAME unchanged` and deliver and run nothing |
 | Secret a program reads at a fixed path | `path: ~/.ssh/id_ed25519` on the entry, with `owner` and `mode` if needed; the copy rests on disk, unlike `/run/hvm/secrets` |
 | Optional secret | `optional: true` on the entry: an unresolved source prints `secret NAME: not set, skipped` and the secret is left out |

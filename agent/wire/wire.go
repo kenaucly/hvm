@@ -189,8 +189,9 @@ type Identity struct {
 // shells and exec sessions. With Path, an absolute path or one starting
 // with ~/ for Owner's home, the agent also writes a copy there, owned by
 // Owner, "" meaning the Setup's User, with the permission bits Mode, 0
-// meaning 0600. With SSHKey, the value is an unencrypted OpenSSH private
-// key the agent also loads into its ssh agent under the secret's name.
+// meaning 0600. With SSHKey, the value is an unencrypted private key,
+// OpenSSH or PEM, the agent also loads into its ssh agent under the
+// secret's name.
 type Secret struct {
 	Name   string `json:"name"`
 	Export bool   `json:"export"`
