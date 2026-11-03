@@ -1,5 +1,7 @@
 package image
 
+import "testing"
+
 // Debian returns the debian family literal for the image_test package.
 func Debian() Family { return debian }
 
@@ -8,3 +10,11 @@ func RHEL() Family { return rhel }
 
 // SecretsProfile is the profile.d snippet the provisioning layer installs.
 var SecretsProfile = secretsProfile
+
+// SetRemoveAll makes Build remove its secrets directory with fn until t
+// ends.
+func SetRemoveAll(t testing.TB, fn func(string) error) {
+	prev := removeAll
+	removeAll = fn
+	t.Cleanup(func() { removeAll = prev })
+}

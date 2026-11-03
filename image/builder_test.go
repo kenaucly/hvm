@@ -352,6 +352,61 @@ func TestBuildPassesSecretsAndCacheFlags(t *testing.T) {
 		" --secret id=A,src="+filepath.Join(work, "secrets", "A")+" --no-cache /src", f.Calls[0])
 	assert.Equal(t, "docker buildx build --builder default --output type=tar,dest=/o.tar "+filepath.Join(work, "provision"), f.Calls[3])
 	assert.NoDirExists(t, filepath.Join(work, "secrets"))
+
+	f = &run.Fake{Outputs: map[string]string{"docker run --rm --network none --entrypoint cat": osRelease}}
+	work = t.TempDir()
+	req = secretsReq()
+	req.SSH = []string{"B", "default"}
+	req.NoCacheStages = []string{"tokens", "final"}
+	_, _, err = image.DockerBuildx{Run: f, WorkDir: work, Agent: agentFile(t)}.Build(ctx, req)
+	require.NoError(t, err)
+	secrets = filepath.Join(work, "secrets")
+	require.Len(t, f.Calls, 4)
+	assert.Equal(t, "docker buildx build --builder default --load -t t:user -f /src/D"+
+		" --secret id=A,src="+filepath.Join(secrets, "A")+
+		" --secret id=B,src="+filepath.Join(secrets, "B")+
+		" --ssh B="+filepath.Join(secrets, "B")+
+		" --no-cache-filter=tokens --no-cache-filter=final /src", f.Calls[0],
+		"no --ssh default= since no secret is named default, the filters after the ssh flag")
+	assert.Equal(t, "docker buildx build --builder default --output type=tar,dest=/o.tar "+filepath.Join(work, "provision"), f.Calls[3])
+	assert.NoDirExists(t, secrets)
+
+	f = &run.Fake{Outputs: map[string]string{"docker run --rm --network none --entrypoint cat": osRelease}}
+	work = t.TempDir()
+	req.NoCache = true
+	_, _, err = image.DockerBuildx{Run: f, WorkDir: work, Agent: agentFile(t)}.Build(ctx, req)
+	require.NoError(t, err)
+	secrets = filepath.Join(work, "secrets")
+	require.Len(t, f.Calls, 4)
+	assert.Equal(t, "docker buildx build --builder default --load -t t:user -f /src/D"+
+		" --secret id=A,src="+filepath.Join(secrets, "A")+
+		" --secret id=B,src="+filepath.Join(secrets, "B")+
+		" --ssh B="+filepath.Join(secrets, "B")+" --no-cache /src", f.Calls[0],
+		"NoCache wins over the stage filter")
+	assert.Equal(t, "docker buildx build --builder default --output type=tar,dest=/o.tar "+filepath.Join(work, "provision"), f.Calls[3])
+	assert.NoDirExists(t, secrets)
+}
+
+func TestBuildReportsLeftoverSecrets(t *testing.T) {
+	image.SetRemoveAll(t, func(string) error { return errors.New("boom") })
+
+	f := &run.Fake{Outputs: map[string]string{"docker run --rm --network none --entrypoint cat": osRelease}}
+	user, family, err := image.DockerBuildx{Run: f, WorkDir: t.TempDir(), Agent: agentFile(t)}.Build(ctx, secretsReq())
+	require.EqualError(t, err, "build user image: remove build secrets: boom")
+	assert.Empty(t, user)
+	assert.Empty(t, family)
+	require.Len(t, f.Calls, 4)
+	assert.True(t, strings.HasPrefix(f.Calls[3], "docker buildx build --builder default --output "),
+		"the provisioning build still ran")
+
+	f = &run.Fake{
+		Outputs: map[string]string{"docker run --rm --network none --entrypoint cat": osRelease},
+		Fail:    map[string]error{"docker buildx build --builder default --load": errors.New("bang")},
+	}
+	_, _, err = image.DockerBuildx{Run: f, WorkDir: t.TempDir(), Agent: agentFile(t)}.Build(ctx, secretsReq())
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "bang")
+	assert.ErrorContains(t, err, "remove build secrets: boom")
 }
 
 // peekRunner delegates to a run.Fake and, on the first docker buildx build,

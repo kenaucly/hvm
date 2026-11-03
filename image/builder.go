@@ -23,8 +23,10 @@ type BuildRequest struct {
 	HostKeyPub    []byte // its public line
 	AuthorizedKey []byte // the owner's public line, authorized for root and the default user
 
-	Secrets []BuildSecret // passed to the user build as BuildKit secrets
-	NoCache bool          // build the whole user build without the cache
+	Secrets       []BuildSecret // passed to the user build as BuildKit secrets
+	SSH           []string      // names among Secrets also offered to the user build as ssh keys
+	NoCache       bool          // build the whole user build without the cache
+	NoCacheStages []string      // stages the user build reruns without the cache, unless NoCache
 }
 
 // BuildSecret is one secret the user build may mount by Name.
@@ -32,6 +34,10 @@ type BuildSecret struct {
 	Name  string
 	Value []byte
 }
+
+// removeAll removes the build secrets directory after a build; tests swap
+// it to make the removal fail.
+var removeAll = os.RemoveAll
 
 // ErrNoKeys reports a BuildRequest without the three key files.
 var ErrNoKeys = errors.New("ssh keys not set")
@@ -63,10 +69,19 @@ type DockerBuildx struct {
 // "build provisioning layer: <that line>", the runner's error wrapped.
 // The user build alone gets each of Secrets as --secret id=NAME,src=PATH,
 // its value written to a 0600 file under <WorkDir>/secrets for the build's
-// duration, then --no-cache when NoCache is set. A build with NoCache runs
-// every step, the whole build and not a stage, since BuildKit serves a
-// COPY --from of a rerun stage from the cache keyed by the step's
-// definition, so a stage filter would copy a previous build's output.
+// duration, then --ssh NAME=PATH, the same file, for each name of SSH that
+// names one of Secrets, in SSH order, then --no-cache when NoCache is set,
+// else --no-cache-filter=STAGE for each of NoCacheStages in order. The
+// caller passes in NoCacheStages the closure SecretMounts reports, the
+// stages that mount a secret or an ssh key and every stage depending on
+// one of them, since BuildKit serves a COPY --from of a rerun stage from
+// the cache keyed by the step's definition and a filter naming the
+// mounting stage alone would copy a previous build's output.
+// The secrets directory is removed when Build returns; a removal that fails
+// after a build that succeeded fails the build with
+// "build user image: remove build secrets: <error>", since a value left on
+// disk is worse than a lost image, and after a build that failed is joined
+// to the build's error.
 func (b DockerBuildx) Build(ctx context.Context, req BuildRequest) (defaultUser, family string, err error) {
 	if len(req.HostKey) == 0 || len(req.HostKeyPub) == 0 || len(req.AuthorizedKey) == 0 {
 		return "", "", ErrNoKeys
@@ -75,7 +90,18 @@ func (b DockerBuildx) Build(ctx context.Context, req BuildRequest) (defaultUser,
 		return "", "", ErrNoAgent
 	}
 	secretsDir := filepath.Join(b.WorkDir, "secrets")
-	defer os.RemoveAll(secretsDir)
+	defer func() {
+		rerr := removeAll(secretsDir)
+		if rerr == nil {
+			return
+		}
+		if err == nil {
+			defaultUser, family = "", ""
+			err = fmt.Errorf("build user image: remove build secrets: %w", rerr)
+			return
+		}
+		err = errors.Join(err, fmt.Errorf("remove build secrets: %w", rerr))
+	}()
 	if err := writeBuildSecrets(secretsDir, req.Secrets); err != nil {
 		return "", "", err
 	}
@@ -85,8 +111,17 @@ func (b DockerBuildx) Build(ctx context.Context, req BuildRequest) (defaultUser,
 	for _, s := range req.Secrets {
 		args = append(args, "--secret", "id="+s.Name+",src="+filepath.Join(secretsDir, s.Name))
 	}
+	for _, name := range req.SSH {
+		if hasSecret(req.Secrets, name) {
+			args = append(args, "--ssh", name+"="+filepath.Join(secretsDir, name))
+		}
+	}
 	if req.NoCache {
 		args = append(args, "--no-cache")
+	} else {
+		for _, stage := range req.NoCacheStages {
+			args = append(args, "--no-cache-filter="+stage)
+		}
 	}
 	if err := b.Run.Run(ctx, "docker", append(args, req.ContextDir)...); err != nil {
 		return "", "", fmt.Errorf("build user image: %w", err)
@@ -120,6 +155,16 @@ func (b DockerBuildx) Build(ctx context.Context, req BuildRequest) (defaultUser,
 		return "", "", fmt.Errorf("build provisioning layer: %w", err)
 	}
 	return defaultUser, f.Name, nil
+}
+
+// hasSecret reports whether secrets holds one named name.
+func hasSecret(secrets []BuildSecret, name string) bool {
+	for _, s := range secrets {
+		if s.Name == name {
+			return true
+		}
+	}
+	return false
 }
 
 // writeBuildSecrets makes dir with mode 0700, after removing what is there,
