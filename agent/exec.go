@@ -37,17 +37,20 @@ type ExecRunner struct {
 }
 
 // Start runs req.Argv as req.User (root when empty, a uid when all digits)
-// in the directory workDir picks from req.Dir, the configured workdir and
-// the user's home. Its environment is a fixed base, then the entries of
-// EnvDir's env file, then the variables of the secrets' env file, none when
-// it does not exist or when req.User is neither root nor in the file's
-// group, then HVM_HOOK when req.Hook is set, a later entry replacing an
-// earlier one of its name in place. A bare argv[0] is looked up along the
-// PATH of the base and the env file, before the secrets are read, since a
-// secret never names PATH. The command runs in a process group of its own on
-// pipes or, with req.Pty, in a session of its own on a new pty with TERM
-// set last. ctx is not tied to the command: Serve ends it with its own
-// SIGTERM, SIGKILL sequence.
+// in the directory workDir picks from req.Dir, a leading ~/ resolved
+// against the user's home, the configured workdir and the user's home. Its
+// environment is a fixed base, then the entries of EnvDir's env file, then
+// the variables of the secrets' env file, none when it does not exist or
+// when req.User is neither root nor in the file's group, then the entries
+// of req.Env, each value's $NAME expanded against the environment built so
+// far, an unknown name giving "", then HVM_HOOK when req.Hook is set, a
+// later entry replacing an earlier one of its name in place. A bare argv[0]
+// is looked up along the PATH of the base and the env file, before the
+// secrets are read, since a secret never names PATH; a PATH in req.Env
+// reaches the command but not that lookup. The command runs in a process
+// group of its own on pipes or, with req.Pty, in a session of its own on a
+// new pty with TERM set last. ctx is not tied to the command: Serve ends it
+// with its own SIGTERM, SIGKILL sequence.
 func (r ExecRunner) Start(_ context.Context, req wire.ExecRequest) (Process, error) {
 	u, err := lookupUser(req.User)
 	if err != nil {
@@ -63,7 +66,7 @@ func (r ExecRunner) Start(_ context.Context, req wire.ExecRequest) (Process, err
 	}
 
 	fileEnv, configured := readEnvDir(r.EnvDir)
-	dir, err := workDir(req.Dir, resolveHome(configured, u.HomeDir), u.HomeDir)
+	dir, err := workDir(resolveHome(req.Dir, u.HomeDir), resolveHome(configured, u.HomeDir), u.HomeDir)
 	if err != nil {
 		return nil, err
 	}
@@ -94,6 +97,14 @@ func (r ExecRunner) Start(_ context.Context, req wire.ExecRequest) (Process, err
 	}
 	for _, e := range secrets {
 		env = setEnv(env, e)
+	}
+	for _, e := range req.Env {
+		k, v, _ := strings.Cut(e, "=")
+		v = os.Expand(v, func(name string) string {
+			val, _ := getEnv(env, name)
+			return val
+		})
+		env = setEnv(env, k+"="+v)
 	}
 	if req.Hook != "" {
 		env = setEnv(env, "HVM_HOOK="+req.Hook)

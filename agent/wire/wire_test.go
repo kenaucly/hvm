@@ -101,7 +101,7 @@ func TestTypeString(t *testing.T) {
 // TestSetupCarriesIdentity pins a Setup carrying the workspace's identity,
 // hostname and DNS only, under the spec's JSON names and round-trips whole.
 func TestSetupCarriesIdentity(t *testing.T) {
-	assert.Equal(t, 10, Protocol)
+	assert.Equal(t, 11, Protocol)
 	req := Setup{User: "dev", Identity: Identity{Hostname: "demo2", DNS: []string{"1.1.1.1"}}}
 	var buf bytes.Buffer
 	require.NoError(t, NewEncoder(&buf).WriteJSON(TypeSetup, req))
@@ -113,11 +113,11 @@ func TestSetupCarriesIdentity(t *testing.T) {
 	assert.Equal(t, req, got)
 }
 
-// TestProtocolFields pins the fields protocols 8 and 9 added under their
+// TestProtocolFields pins the fields protocols 8 to 11 added under their
 // JSON names, each left out when zero so that the payloads of the protocol
 // before are unchanged, and the protocol number.
 func TestProtocolFields(t *testing.T) {
-	assert.Equal(t, 10, Protocol)
+	assert.Equal(t, 11, Protocol)
 	for _, tc := range []struct {
 		v        any
 		want     string
@@ -143,6 +143,12 @@ func TestProtocolFields(t *testing.T) {
 			ExecRequest{Argv: []string{"id"}},
 			`{"argv":["id"],"user":"","dir":""}`,
 		},
+		{
+			ExecRequest{Argv: []string{"id"}, Env: []string{"A=1"}},
+			`{"argv":["id"],"user":"","dir":"","env":["A=1"]}`,
+			ExecRequest{Argv: []string{"id"}},
+			`{"argv":["id"],"user":"","dir":""}`,
+		},
 	} {
 		b, err := json.Marshal(tc.v)
 		require.NoError(t, err)
@@ -157,7 +163,7 @@ func TestProtocolFields(t *testing.T) {
 // left out when false so that the payloads of protocol 8 are unchanged, and
 // round-trips both through a frame.
 func TestProtocolNineFields(t *testing.T) {
-	assert.Equal(t, 10, Protocol)
+	assert.Equal(t, 11, Protocol)
 	for _, tc := range []struct {
 		v    Secret
 		want string
@@ -280,7 +286,7 @@ func TestFullSecretSetFitsOneFrame(t *testing.T) {
 // payloads of protocol 9 are unchanged, and round-trips them through a
 // frame.
 func TestProtocolTenFields(t *testing.T) {
-	assert.Equal(t, 10, Protocol)
+	assert.Equal(t, 11, Protocol)
 	req := Setup{User: "dev", ImageEnv: []string{"PATH=/opt/bin", `PS1=\$ `}, Env: []string{"A=1", "B=$A"}, Workdir: "~/app"}
 	var buf bytes.Buffer
 	require.NoError(t, NewEncoder(&buf).WriteJSON(TypeSetup, req))

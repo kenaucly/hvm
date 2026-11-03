@@ -439,3 +439,54 @@ func TestExecRunnerUsesEnvDir(t *testing.T) {
 	assert.Equal(t, []string{"PATH", "HOME", "USER", "LANG", "HVM_WORKSPACE"}, envKeys(t, r, wire.ExecRequest{}))
 	assert.Equal(t, homeOrRoot(t)+"\n", run(t, r, wire.ExecRequest{Argv: []string{"sh", "-c", "pwd"}}).stdout)
 }
+
+// TestExecRunnerRequestEnvOrder pins the request's env: after the exported
+// secrets and before HVM_HOOK, an entry replacing one of its name in place,
+// each value expanded against the environment built so far, earlier request
+// entries included, an unknown name giving "".
+func TestExecRunnerRequestEnvOrder(t *testing.T) {
+	envPath, err := exec.LookPath("env")
+	require.NoError(t, err)
+	bin := t.TempDir()
+	require.NoError(t, os.Symlink(envPath, filepath.Join(bin, "env")))
+	secrets := filepath.Join(t.TempDir(), "env")
+	require.NoError(t, os.WriteFile(secrets, []byte(agent.EnvLine("A", []byte("secret"))+agent.EnvLine("S", []byte("1"))), 0o400))
+	r := agent.ExecRunner{Hostname: "ws", EnvDir: envDir(t, "", "A=file", "PATH="+bin), EnvFile: secrets}
+
+	out := run(t, r, wire.ExecRequest{
+		Argv: []string{"env"},
+		Env:  []string{"A=request", "PATH=$HOME/.local/bin:$PATH", "B=$A-$S-$C"},
+		Hook: "on_start",
+	}).stdout
+	var keys []string
+	vars := map[string]string{}
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		k, v, _ := strings.Cut(line, "=")
+		keys = append(keys, k)
+		vars[k] = v
+	}
+	assert.Equal(t, []string{"PATH", "HOME", "USER", "LANG", "HVM_WORKSPACE", "A", "S", "B", "HVM_HOOK"}, keys)
+	assert.Equal(t, "request", vars["A"])
+	assert.Equal(t, current(t).HomeDir+"/.local/bin:"+bin, vars["PATH"])
+	assert.Equal(t, "request-1-", vars["B"])
+	assert.Equal(t, "on_start", vars["HVM_HOOK"])
+}
+
+// TestExecRunnerDirTilde pins a request Dir starting with ~/ resolved
+// against the user's home, a missing one staying an error.
+func TestExecRunnerDirTilde(t *testing.T) {
+	home := current(t).HomeDir
+	if fi, err := os.Stat(home); err != nil || !fi.IsDir() {
+		t.Skip("the user's home is not a directory")
+	}
+	r := agent.ExecRunner{Hostname: "ws", EnvDir: t.TempDir(), EnvFile: filepath.Join(t.TempDir(), "env")}
+	assert.Equal(t, home+"\n", run(t, r, wire.ExecRequest{Argv: []string{"pwd"}, Dir: "~/"}).stdout)
+
+	// The test's own temp directory name is unique, so nothing under the
+	// home bears it.
+	missing := "~/" + filepath.Base(filepath.Dir(t.TempDir())) + "-nope"
+	_, err := r.Start(context.Background(), wire.ExecRequest{Argv: []string{"pwd"}, User: self(t), Dir: missing})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "dir ")
+	assert.Contains(t, err.Error(), "no such file")
+}

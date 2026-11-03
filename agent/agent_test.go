@@ -189,7 +189,7 @@ func serveEnvironment(t *testing.T, ctx context.Context, r agent.Runner, m agent
 	var hello wire.Hello
 	require.NoError(t, f.Unmarshal(&hello))
 	assert.Equal(t, wire.Protocol, hello.Protocol)
-	assert.Equal(t, 10, hello.Protocol)
+	assert.Equal(t, 11, hello.Protocol)
 	assert.Equal(t, "test", hello.Version)
 	return host, enc, dec, done
 }
@@ -404,13 +404,47 @@ func TestServeEmptyArgvIsError(t *testing.T) {
 }
 
 func TestServeRelativeDirIsError(t *testing.T) {
+	for _, dir := range []string{"src", "~", "~dev/src"} {
+		r := newFakeRunner()
+		_, enc, dec, done := session(t, r)
+		sendExec(t, enc, wire.ExecRequest{Argv: []string{"ls"}, Dir: dir})
+
+		expectError(t, dec, fmt.Sprintf("dir must be absolute: %q", dir))
+		assert.NoError(t, waitDone(t, done))
+		assert.False(t, r.wasStarted(), dir)
+	}
+}
+
+// TestServeRefusesBadEnvEntry pins a request env entry without = or with a
+// name that is no variable name refused before anything runs, and a Dir
+// starting with ~/ accepted.
+func TestServeRefusesBadEnvEntry(t *testing.T) {
+	for _, tc := range []struct {
+		env  []string
+		want string
+	}{
+		{[]string{"NOEQ"}, `bad env entry "NOEQ"`},
+		{[]string{"A=1", "1A=x"}, `bad env entry "1A"`},
+		{[]string{"=x"}, `bad env entry ""`},
+	} {
+		r := newFakeRunner()
+		_, enc, dec, done := session(t, r)
+		sendExec(t, enc, wire.ExecRequest{Argv: []string{"id"}, Env: tc.env})
+		expectError(t, dec, tc.want)
+		assert.NoError(t, waitDone(t, done))
+		assert.False(t, r.wasStarted(), tc.env)
+	}
+
 	r := newFakeRunner()
 	_, enc, dec, done := session(t, r)
-	sendExec(t, enc, wire.ExecRequest{Argv: []string{"ls"}, Dir: "src"})
-
-	expectError(t, dec, `dir must be absolute: "src"`)
+	sendExec(t, enc, wire.ExecRequest{Argv: []string{"id"}, Dir: "~/x", Env: []string{"A=$HOME"}})
+	waitStarted(t, r)
+	assert.Equal(t, "~/x", r.req.Dir)
+	assert.Equal(t, []string{"A=$HOME"}, r.req.Env)
+	readCredit(t, dec)
+	r.proc.finish(0)
+	expectExit(t, dec, 0)
 	assert.NoError(t, waitDone(t, done))
-	assert.False(t, r.wasStarted())
 }
 
 func TestServeExecRefusesUnknownHook(t *testing.T) {

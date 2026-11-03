@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -274,13 +275,20 @@ func readRequest(ctx context.Context, dec *wire.Decoder, closeConn func()) (*wir
 	return &f, nil
 }
 
-// checkRequest returns why req cannot be run, or "" when its shape is fine.
+// checkRequest returns why req cannot be run, or "" when its shape is fine:
+// a Dir absolute or starting with ~/, each Env entry NAME=value with NAME a
+// variable name.
 func checkRequest(req wire.ExecRequest) string {
 	if len(req.Argv) == 0 {
 		return "argv must not be empty"
 	}
-	if req.Dir != "" && !filepath.IsAbs(req.Dir) {
+	if req.Dir != "" && !filepath.IsAbs(req.Dir) && !strings.HasPrefix(req.Dir, "~/") {
 		return fmt.Sprintf("dir must be absolute: %q", req.Dir)
+	}
+	for _, e := range req.Env {
+		if k, _, ok := strings.Cut(e, "="); !ok || !validSecretName(k) {
+			return fmt.Sprintf("bad env entry %q", k)
+		}
 	}
 	switch req.Hook {
 	case "", "on_create", "on_start", "on_secrets", "on_data_create":

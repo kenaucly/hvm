@@ -29,9 +29,9 @@ import (
 
 const (
 	// Protocol is the compatibility contract the agent announces in Hello.
-	// 10 adds a Setup's image_env, env and workdir, which an agent of 9
-	// would silently ignore.
-	Protocol = 10
+	// 11 adds an exec request's env and its ~/ dir, which an agent of 10
+	// would silently ignore or refuse.
+	Protocol = 11
 	// Port is the agent's vsock port.
 	Port uint32 = 1024
 	// MaxPayload is the longest payload a Decoder accepts or an Encoder
@@ -137,13 +137,16 @@ type Hello struct {
 }
 
 // ExecRequest asks the agent to run Argv, with no shell, as User in Dir. An
-// empty User means root; an empty Dir means the workdir the last Setup
-// configured when it is a directory, else the user's home, else "/". With
-// Pty the command runs on a pseudo-terminal sized Rows by Cols with TERM set
-// to Term; an empty Term means xterm and a zero size means 24 by 80. Term,
-// Rows and Cols only matter with Pty. Hook, when set, names the hook the
-// command belongs to, on_create, on_start, on_secrets or on_data_create,
-// and becomes HVM_HOOK in its environment; any other name is refused.
+// empty User means root; Dir is absolute or starts with ~/, the user's home;
+// an empty Dir means the workdir the last Setup configured when it is a
+// directory, else the user's home, else "/". With Pty the command runs on a
+// pseudo-terminal sized Rows by Cols with TERM set to Term; an empty Term
+// means xterm and a zero size means 24 by 80. Term, Rows and Cols only
+// matter with Pty. Hook, when set, names the hook the command belongs to,
+// on_create, on_start, on_secrets or on_data_create, and becomes HVM_HOOK
+// in its environment; any other name is refused. The command's environment
+// is the agent's base, then the env file Setup wrote, then the exported
+// secrets, then Env, then HVM_HOOK, then TERM with Pty.
 type ExecRequest struct {
 	Argv []string `json:"argv"`
 	User string   `json:"user"`
@@ -153,6 +156,10 @@ type ExecRequest struct {
 	Rows uint16   `json:"rows,omitempty"`
 	Cols uint16   `json:"cols,omitempty"`
 	Hook string   `json:"hook,omitempty"`
+	// Env is NAME=value entries in order, each name a variable name, whose
+	// $NAME the agent expands against the environment built so far, an
+	// unknown name giving ""; an entry replaces an earlier one of its name.
+	Env []string `json:"env,omitempty"`
 }
 
 // Connect asks the agent to open a raw byte pipe to Port on the guest's
