@@ -436,11 +436,14 @@ func TestResolveDecryptsKey(t *testing.T) {
 	require.Len(t, list, 1)
 	_, err = sshkey.ParsePrivate(list[0].Value)
 	require.NoError(t, err)
-	assert.NotContains(t, string(list[0].Value), "pass")
+	again, _, err := Resolve(dir, []spec.Secret{decl}, nil, fakeEnv(map[string]string{"P": "pass"}), noRunner(t))
+	require.NoError(t, err)
+	assert.Equal(t, list, again, "the same key and passphrase resolve to the same value")
 
 	// A passphrase from a file, and from a value override.
+	// A passphrase file loses one trailing newline, as echo writes it.
 	passFile := filepath.Join(dir, "pass")
-	require.NoError(t, os.WriteFile(passFile, []byte("pass"), 0o600))
+	require.NoError(t, os.WriteFile(passFile, []byte("pass\n"), 0o600))
 	fromFile := decl
 	fromFile.Passphrase = &spec.Source{File: passFile}
 	list, _, err = Resolve(dir, []spec.Secret{fromFile}, nil, fakeEnv(nil), noRunner(t))
@@ -470,6 +473,15 @@ func TestResolveDecryptsKey(t *testing.T) {
 	assert.Equal(t, []string{"K"}, skipped)
 	_, _, err = Resolve(dir, []spec.Secret{optional}, nil, fakeEnv(map[string]string{"P": "wrong"}), noRunner(t))
 	require.EqualError(t, err, "secret K: wrong passphrase")
+
+	// An empty passphrase is refused, from a file as from the environment.
+	empty := decl
+	empty.Passphrase = &spec.Source{File: filepath.Join(dir, "empty")}
+	require.NoError(t, os.WriteFile(empty.Passphrase.File, []byte("\n"), 0o600))
+	_, _, err = Resolve(dir, []spec.Secret{empty}, nil, fakeEnv(nil), noRunner(t))
+	require.EqualError(t, err, "secret K: passphrase: value is empty")
+	_, _, err = Resolve(dir, []spec.Secret{decl}, map[string]spec.Source{"K": {File: keyFile, Passphrase: &spec.Source{Value: ""}}}, fakeEnv(nil), noRunner(t))
+	require.EqualError(t, err, "secret K: passphrase: value is empty")
 
 	// A passphrase over the limit is refused before decrypting.
 	long := strings.Repeat("x", MaxValue+1)

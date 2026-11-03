@@ -314,7 +314,8 @@ func validateSecrets(secrets []Secret) []error {
 }
 
 // resolveFile expands a leading ~ in p to the home directory and resolves a
-// relative result against base. An empty p stays empty.
+// relative result against base, its error prefixed "secret name: ". An
+// empty p stays empty.
 func resolveFile(name, base, p string) (string, error) {
 	if p == "" {
 		return "", nil
@@ -387,7 +388,7 @@ func LoadSecrets(path string) (map[string]Source, error) {
 		}
 		if s.Passphrase != nil {
 			p := *s.Passphrase
-			if p.File, err = resolveFile(name, filepath.Dir(abs), p.File); err != nil {
+			if p.File, err = resolveFile(name+": passphrase", filepath.Dir(abs), p.File); err != nil {
 				errs = append(errs, err)
 				continue
 			}

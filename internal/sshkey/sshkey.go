@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -48,6 +49,12 @@ var ErrWrongPassphrase = errors.New("wrong passphrase")
 // comment. A passphrase that does not decrypt it fails with
 // ErrWrongPassphrase and anything else with ErrNotKey. The passphrase is
 // only read.
+//
+// The output is the same for the same key, passphrase and comment on every
+// call: ssh.MarshalPrivateKey starts the private block with a random check
+// value, which deterministic replaces with one derived from the public key,
+// so an unchanged key is an unchanged secret to hvmd and to the build
+// secrets digest.
 func Decrypt(key, passphrase []byte, comment string) ([]byte, error) {
 	if _, err := ssh.ParseRawPrivateKey(key); err == nil {
 		return key, nil
@@ -60,10 +67,49 @@ func Decrypt(key, passphrase []byte, comment string) ([]byte, error) {
 		return nil, ErrNotKey
 	}
 	block, err := ssh.MarshalPrivateKey(raw, comment)
+	if err == nil {
+		err = deterministic(block)
+	}
 	if err != nil {
 		return nil, ErrNotKey
 	}
 	return pem.EncodeToMemory(block), nil
+}
+
+// opensshMagic starts the body of an OpenSSH private key block.
+const opensshMagic = "openssh-key-v1\x00"
+
+// opensshKey is the openssh-key-v1 layout after opensshMagic.
+type opensshKey struct {
+	CipherName   string
+	KdfName      string
+	KdfOpts      string
+	NumKeys      uint32
+	PubKey       []byte
+	PrivKeyBlock []byte
+	Rest         []byte `ssh:"rest"`
+}
+
+// deterministic replaces the two equal check values that start the
+// unencrypted private block of the OpenSSH block b with the first four
+// bytes of the sha256 of its public key, twice.
+func deterministic(b *pem.Block) error {
+	body, ok := bytes.CutPrefix(b.Bytes, []byte(opensshMagic))
+	if !ok {
+		return ErrNotKey
+	}
+	var k opensshKey
+	if err := ssh.Unmarshal(body, &k); err != nil {
+		return err
+	}
+	if k.CipherName != "none" || len(k.PrivKeyBlock) < 8 {
+		return ErrNotKey
+	}
+	sum := sha256.Sum256(k.PubKey)
+	copy(k.PrivKeyBlock[0:4], sum[:4])
+	copy(k.PrivKeyBlock[4:8], sum[:4])
+	b.Bytes = append([]byte(opensshMagic), ssh.Marshal(&k)...)
+	return nil
 }
 
 // Generate returns a new ed25519 keypair: the private key as OpenSSH PEM

@@ -153,6 +153,15 @@ func TestDecrypt(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, want.PublicKey().Marshal(), got.PublicKey().Marshal())
 
+	// The same key and passphrase give the same bytes on every call, so
+	// an unchanged key is an unchanged secret.
+	again, err := sshkey.Decrypt(encrypted, []byte("pass"), "K")
+	require.NoError(t, err)
+	assert.Equal(t, out, again)
+	other, err := sshkey.Decrypt(sshkeytest.Encrypted(t), []byte("pass"), "K")
+	require.NoError(t, err)
+	assert.NotEqual(t, out, other)
+
 	_, err = sshkey.Decrypt(encrypted, []byte("wrong"), "K")
 	assert.ErrorIs(t, err, sshkey.ErrWrongPassphrase)
 	assert.EqualError(t, err, "wrong passphrase")

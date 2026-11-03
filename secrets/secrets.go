@@ -158,8 +158,9 @@ func source(d spec.Secret, overrides map[string]spec.Source) spec.Source {
 }
 
 // resolveWithPassphrase reads the value src names and, when src has a
-// passphrase, the passphrase, else nil; a passphrase that does not resolve
-// or is over MaxValue fails with an error prefixed "passphrase: ".
+// passphrase, the passphrase, else nil. A passphrase from a file loses one
+// trailing newline, as a command's output does; one that does not resolve,
+// is empty or is over MaxValue fails with an error prefixed "passphrase: ".
 func resolveWithPassphrase(src spec.Source, dir string, env func(string) string, run Runner) (value, passphrase []byte, err error) {
 	value, err = resolveOne(src, dir, env, run)
 	if err != nil || src.Passphrase == nil {
@@ -167,6 +168,12 @@ func resolveWithPassphrase(src spec.Source, dir string, env func(string) string,
 	}
 	if passphrase, err = resolveOne(*src.Passphrase, dir, env, run); err != nil {
 		return nil, nil, fmt.Errorf("passphrase: %w", err)
+	}
+	if src.Passphrase.Kind() == "file" {
+		passphrase = bytes.TrimSuffix(passphrase, []byte("\n"))
+	}
+	if len(passphrase) == 0 {
+		return nil, nil, errors.New("passphrase: value is empty")
 	}
 	if len(passphrase) > MaxValue {
 		return nil, nil, fmt.Errorf("passphrase: value is longer than %d KiB", MaxValue>>10)

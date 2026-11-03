@@ -423,6 +423,17 @@ func TestPassphraseRefusals(t *testing.T) {
 	}
 }
 
+func TestPassphraseFileWithoutHome(t *testing.T) {
+	t.Setenv("HOME", "")
+	_, err := loadErr(t, "name: demo\nsecrets:\n  - {name: K, ssh_key: true, file: /k, passphrase: {file: ~/p}}\n")
+	assert.ErrorContains(t, err, "secret K: passphrase: $HOME is not defined")
+
+	p := filepath.Join(t.TempDir(), "hvm.secrets.yaml")
+	require.NoError(t, os.WriteFile(p, []byte("K: {env: K, passphrase: {file: ~/p}}\n"), 0o600))
+	_, err = LoadSecrets(p)
+	assert.ErrorContains(t, err, "secret K: passphrase: $HOME is not defined")
+}
+
 func TestCheckOverridesPassphrase(t *testing.T) {
 	decls := []Secret{{Name: "K", SSHKey: true}, {Name: "T"}}
 	assert.NoError(t, CheckOverrides(decls, map[string]Source{"K": {Env: "K", Passphrase: &Source{Env: "P"}}}))
