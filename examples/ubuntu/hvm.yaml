@@ -65,8 +65,12 @@ resources:
 # workdir: ~/app
 
 # Commands hvmd runs in the guest, each as /bin/sh -c COMMAND, as the image's
-# USER in the workdir, else its home directory, with no terminal, the env and
-# the exported secrets in the environment and HVM_HOOK set to the hook's name.
+# USER in hooks.workdir, else the workdir, else its home directory, with no
+# terminal, the env, the exported secrets and hooks.env in the environment and
+# HVM_HOOK set to the hook's name. hooks.workdir and hooks.env follow the rules
+# of workdir and env and reach hooks only, never hvm exec or login shells; a
+# hooks.workdir that does not exist fails the command instead of falling back,
+# and a hooks.env value expands against the hook's environment so far.
 # They run once the data disk is mounted and the secrets are written, and
 # their output streams through hvm start or hvm secrets, which return after
 # them. A command that exits other than 0 ends its hook and fails the command
@@ -77,13 +81,17 @@ resources:
 # each; hvm resize or hvm apply applies a change without a build.
 # hooks:
 #   timeout: 10m    # each command; absent means no limit
+#   workdir: /srv   # where every hook command runs; must exist, unlike workdir above
+#   env:            # added after the exported secrets, for hooks only
+#     PATH: $HOME/.local/bin:$PATH  # a tool an earlier hook installed runs by name
 #   on_create:      # once per root disk: the first start after create or rebuild
 #     - curl -fsSL https://github.com/acme/app/raw/main/install-tools | sh
 #   on_data_create: # once per data disk, at the first start after it is made; needs data
 #     - git clone https://github.com/acme/app ~/app
 #   on_start:       # after every boot, after the two above; not on a resume
 #     - ~/app/scripts/warm-cache
-#   on_secrets:     # after hvm secrets delivers to a running workspace
+#   on_secrets:     # after hvm secrets delivers to a running workspace, and at
+#                   # the next start, after the others, when that one failed
 #     - ~/app/scripts/reload-secrets
 
 # The secrets the workspace needs, by name. A name is letters, digits and _,
@@ -133,7 +141,7 @@ secrets:
   #   owner: root         # default the image's USER
   #   mode: "0600"        # default 0600
   # - name: git_ssh_key
-  #   ssh_key: true       # loaded into an ssh agent in the guest; must be an unencrypted key, OpenSSH or PEM
+  #   ssh_key: true       # loaded into an ssh agent in the guest; a private key, OpenSSH or PEM; an encrypted one takes a passphrase in hvm.secrets.yaml
   #   file: ~/.ssh/id_ed25519_work
   # - name: DEPLOY_KEY
   #   file: ~/.ssh/id_ed25519_deploy

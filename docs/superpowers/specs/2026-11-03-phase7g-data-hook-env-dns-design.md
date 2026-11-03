@@ -74,7 +74,10 @@ take and a `--drop-data` rebuild leave it as it is; the last has no `data`
 key and so no such hook. A failed build keeps the flag as it was. A
 snapshot copies the row's flag at take, `Clone` copies the snapshot's to
 the new row, and `Restore` takes the snapshot's with the disks, as it does
-`create_pending`.
+`create_pending`. Amended in 7h: a `--drop-data` rebuild writes the flag
+false in the spec update that removes the disk, so a drop while the hook
+is pending leaves no pending data hook on a workspace without a data
+disk.
 
 `runHooks` runs a pending `on_create`, clears `create_pending`, runs a
 pending `on_data_create`, clears `data_create_pending`, and then, unless
@@ -150,7 +153,11 @@ sends them at every start, boot and resume alike, in the `Setup` that
 carries the mounts, the secrets and the identity. Every pre-existing
 workspace plans `agent outdated` at its next `hvm apply` and is refused at
 start until rebuilt, as 7d defined; the smoke checks' `agent_protocol`
-becomes 10.
+becomes 10. Amended in 7h: hvmd measures this `Setup` as the wire encodes
+it before `hvm secrets`, `hvm create`, `hvm rebuild` or `hvm resize`
+stores secrets or environment and refuses one over the 2 MiB payload with
+`secrets and environment do not fit the setup frame of 2 MiB`, create and
+rebuild after the build, so the README's frame limitation is gone.
 
 ### What the agent does at Setup
 

@@ -82,6 +82,8 @@ func TestExampleCommentedKeysAreValid(t *testing.T) {
 				OnDataCreate: []string{"git clone https://github.com/acme/app ~/app"},
 				OnStart:      []string{"~/app/scripts/warm-cache"},
 				OnSecrets:    []string{"~/app/scripts/reload-secrets"},
+				Env:          map[string]string{"PATH": "$HOME/.local/bin:$PATH"},
+				Workdir:      "/srv",
 			}, w.Hooks)
 			assert.Equal(t, map[string]string{"PATH": "$HOME/.local/bin:$PATH", "POETRY_VIRTUALENVS_IN_PROJECT": "true"}, w.Env)
 			assert.Equal(t, "~/app", w.Workdir)
@@ -92,7 +94,9 @@ func TestExampleCommentedKeysAreValid(t *testing.T) {
 			for name, s := range overrides {
 				kinds[name] = s.Kind()
 			}
-			assert.Equal(t, map[string]string{"GITHUB_TOKEN": "env", "NPMRC": "file", "OPENAI_API_KEY": "command", "SENTRY_DSN": "value"}, kinds)
+			assert.Equal(t, map[string]string{"GITHUB_TOKEN": "env", "NPMRC": "file", "OPENAI_API_KEY": "command", "SENTRY_DSN": "value", "git_ssh_key": "file"}, kinds)
+			require.NotNil(t, overrides["git_ssh_key"].Passphrase)
+			assert.Equal(t, "WORK_KEY_PASS", overrides["git_ssh_key"].Passphrase.Env)
 			require.NoError(t, CheckOverrides(w.Secrets, overrides))
 		})
 	}

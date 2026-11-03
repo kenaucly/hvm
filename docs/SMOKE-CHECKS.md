@@ -465,7 +465,7 @@ never changes. The README is the user manual.
     `ssh-keygen -lf /tmp/hvm-agent-key2.pub` prints, alone.
     `ssh-keygen -q -t ed25519 -N pass -f /tmp/hvm-agent-key3 && sed -i 's|/tmp/hvm-agent-key2$|/tmp/hvm-agent-key3|' hvm.yaml`:
     `GITHUB_TOKEN=x hvm secrets -f hvm.yaml` fails with
-    `hvm: secret git_ssh_key: key has a passphrase; decrypt it with a command source or ssh-keygen -p on a copy`,
+    `hvm: secret git_ssh_key: key has a passphrase; give it as passphrase beside the source, or decrypt a copy with ssh-keygen -p`,
     exit 1, and `GITHUB_TOKEN=x hvm secrets --check -f hvm.yaml` prints
     that text after `missing: ` in the `STATUS` column of `git_ssh_key`,
     exit 1;
@@ -666,3 +666,122 @@ never changes. The README is the user manual.
     prints `nameserver 1.1.1.1` alone;
     `sudo rm /etc/systemd/system/hvmd.service.d/dns.conf && sudo systemctl daemon-reload && sudo systemctl restart hvmd`,
     and `hvm apply --dry-run -f hvm.yaml` plans `secrets: 1 declared` alone.
+97. After `sudo scripts/install.sh`, in `/tmp/hvm-build` with `demo`
+    running as check 96 left it: its YAML's `hooks:` block holds
+    `on_secrets` from check 85, `- test -f /tmp/ok`, and `on_data_create`
+    from check 90, `- date > ~/made`, its top-level `workdir` is the
+    `/nowhere` of check 95 and its `env` the `GREETING: hi $USER` and
+    `PATH` of check 94; every `hvm apply` and `hvm rebuild` below runs with
+    check 89's `GITHUB_TOKEN=hvm-token-7d-rotated` in front of it.
+    `hvm inspect demo` shows `"agent_protocol": 10`; `hvm apply -f hvm.yaml`
+    plans `stop: workspace is running`, `rebuild: agent outdated` and
+    `start` and runs them. Then
+    `sed -i 's|^hooks:$|hooks:\n  workdir: ~/\n  env:\n    HOOK_TAG: tag-$GREETING\n  on_start:\n    - pwd; echo $HOOK_TAG; echo $PATH|' hvm.yaml`,
+    GNU sed turning each `\n` into a line break, and `hvm apply -f hvm.yaml`
+    plans `stop: workspace is running`, `resize: hooks`,
+    `secrets: 1 declared` and `start`; after `apply: start` it prints
+    `hvm: on_start 1/1: pwd; echo $HOOK_TAG; echo $PATH`, then `/root`,
+    `tag-hi root` and a `PATH` that starts with `/root/.local/bin:`.
+    `hvm inspect demo` shows `"workdir": "~/"` and
+    `"HOOK_TAG": "tag-$GREETING"` under `hooks`, and
+    `hvm exec demo -- sh -c 'echo ${HOOK_TAG-unset}'` prints `unset`, the
+    hook environment reaching hooks only.
+98. `sed -i 's|^  workdir: ~/$|  workdir: /nowhere|' hvm.yaml`, then
+    `hvm apply -f hvm.yaml` plans `stop: workspace is running`,
+    `resize: hooks`, `secrets: 1 declared` and `start`; after the
+    `on_start` marker the start fails with
+    `hvm: on_start 1/1: guest unreachable: dir /nowhere: stat /nowhere: no such file or directory`,
+    then `hvm: apply stopped at start; run hvm apply again to continue`,
+    exit 1, where the top-level `workdir: /nowhere` falls back to the
+    home; `hvm ls` shows `demo running`.
+    `sed -i 's|^  workdir: /nowhere$|  workdir: ~/|' hvm.yaml` and
+    `hvm apply -f hvm.yaml` plans the same four steps and prints `/root`
+    after the marker again.
+99. `rm -f /tmp/hvm-pass-key* && ssh-keygen -q -t ed25519 -N secret -f /tmp/hvm-pass-key -C pass`,
+    `sed -i 's|^hooks:$|  - name: pass_key\n    ssh_key: true\nhooks:|' hvm.yaml`,
+    which ends the `secrets` list with it, and
+    `printf 'pass_key:\n  file: /tmp/hvm-pass-key\n  passphrase:\n    env: HVM_PASS\n' >> hvm.secrets.yaml`.
+    `GITHUB_TOKEN=hvm-token-7d-rotated HVM_PASS=secret hvm secrets --check -f hvm.yaml`
+    prints the `pass_key` row with SOURCE
+    `file /tmp/hvm-pass-key + passphrase env HVM_PASS` and STATUS `ok`,
+    exit 0, and the same command piped to `grep -cw secret` prints `0`;
+    with `HVM_PASS=wrong` the row's STATUS is `missing: wrong passphrase`,
+    exit 1, and
+    `GITHUB_TOKEN=hvm-token-7d-rotated HVM_PASS=wrong hvm secrets -f hvm.yaml`
+    fails with `hvm: secret pass_key: wrong passphrase`, exit 1.
+    `hvm exec demo -- touch /tmp/ok`, for check 85's `on_secrets`, then
+    `GITHUB_TOKEN=hvm-token-7d-rotated HVM_PASS=secret hvm apply -f hvm.yaml`
+    plans `secrets: 2 declared` alone and prints
+    `hvm: on_secrets 1/1: test -f /tmp/ok`, `secrets of demo updated` and
+    `delivered`; `hvm exec demo -- ssh-add -l` lists one `ED25519` key
+    named `pass_key` with the fingerprint
+    `ssh-keygen -lf /tmp/hvm-pass-key.pub` prints, and
+    `GITHUB_TOKEN=hvm-token-7d-rotated HVM_PASS=secret hvm secrets -f hvm.yaml`
+    prints `secrets of demo unchanged`, the decrypted key being the same
+    bytes as before. From here on `HVM_PASS=secret` goes in front of every
+    `hvm apply`, `hvm rebuild` and `hvm secrets` with check 89's token,
+    both implied.
+100. `cp hvm.yaml /tmp/hvm-keep.yaml && cp hvm.secrets.yaml /tmp/hvm-keep.secrets.yaml`,
+    outside the build context, then
+    `sed -i '/^  - name: pass_key$/,/^    ssh_key: true$/d; s|^    export: true$|    build_only: true|' hvm.yaml`,
+    which drops `pass_key` and makes `GITHUB_TOKEN` build-only, since the
+    Dockerfile mounts it and dropping it would plan
+    `rebuild: build secret changed`, and
+    `sed -i '/^pass_key:$/,$d' hvm.secrets.yaml`. `hvm apply --dry-run -f hvm.yaml`
+    plans `secrets: none declared, 2 stored` alone; `hvm apply -f hvm.yaml`
+    prints `hvm: on_secrets 1/1: test -f /tmp/ok`,
+    `secrets of demo updated` and `delivered`;
+    `hvm exec demo -- sh -c 'ls /run/hvm/secrets 2>/dev/null | wc -l'`
+    prints `0`, `hvm exec demo -- sh -c 'echo ${GITHUB_TOKEN-unset}'`
+    prints `unset`, `hvm exec demo -- ssh-add -l` exits 2 and
+    `hvm inspect demo` shows `"secrets": []`; a second
+    `hvm apply -f hvm.yaml` plans `no changes for demo`.
+    `cp /tmp/hvm-keep.yaml hvm.yaml && cp /tmp/hvm-keep.secrets.yaml hvm.secrets.yaml`,
+    and `hvm apply -f hvm.yaml` plans `secrets: 2 declared` alone, prints
+    the marker, `secrets of demo updated` and `delivered`, and
+    `hvm exec demo -- ssh-add -l` lists `pass_key` again.
+101. `sed -i 's|^    - test -f /tmp/ok$|    - false|' hvm.yaml`, then
+    `hvm apply -f hvm.yaml` plans `stop: workspace is running`,
+    `resize: hooks`, `secrets: 2 declared` and `start`, the secrets step
+    printing `secrets of demo unchanged` and the start running no
+    `on_secrets`.
+    `rm -f /tmp/hvm-pass-key* && ssh-keygen -q -t ed25519 -N secret -f /tmp/hvm-pass-key -C pass`
+    rotates the key; `hvm secrets -f hvm.yaml` prints
+    `hvm: on_secrets 1/1: false` and fails with
+    `hvm: on_secrets 1/1 failed: exit status 1; secrets delivered`, exit
+    1. `hvm stop demo`, then `hvm secrets -f hvm.yaml` prints
+    `secrets of demo updated` without `delivered`, the set unchanged but
+    its hook still owed, and `hvm start demo` prints the `on_start` marker
+    and its output, then `hvm: on_secrets 1/1: false`, and fails with
+    `hvm: on_secrets 1/1 failed: exit status 1; workspace is running`,
+    exit 1, `hvm ls` showing `demo running`.
+    `sed -i 's|^    - false$|    - true|' hvm.yaml`, then
+    `hvm apply -f hvm.yaml` plans `stop: workspace is running`,
+    `resize: hooks`, `secrets: 2 declared` and `start`, the secrets step
+    printing `secrets of demo updated`, and the start prints
+    `hvm: on_secrets 1/1: true` after the `on_start` marker and its
+    output, then `applied demo`; `hvm secrets -f hvm.yaml` then prints
+    `secrets of demo unchanged`, the start having cleared the record.
+102. `cp hvm.yaml nodata.yaml && sed -i '/^data:$/{N;d}; /^  on_data_create:$/{N;d}' nodata.yaml`,
+    a YAML without `data` and the hook, packed into `hvm.yaml`'s build
+    context and the other way round, as check 92 notes.
+    `hvm apply --drop-data --no-start -f nodata.yaml` plans
+    `stop: workspace is running` and `rebuild: build context changed` and
+    runs them; `hvm inspect demo` shows `"data_mount": ""` and
+    `"data_create_pending": false`. `hvm apply --no-start -f hvm.yaml`
+    plans `rebuild: build context changed` alone, making a fresh data
+    disk, and `hvm inspect demo` shows `"data_create_pending": true`;
+    `hvm apply --drop-data --no-start -f nodata.yaml` plans
+    `rebuild: build context changed` alone, and `hvm inspect demo` shows
+    `"data_create_pending": false`, the dropped disk taking its pending
+    hook with it. `hvm apply -f hvm.yaml` plans
+    `rebuild: build context changed` and `start`, prints
+    `hvm: on_data_create 1/1: date > ~/made` after `apply: start`, and
+    `hvm inspect demo` shows `"data_create_pending": false`.
+103. `hvm exec --workdir '~/' demo -- pwd` prints `/root`, the quotes
+    keeping the local shell from expanding the `~`, and
+    `hvm exec --workdir '~/nope' demo -- pwd` fails with
+    `hvm: dir /root/nope: stat /root/nope: no such file or directory`,
+    exit 125.
+104. `hvm inspect demo` shows `"agent_protocol": 11`, recorded by the
+    rebuild check 97's first apply made and by every rebuild since.

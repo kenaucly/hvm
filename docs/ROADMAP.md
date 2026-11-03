@@ -29,6 +29,7 @@ checks it cites by number are in `docs/SMOKE-CHECKS.md`.
 | 7e | In-guest ssh agent: a secret flagged `ssh_key` is loaded into an agent inside `hvm-agent` on `/run/hvm/ssh/agent.sock`, protocol 9, the forwarded agent kept as `SSH_AUTH_SOCK_FORWARDED` | Done 2026-11-02 |
 | 7d | Consolidation after 7c and 7e: stage-closure cache filter, ssh mounts, build-only secrets, hook timeout, redelivery after a failed hook, orphan data disk, agent protocol on the row, --check without hvmd, 130 through a context, the 7e review leftovers | Done 2026-11-03 |
 | 7g | Data-disk hook `on_data_create`, the image's `ENV` and `WORKDIR` and the `env` and `workdir` keys for hooks, `hvm exec` and login shells, protocol 10, hvmd's `--default-dns` | Done 2026-11-03 |
+| 7h | Consolidation after 7g: `hooks.env` and `hooks.workdir` over protocol 11, a `passphrase` for an `ssh_key` secret decrypted on the laptop, a secrets step that clears a set the YAML dropped, `on_secrets` at a start for a pending delivery, the setup frame measured by hvmd, the 7d and 7g review minors | Done 2026-11-03 |
 | 7f | hvm validate, hvm init, presets and a Dockerfile lint; the laptop's agent relayed into hvm exec and hooks; one lock across every hvm apply step | Not started |
 | 5 | Later: egress policies, `devcontainer.json`, prebuilt bases, multi-host | Not started |
 
@@ -648,7 +649,9 @@ replaced it, so it never signs with a dropped key or sees a later set.
 Deferred to later:
 
 - A relayed laptop agent into `hvm exec` and hooks. See 7f below.
-- A passphrase, or a `passphrase:` secret, for an encrypted key.
+- A passphrase, or a `passphrase:` secret, for an encrypted key. Done in
+  7h as a `passphrase` source beside the key's, resolved and used on the
+  laptop; see 7h below.
 - Ssh certificates; key lifetimes and confirmation; an agent socket the
   user chooses.
 - Feeding 7d's ssh mounts from this keyring rather than from the secret's
@@ -794,7 +797,8 @@ Deferred to later:
 - A secrets step when the runtime list becomes empty: a YAML whose
   secrets are all `build_only`, or that drops its last secret, plans none,
   so the stored rows stay until a rebuild or `hvm secrets`. A 7f
-  candidate.
+  candidate. Done in 7h: the plan's `secrets: none declared, N stored`
+  step clears them.
 - A cache for the steps that mount a secret; feeding the ssh mounts from
   the in-guest keyring rather than from the secret's value, since the
   build runs on the host.
@@ -817,6 +821,10 @@ Deferred from the 7d final review, all judged minor:
 - The plan runs the `secrets` step before `start` on a stopped workspace,
   so a fixed `on_secrets` runs at the second apply, the pending flag making
   that apply correct.
+
+7h closed all five: a start runs `on_secrets` for a set flag, which settles
+the first, third and fifth; a refused delivery records the protocol; and
+`AgentProtocol` is a `*int`. See 7h below.
 
 ### 7g: data-disk hook, image environment, host DNS default
 
@@ -872,11 +880,105 @@ Deferred to later:
 - `WORKDIR` for `hvm ssh`, which lands in the home directory as any ssh
   login does, since a `profile.d` `cd` would surprise editors and tools
   that run commands over ssh.
-- `env` or `workdir` per hook.
+- `env` or `workdir` per hook. Closed in part by 7h: `hooks.env` and
+  `hooks.workdir` apply to every hook command, while a per-hook form stays
+  out.
 - A per-user secrets file under `~/.config/hvm/secrets/`, a candidate for
   7f's CLI work.
 - `dns: host`: the host's resolver is often a loopback stub the guest
   cannot reach, and `--default-dns` covers the corporate case.
+
+### 7h: consolidation after 7g
+
+Done; spec at
+`docs/superpowers/specs/2026-11-03-phase7h-consolidation-design.md`, plan
+at `docs/superpowers/plans/2026-11-03-phase7h-consolidation.md`. Closes
+what the 7a to 7g reviews parked and the small deferrals the roadmap
+carried, before 7f opens new CLI surface. `hooks.env` and `hooks.workdir`
+give every hook command variables and a working directory of their own,
+under the rules of `env` and `workdir`, carried in the `hooks` JSON column
+with no migration: protocol 11 adds `env` to the exec request, which
+`runHook` fills from `hooks.env` in name order beside `dir` from
+`hooks.workdir`; the agent resolves a leading `~/` in `dir`, for
+`hvm exec --workdir` too, fails a command whose `dir` is not a directory,
+applies the entries after the exported secrets and before `HVM_HOOK`, each
+value expanded against the environment so far, and looks a bare command up
+along the `PATH` that results. A `passphrase` source beside an `ssh_key`
+secret's, of the same four kinds, is resolved on the laptop and decrypts
+the key there through `sshkey.Decrypt`, which re-encodes it as an
+unencrypted OpenSSH key, so hvmd, the store and the agent change nothing;
+`hvm secrets --check` prints `file PATH + passphrase env NAME` and
+`missing: wrong passphrase`. `hvm apply` plans
+`secrets: none declared, N stored` when the YAML declares no runtime
+secret and the workspace stores N, or `none declared, delivery pending`
+after such a clear failed, and the step sends the empty list, which clears
+the guest's secrets. `secrets_pending` means a delivery whose `on_secrets`
+has still to succeed: a start whose other hooks succeeded runs
+`on_secrets` for a set flag, on a boot or a resume, and clears it. Every
+workspace plans `rebuild: agent outdated` once for protocol 11 (smoke
+checks 97 to 104).
+
+What each review minor became:
+
+- The 7d final review's five, listed at the end of the 7d section: the
+  rebuild that left `secrets_pending`, the plan that ran a fixed
+  `on_secrets` only at the second apply and the `updated` a stopped
+  workspace prints for an equal set are settled by the start running
+  `on_secrets` for a set flag, the last now documented as meaning the next
+  start runs it; a delivery refused by an old agent records the agent's
+  protocol as a refused start does; `store.SpecUpdate.AgentProtocol` is a
+  `*int`, nil leaving the column.
+- A `--drop-data` rebuild writes `data_create_pending` false in the update
+  that removes the disk, so `hvm inspect` never shows a pending data hook
+  on a workspace without a data disk.
+- The setup frame limit, a known limitation since 7g, became a check:
+  hvmd encodes the `Setup` a start would send before `hvm secrets`,
+  `hvm create`, `hvm rebuild` or `hvm resize` stores secrets or
+  environment and refuses one over 2 MiB with
+  `secrets and environment do not fit the setup frame of 2 MiB`, create
+  and rebuild after the build. The spec's arithmetic pin gave way to a
+  boundary test of that check, since nothing bounds the number of secrets
+  and JSON escaping can make a path or a value up to six times its
+  length.
+- `hvmLineRE` captures `([^\r\n]*)` with `\r?` before its anchor and
+  `hvmLine` falls back to the full text on an empty capture;
+  `storage.WriteFile` has tests for a stale `.tmp` and a directory at its
+  path; the doc comments 7g left over 80 columns are reflowed.
+
+Decided during implementation: the agent refuses a malformed request
+`env` entry with the bare `bad env entry "X"`, as it refuses a relative
+`dir`; the bare command lookup runs after the request's entries, so a
+`hooks.env` `PATH` reaches it; `sshkey.Decrypt` replaces the two random
+check values of the OpenSSH block with bytes of the public key's sha256,
+so the same key and passphrase give the same bytes and a rerun reports
+`unchanged` rather than a new secret or `build secret changed`; a
+passphrase read from a `file` loses one trailing newline and an empty one
+is refused; the empty secrets step also plans
+`none declared, delivery pending`, so a clear whose delivery or
+`on_secrets` failed is retried; and the message for an encrypted key
+without a passphrase became
+`key has a passphrase; give it as passphrase beside the source, or decrypt a copy with ssh-keygen -p`.
+
+Amended: the 7a spec on `hooks.env`, `hooks.workdir` and `on_secrets` at
+a start; the 7b spec on the empty secrets step; the 7d spec on the flag's
+rule, the recorded protocol and the pointer; the 7e spec on the
+passphrase; the 7g spec on `--drop-data` and the frame check; and the 7h
+spec itself on the `bad env entry` text, the deterministic re-encoding,
+the second reason of the empty secrets step and the frame check that
+replaced the arithmetic pin.
+
+Deferred to later:
+
+- A per-user secrets file under `~/.config/hvm/secrets/` and `WORKDIR` for
+  `hvm ssh`, as 7g left them.
+- A per-hook `env` or `workdir`, and an `--env` flag on `hvm exec`.
+- A passphrase prompt, or a passphrase kept by hvmd.
+- 7f: `hvm validate`, `hvm init`, presets, a Dockerfile lint, the laptop's
+  agent relayed into `hvm exec` and hooks, one lock across every
+  `hvm apply` step. See 7f below.
+- `hvm cp`, persisted paths, the Windows context client, the OpenAPI
+  document, a cache for build steps that mount a secret, ssh mounts fed
+  from the in-guest keyring.
 
 ### 7f: validate, init, presets and lint
 
@@ -891,7 +993,7 @@ and the items 7e moved out:
 - One lock held across every `hvm apply` step, which needs a lease or an
   apply route in hvmd.
 - The minors deferred from the 7d final review, listed at the end of the
-  7d section above.
+  7d section above. Done in 7h.
 
 It waits because none of it closes a gap in what shipped: 7e gave
 `hvm exec` and hooks the workspace's own keys, so a relay would add only

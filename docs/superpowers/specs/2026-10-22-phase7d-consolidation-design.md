@@ -142,6 +142,12 @@ mounts.Stages`, `SSH: mounts.SSH`, and computes the digest over `IDs` and
   hook run again and the CLI prints the lines of a change. A start does not
   clear it, since `Setup` writes the secrets but runs no `on_secrets`. The
   flag is not copied to snapshots. `api.Workspace` does not carry it.
+  Amended in 7h: the flag means a delivery whose `on_secrets` has still to
+  succeed, and a start whose other hooks succeeded runs `on_secrets` for a
+  set flag, on a boot or a resume, and clears it, so a rebuild, which
+  leaves the flag, is followed by one run of the hook at its start, a
+  fixed `on_secrets` runs at the first apply's start and `updated` for an
+  equal set on a stopped workspace means the next start runs it.
 
 ## Hooks (`spec`, `api`, `manager`)
 
@@ -185,7 +191,11 @@ build; a failed build leaves the old value. `TakeSnapshot`, `Clone` and
 when the probe returns a `*guest.ProtocolError`, the row's `AgentProtocol`
 is set to its `Protocol` before the error is returned. `api.Workspace` gains
 `AgentProtocol int` with the tag `agent_protocol`, so `hvm inspect` shows
-it; `api.Snapshot` does not.
+it; `api.Snapshot` does not. Amended in 7h: `store.SpecUpdate.AgentProtocol`
+is a `*int`, nil leaving the column and a pointer writing it, zero
+included, and `SetSecrets` records the protocol of an agent that refuses a
+delivery as `Start` does, so the next plan gives `rebuild: agent outdated`
+without a stop and a refused start.
 
 `Plan` gains the reason `agent outdated` after `image unknown` and before
 `build context changed`: `case w.AgentProtocol != 0 && w.AgentProtocol !=

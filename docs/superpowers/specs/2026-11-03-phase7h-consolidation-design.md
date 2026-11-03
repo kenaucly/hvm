@@ -39,6 +39,14 @@ The hook environment rides on a bump to protocol 11.
   total 1 MiB, 1.4 MiB as base64 in JSON, the YAML's `env` at most 64
   entries of 4096 bytes, the image's `ENV` at most 64 KiB. A test pins the
   arithmetic in place of a check in hvmd, and the README limitation goes.
+  Amended in 7h: the premise was wrong, since nothing bounds the number of
+  secrets and JSON escaping can make a path or an env value up to six times
+  its length, so hvmd measures the `Setup` as the wire encodes it before
+  `hvm secrets`, `hvm create`, `hvm rebuild` or `hvm resize` stores secrets
+  or environment and refuses one over the bound with
+  `invalid request: secrets and environment do not fit the setup frame of 2 MiB`,
+  create and rebuild after the build, the README limitation giving way to
+  that error.
 - Out, by choice: a per-user secrets file under `~/.config/hvm/secrets/`
   and `WORKDIR` for `hvm ssh`, both as the 7g spec left them; the
   Dockerfile's second read on `hvm apply`, which is the pack streaming the
@@ -97,7 +105,9 @@ name giving `""` and `~` kept; an entry without `=` or with a name that is
 not a shell variable name is refused with `exec: bad env entry NAME`
 before anything runs, as hvmd never sends one. A bare `argv[0]` is looked
 up along the `PATH` that results, so `PATH: $HOME/.local/bin:$PATH` in
-`hooks.env` finds a tool a hook installed.
+`hooks.env` finds a tool a hook installed. Amended in 7h: the refusal is
+the agent's bare `bad env entry "X"`, as its `dir must be absolute: "x"`
+is, without an `exec:` or `bad exec request:` prefix.
 
 ## Key passphrase (`spec`, `secrets`, `internal/sshkey`, `cmd/hvm`)
 
@@ -136,7 +146,13 @@ source string or `""`, and `Err` is the passphrase's resolve error
 prefixed `passphrase: ` or `ErrWrongPassphrase`. `hvm secrets --check`
 prints the SOURCE column as `file /home/me/.ssh/id_ed25519 + passphrase
 env ID_ED25519_PASS` and the STATUS column `wrong passphrase` for the
-mismatch, never a value.
+mismatch, never a value. Amended in 7h: the re-encoding is deterministic,
+the two random check values of the OpenSSH block replaced with the first
+four bytes of the public key's sha256, so the same key and passphrase give
+the same bytes, `hvm secrets` reports `unchanged` and `hvm apply` plans no
+`build secret changed` for a mounted key; a passphrase read from a `file`
+loses one trailing newline and an empty one is refused as
+`passphrase: value is empty`.
 
 ## Empty secrets step (`manager`, `cmd/hvm`)
 
@@ -150,7 +166,10 @@ workspace's delivery carries no secrets: the agent removes the files under
 does for a dropped secret today, and `on_secrets` runs. `hvm secrets` by
 hand with a YAML that declares none does the same, printing `secrets of
 demo updated`; with nothing stored it prints `unchanged`. `hvm inspect`
-then lists no secrets.
+then lists no secrets. Amended in 7h: with N zero the step is still
+planned, as `none declared, delivery pending`, when the row's
+`secrets_pending` flag is set, so a clear whose delivery or `on_secrets`
+failed is retried by the next apply.
 
 ## The pending secrets flag (`manager`, `store`)
 
@@ -188,7 +207,10 @@ a refused start first.
   names, `image_env` of `image.MaxImageEnv` bytes, a workdir of
   `MaxWorkdir` bytes, and secrets totalling `secrets.MaxTotal` bytes under
   `MaxSecretName` names with paths, encoded as the wire encodes it, is
-  under `wire.MaxPayload`. The README's known limitation goes.
+  under `wire.MaxPayload`. The README's known limitation goes. Amended in
+  7h: the test became a boundary test of `checkSetupFrame`, the check hvmd
+  makes in `SetSecrets`, `Create`, `Rebuild` and `Resize`, as the
+  amendment of "Decisions carried in" says.
 - `storage.WriteFile` gets two tests: a stale `<rel>.tmp` is replaced and
   the file written; a directory at `rel` fails with the rename's error and
   leaves no `.tmp`. Its doc comment says both.
@@ -202,7 +224,7 @@ a refused start first.
 |---|---|---|
 | CLI, hvmd | `hooks.env` or `hooks.workdir` breaks the `env` or `workdir` rules | the top-level error with the `hooks.` prefix, exit 1, nothing sent |
 | agent | a hook's `Dir` is not a directory | the exec is refused; the hook fails with the guest error carrying `dir X: <error>`, pending flag kept |
-| agent | a request `Env` entry without `=` or with a bad name | refused as `exec: bad env entry NAME`; hvmd never sends one |
+| agent | a request `Env` entry without `=` or with a bad name | refused as `exec: bad env entry NAME`; hvmd never sends one. Amended in 7h: the text is `bad env entry "X"` |
 | CLI | `passphrase` on a secret without `ssh_key`, nested, or with two kinds | `secrets[i].passphrase: ...`, exit 1, nothing sent |
 | CLI | the passphrase's source does not resolve | `secret NAME: passphrase: <error>`; an optional secret is skipped |
 | CLI | wrong passphrase | `secret NAME: wrong passphrase`; `--check` shows it as the status |
