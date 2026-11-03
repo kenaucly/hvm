@@ -53,9 +53,12 @@ iterate with `hvm exec`; after editing `hvm.yaml` or the Dockerfile, run
    reruns `on_create` from its first command. The hooks run in the order
    `on_create`, `on_data_create`, `on_start`; a failed `on_data_create`
    prints `hvm: on_data_create 1/2 failed: ...` and keeps
-   `data_create_pending`, and the next `hvm apply` plans
-   `stop: on_data_create pending` and `start`, or `on_create pending` when
-   both are pending.
+   `data_create_pending`. With the fix outside `hvm.yaml`, the next
+   `hvm apply` plans `stop: on_data_create pending`, or `on_create pending`
+   when both are pending, then `secrets: N declared` when the YAML declares
+   secrets, and `start`; with the fix in the hook itself it plans
+   `stop: workspace is running`, `resize: hooks`, the secrets step and
+   `start`. Either start reruns the hook from its first command.
 4. `hvm exec [--user U] [--workdir D] NAME -- CMD ARGS...`: one command, no
    terminal, stdin forwarded, exit code is the command's. `--` is required.
    Without `--workdir` it starts in the `workdir` of `hvm.yaml`, else the
@@ -212,8 +215,10 @@ Error messages and remedies are in [reference.md](reference.md).
   every user in the guest and `hvm inspect` prints it. A secret never goes
   in `env`; declare it under `secrets` with `export: true`.
 - Writing `~` in an `env` value: it is kept literally; use `$HOME`. A
-  literal `$` cannot be written there at all; set such a variable with
-  `ENV` in the Dockerfile.
+  `$` before a letter, `_`, `{`, a digit or one of `$*#@!?-` expands, the
+  special ones to nothing, so `$$` is not an escape; any other `$` is
+  kept. Set a variable that needs a `$` before a name with `ENV` in the
+  Dockerfile.
 - Adding `on_data_create` to a workspace that already has its data disk
   and expecting it to run: it runs only for a disk hvmd makes.
 - Expecting the secret in a service or in `sh -c 'echo $X'` run by a

@@ -127,6 +127,10 @@ no NUL. The errors: `env.NAME: name must match [A-Za-z_][A-Za-z0-9_]*`,
 `env: 65 entries is over the limit of 64`, `workdir: must be an absolute
 path or start with ~/`. `api.CreateSpec` carries them as `env`, a map, and
 `workdir`; hvmd validates them through `spec` as it does the rest.
+Amended in 7g: a `workdir` is never cleaned but accepted only when it is
+already clean, an absolute path as `filepath.Clean` leaves it, `~/` alone
+naming the home, or `~/` and a clean relative path, so `~/..`, `~//a` and
+`~/.` are refused with the `workdir` error above.
 
 Both are no-build settings. The row stores them as `env`, a JSON object,
 and `workdir`; `SpecUpdate` carries them; `Resize`, which `hvm resize` and the apply step call,
@@ -162,7 +166,13 @@ agent's base for the default user, `PATH` as the agent's constant, `HOME`,
 `USER`, `LANG` and `HVM_WORKSPACE`, then the image's entries, then the
 YAML entries written before it in name order; an unknown name expands to
 "". A `~` in a value is kept as it is, `$HOME` being the way to name the
-home. Image entries are written as they are. `/etc/hvm/workdir` holds the
+home. Image entries are written as they are. Amended in 7g: the agent
+skips, logging one `image env entry skipped` warning each, an image entry
+without `=`, one whose name does not match `[A-Za-z_][A-Za-z0-9_]*`, which
+Docker's `ENV` accepts as in `ENV foo.bar=1`, and one naming `HOME`,
+`USER`, `HVM_WORKSPACE`, `HVM_HOOK`, `SSH_AUTH_SOCK` or
+`SSH_AUTH_SOCK_FORWARDED`; `PATH`, `LANG` and `TERM` stay allowed, as for
+the YAML. `/etc/hvm/workdir` holds the
 `Workdir` and a newline. An empty merged list removes `/etc/hvm/env`, an
 empty `Workdir` removes `/etc/hvm/workdir`, and a write failure fails the
 `Setup` with `env file: <error>` or `workdir file: <error>`, so a start

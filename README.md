@@ -36,9 +36,9 @@ sudo scripts/install.sh             # build, install and (re)start hvmd; re-run 
 requirements, the release archives, daemon flags and per-user quotas, what
 HVM puts on the host, upgrading, uninstalling and troubleshooting. A
 workspace whose `hvm.yaml` names no resolvers gets hvmd's `--default-dns`,
-`1.1.1.1` unless the host's administrator gives another list, written
-without spaces, as `--default-dns 10.0.0.2,10.0.0.3` for a host behind
-corporate resolvers.
+`1.1.1.1` unless the host's administrator gives another comma-separated
+list, as `--default-dns 10.0.0.2,10.0.0.3` for a host behind corporate
+resolvers.
 
 ## Quick start
 
@@ -71,7 +71,7 @@ hvm resize -f hvm.yaml                   # stopped workspace: resources and disk
 hvm secrets -f hvm.yaml                  # resolve the YAML's secrets here and store them; a running workspace gets them at once
 hvm secrets --check -f hvm.yaml          # resolve each secret here and report ok or missing, no values, nothing sent
 hvm ls                                   # NAME STATE ADDRESS VCPUS MEMORY DISK
-hvm inspect demo                         # one workspace as JSON, last_error, create_pending, data_create_pending, env, image_env, context_digest and agent_protocol included
+hvm inspect demo                         # one workspace as JSON, last_error, create_pending, data_create_pending, env, workdir, image_env, image_workdir, context_digest and agent_protocol included
 hvm start demo                           # boot, or resume a suspended workspace, then run its hooks
 hvm stop demo                            # --grace 10s before it is killed; discards a suspended workspace's snapshot
 hvm suspend demo                         # snapshot memory and state to disk and free them; hvm start resumes
@@ -376,7 +376,12 @@ order, which the agent writes to `/etc/hvm/env` at every start, a YAML
 name replacing the image's entry of that name; the exported secrets, for
 root and the default user; then `HVM_HOOK` for a hook and `TERM` under
 `-t`. A bare command name is looked up along the `PATH` that results, so a
-tool the Dockerfile puts on its `ENV PATH` runs by name. The YAML's values
+tool the Dockerfile puts on its `ENV PATH` runs by name. The agent leaves
+out an image `ENV` entry whose name is not a shell variable name, as
+`ENV foo.bar=1`, which Docker accepts, and one naming a variable it sets,
+`HOME`, `USER`, `HVM_WORKSPACE`, `HVM_HOOK`, `SSH_AUTH_SOCK` or
+`SSH_AUTH_SOCK_FORWARDED`, logging `image env entry skipped` with the name
+each time it writes `/etc/hvm/env`. The YAML's values
 are expanded once, for the default user, so another user sees the default
 user's `$HOME` in them. A tool installed under `~/.local/bin` by a hook,
 as `pip install --user` and the poetry installer do, runs by name once the
@@ -1145,10 +1150,17 @@ cp -r skills/hvm path/to/project/.claude/skills/hvm   # from a clone, for one pr
 - `hvm ssh` lands in the home directory, not in the `workdir` or the
   image's `WORKDIR`, which only hooks and `hvm exec` start in; `cd` there
   after logging in.
-- A literal `$` cannot be written in a YAML `env` value, since `$NAME` and
-  `${NAME}` expand and an unknown name expands to nothing; set such a
-  variable with `ENV` in the Dockerfile, whose entries are never expanded
+- A `$` before a letter, `_`, `{`, a digit or one of `$*#@!?-` expands in
+  a YAML `env` value, an unknown name and the shell's special ones to
+  nothing, so `$$` is not an escape; any other `$`, as one at the end of
+  the value or before `/`, is kept. Set a variable that needs a `$` before
+  a name with `ENV` in the Dockerfile, whose entries are never expanded
   again.
+- A start, as a `hvm secrets` delivery to a running workspace, carries
+  the secrets, the YAML's `env` and the image's `ENV` to the guest in one
+  frame, under the wire's 2 MiB payload limit, so a workspace near the
+  1 MiB secrets limit with a large environment can fail at start with an
+  error naming `frame payload over 2 MiB`.
 - A change to the image's `ENV` or `WORKDIR` takes a rebuild, as any
   Dockerfile change does, which `hvm apply` plans from the Dockerfile as
   `rebuild: build context changed`; the YAML's `env` and `workdir` apply
