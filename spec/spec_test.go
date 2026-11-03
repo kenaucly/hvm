@@ -1,6 +1,7 @@
 package spec
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -339,6 +340,34 @@ func TestValidateEnv(t *testing.T) {
 	assert.Equal(t, []string{"HOME", "USER", "HVM_WORKSPACE", "HVM_HOOK", "SSH_AUTH_SOCK", "SSH_AUTH_SOCK_FORWARDED"}, EnvReservedNames)
 	assert.Equal(t, 64, MaxEnvEntries)
 	assert.Equal(t, 4096, MaxEnvValue)
+}
+
+func TestHooksEnvAndWorkdir(t *testing.T) {
+	w := load(t, "name: demo\nhooks:\n  workdir: ~/app\n  env:\n    PATH: $HOME/.local/bin:$PATH\n    A: \"1\"\n  on_start: [\"true\"]\n")
+	assert.Equal(t, map[string]string{"PATH": "$HOME/.local/bin:$PATH", "A": "1"}, w.Hooks.Env)
+	assert.Equal(t, "~/app", w.Hooks.Workdir)
+}
+
+// hooks.env and hooks.workdir break the rules of env and workdir with the
+// hooks. prefix, and the top-level messages keep theirs.
+func TestHooksEnvRefusals(t *testing.T) {
+	var big strings.Builder
+	big.WriteString("name: demo\nhooks:\n  env:\n")
+	for i := range 65 {
+		fmt.Fprintf(&big, "    V%d: x\n", i)
+	}
+	for body, want := range map[string]string{
+		"name: demo\nhooks:\n  env:\n    HOME: /x\n":                             "hooks.env.HOME: name is reserved",
+		"name: demo\nhooks:\n  env:\n    1A: a\n":                                "hooks.env.1A: name must match [A-Za-z_][A-Za-z0-9_]*",
+		"name: demo\nhooks:\n  env:\n    X: " + strings.Repeat("v", 4097) + "\n": "hooks.env.X: value is longer than 4096 bytes",
+		big.String():                           "hooks.env: 65 entries is over the limit of 64",
+		"name: demo\nhooks:\n  workdir: app\n": "hooks.workdir: must be an absolute path or start with ~/",
+		"name: demo\nenv:\n  HOME: /x\n":       "env.HOME: name is reserved",
+	} {
+		_, err := loadErr(t, body)
+		require.Error(t, err)
+		assert.True(t, strings.HasSuffix(err.Error(), ".yaml: "+want), "%q does not end with %q", err, want)
+	}
 }
 
 // Validate reports the hooks, then env, then workdir.

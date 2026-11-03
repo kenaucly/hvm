@@ -290,7 +290,8 @@ func (w *Workspace) Validate() error {
 
 // validateHooks returns the violations of the hook limits, the timeout
 // first, then on_create, then on_data_create, which needs a data disk when
-// it holds a command, then on_start, then on_secrets.
+// it holds a command, then on_start, then on_secrets, then hooks.env with
+// the rules of env, then hooks.workdir with the rules of workdir.
 func validateHooks(h api.Hooks, hasData bool) []error {
 	var errs []error
 	if h.Timeout != "" {
@@ -317,16 +318,27 @@ func validateHooks(h api.Hooks, hasData bool) []error {
 			}
 		}
 	}
+	errs = append(errs, validateEnvAs("hooks.env", h.Env)...)
+	if h.Workdir != "" {
+		if err := CheckWorkdir(h.Workdir); err != nil {
+			errs = append(errs, fmt.Errorf("hooks.%w", err))
+		}
+	}
 	return errs
 }
 
-// validateEnv returns the violations of the env limits: the entry count
-// first, then each name in sorted order, its pattern, then its reservation,
-// then its value's length.
+// validateEnv returns the violations of the top-level env limits.
 func validateEnv(env map[string]string) []error {
+	return validateEnvAs("env", env)
+}
+
+// validateEnvAs returns the violations of the env limits, each message
+// under prefix: the entry count first, then each name in sorted order, its
+// pattern, then its reservation, then its value's length.
+func validateEnvAs(prefix string, env map[string]string) []error {
 	var errs []error
 	if n := len(env); n > MaxEnvEntries {
-		errs = append(errs, fmt.Errorf("env: %d entries is over the limit of %d", n, MaxEnvEntries))
+		errs = append(errs, fmt.Errorf("%s: %d entries is over the limit of %d", prefix, n, MaxEnvEntries))
 	}
 	names := make([]string, 0, len(env))
 	for name := range env {
@@ -336,11 +348,11 @@ func validateEnv(env map[string]string) []error {
 	for _, name := range names {
 		switch {
 		case !SecretNamePattern.MatchString(name):
-			errs = append(errs, fmt.Errorf("env.%s: name must match [A-Za-z_][A-Za-z0-9_]*", name))
+			errs = append(errs, fmt.Errorf("%s.%s: name must match [A-Za-z_][A-Za-z0-9_]*", prefix, name))
 		case slices.Contains(EnvReservedNames, name):
-			errs = append(errs, fmt.Errorf("env.%s: name is reserved", name))
+			errs = append(errs, fmt.Errorf("%s.%s: name is reserved", prefix, name))
 		case len(env[name]) > MaxEnvValue:
-			errs = append(errs, fmt.Errorf("env.%s: value is longer than %d bytes", name, MaxEnvValue))
+			errs = append(errs, fmt.Errorf("%s.%s: value is longer than %d bytes", prefix, name, MaxEnvValue))
 		}
 	}
 	return errs

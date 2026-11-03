@@ -60,18 +60,25 @@ type Network struct {
 // data disk, at the first start after it is made; OnStart after every boot;
 // OnSecrets after hvm secrets delivers to a running workspace. An empty
 // list is the same as none. Timeout, a Go duration string, limits each
-// command; empty means no limit.
+// command; empty means no limit. Env, the hooks.env key, adds variables to
+// every hook command's environment, and Workdir, the hooks.workdir key, an
+// absolute path or one under ~/, is the directory every hook command runs
+// in; both follow the rules of the top-level env and workdir.
 type Hooks struct {
-	Timeout      string   `json:"timeout,omitempty" yaml:"timeout"`
-	OnCreate     []string `json:"on_create,omitempty" yaml:"on_create"`
-	OnDataCreate []string `json:"on_data_create,omitempty" yaml:"on_data_create"`
-	OnStart      []string `json:"on_start,omitempty" yaml:"on_start"`
-	OnSecrets    []string `json:"on_secrets,omitempty" yaml:"on_secrets"`
+	Timeout      string            `json:"timeout,omitempty" yaml:"timeout"`
+	OnCreate     []string          `json:"on_create,omitempty" yaml:"on_create"`
+	OnDataCreate []string          `json:"on_data_create,omitempty" yaml:"on_data_create"`
+	OnStart      []string          `json:"on_start,omitempty" yaml:"on_start"`
+	OnSecrets    []string          `json:"on_secrets,omitempty" yaml:"on_secrets"`
+	Env          map[string]string `json:"env,omitempty" yaml:"env"`
+	Workdir      string            `json:"workdir,omitempty" yaml:"workdir"`
 }
 
-// IsZero reports whether every hook is empty and no timeout is set.
+// IsZero reports whether every hook is empty and no timeout, env or workdir
+// is set.
 func (h Hooks) IsZero() bool {
-	return h.Timeout == "" && len(h.OnCreate) == 0 && len(h.OnDataCreate) == 0 && len(h.OnStart) == 0 && len(h.OnSecrets) == 0
+	return h.Timeout == "" && len(h.OnCreate) == 0 && len(h.OnDataCreate) == 0 && len(h.OnStart) == 0 && len(h.OnSecrets) == 0 &&
+		len(h.Env) == 0 && h.Workdir == ""
 }
 
 // DataSpec declares the persistent data disk. The key opts in: a nil

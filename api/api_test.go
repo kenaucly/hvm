@@ -73,6 +73,12 @@ func TestHooksOnDataCreate(t *testing.T) {
 	assert.Contains(t, string(b), `"hooks":{"on_data_create":["true"]}`)
 }
 
+// hooks.env or hooks.workdir alone makes hooks non-zero.
+func TestHooksIsZeroWithEnvOrWorkdir(t *testing.T) {
+	assert.False(t, Hooks{Env: map[string]string{"A": "1"}}.IsZero())
+	assert.False(t, Hooks{Workdir: "~/"}.IsZero())
+}
+
 // env and workdir are left out of a CreateSpec's JSON unless set.
 func TestCreateSpecEnvWorkdir(t *testing.T) {
 	b, err := json.Marshal(CreateSpec{Name: "demo"})
