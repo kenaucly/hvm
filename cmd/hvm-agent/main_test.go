@@ -66,7 +66,9 @@ func TestServeRetriesWhenOutOfDescriptors(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- serve(ctx, l, agent.ExecRunner{Hostname: "ws"}, agent.LabelMounter{}, agent.RunSecrets{}, agent.FSFreezer{}, &agent.OSIdentifier{}, &agent.OSEnvironment{}, log)
+		// No Identifier and no Environment: a Setup in these tests is
+		// refused, never written to the host's /etc.
+		done <- serve(ctx, l, agent.ExecRunner{Hostname: "ws"}, agent.LabelMounter{}, agent.RunSecrets{}, agent.FSFreezer{}, nil, nil, log)
 	}()
 
 	dec := wire.NewDecoder(testEnd)
@@ -101,7 +103,7 @@ func TestServeStopsOnOtherAcceptErrors(t *testing.T) {
 	}}
 	done := make(chan error, 1)
 	go func() {
-		done <- serve(context.Background(), l, agent.ExecRunner{Hostname: "ws"}, agent.LabelMounter{}, agent.RunSecrets{}, agent.FSFreezer{}, &agent.OSIdentifier{}, &agent.OSEnvironment{}, log)
+		done <- serve(context.Background(), l, agent.ExecRunner{Hostname: "ws"}, agent.LabelMounter{}, agent.RunSecrets{}, agent.FSFreezer{}, nil, nil, log)
 	}()
 
 	select {
@@ -131,7 +133,7 @@ func TestShutdownLogsNoWarnPerSession(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- serve(ctx, l, agent.ExecRunner{Hostname: "ws"}, agent.LabelMounter{}, agent.RunSecrets{}, agent.FSFreezer{}, &agent.OSIdentifier{}, &agent.OSEnvironment{}, log)
+		done <- serve(ctx, l, agent.ExecRunner{Hostname: "ws"}, agent.LabelMounter{}, agent.RunSecrets{}, agent.FSFreezer{}, nil, nil, log)
 	}()
 
 	// Both sessions are open, waiting for their request.

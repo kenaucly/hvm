@@ -1,7 +1,9 @@
 package agent_test
 
 import (
+	"bytes"
 	"errors"
+	"log/slog"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -122,4 +124,28 @@ func TestOSEnvironmentExpandsForTheUser(t *testing.T) {
 	require.NoError(t, agent.NewOSEnvironment(root, nil, lookup).Write("dev", nil, []string{"W=${HVM_WORKSPACE}.internal"}, ""))
 	content, _ = readMode(t, filepath.Join(root, "etc", "hvm", "env"))
 	assert.Equal(t, agent.EnvLine("W", []byte(".internal")), content, "no Identifier, no name")
+}
+
+// TestOSEnvironmentSkipsBadImageEntries pins the image entries Write drops,
+// one warning each: a name that is not a shell variable name, an entry
+// without =, and a variable the agent owns; PATH, LANG and TERM stay.
+func TestOSEnvironmentSkipsBadImageEntries(t *testing.T) {
+	root := t.TempDir()
+	var logs bytes.Buffer
+	e := agent.WithEnvironmentLog(agent.NewOSEnvironment(root, nil, nil), slog.New(slog.NewTextHandler(&logs, nil)))
+	image := []string{"foo.bar=1", "NOEQUALS", "SSH_AUTH_SOCK=/x", "HOME=/root", "USER=x", "HVM_WORKSPACE=x", "HVM_HOOK=x", "SSH_AUTH_SOCK_FORWARDED=x",
+		"PATH=/opt/bin", "LANG=C", "TERM=dumb", "OK=1"}
+	require.NoError(t, e.Write(self(t), image, nil, ""))
+	content, _ := readMode(t, filepath.Join(root, "etc", "hvm", "env"))
+	assert.Equal(t, agent.EnvLine("PATH", []byte("/opt/bin"))+agent.EnvLine("LANG", []byte("C"))+
+		agent.EnvLine("TERM", []byte("dumb"))+agent.EnvLine("OK", []byte("1")), content)
+	assert.Equal(t, 8, strings.Count(logs.String(), "level=WARN"), logs.String())
+	assert.Contains(t, logs.String(), `name=foo.bar`)
+	assert.Contains(t, logs.String(), `name=NOEQUALS`)
+	assert.Contains(t, logs.String(), `name=SSH_AUTH_SOCK`)
+
+	// Every image entry skipped leaves no file.
+	require.NoError(t, e.Write(self(t), []string{"foo.bar=1"}, nil, ""))
+	_, err := os.Stat(filepath.Join(root, "etc", "hvm", "env"))
+	assert.ErrorIs(t, err, os.ErrNotExist)
 }

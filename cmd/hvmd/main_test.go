@@ -74,7 +74,10 @@ func TestParseFlagsDefaultDNS(t *testing.T) {
 	c, err = parseFlags([]string{"--default-dns", "fd00::53"})
 	require.NoError(t, err)
 	assert.Equal(t, []string{"fd00::53"}, c.defaultDNS)
-	for _, v := range []string{"x", "10.0.0.2,", "", "10.0.0.2,,10.0.0.3", "dns.google"} {
+	c, err = parseFlags([]string{"--default-dns", " 10.0.0.2 , 10.0.0.3 "})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"10.0.0.2", "10.0.0.3"}, c.defaultDNS, "spaces around an item are trimmed")
+	for _, v := range []string{"x", "10.0.0.2,", "", " ", "10.0.0.2, ,10.0.0.3", "10.0.0.2,,10.0.0.3", "dns.google"} {
 		_, err := parseFlags([]string{"--default-dns", v})
 		assert.EqualError(t, err, fmt.Sprintf("--default-dns: must be a comma-separated list of IP addresses, got %q", v), "%q", v)
 	}

@@ -88,3 +88,10 @@ func WithKeyringLog(k *Keyring, log *slog.Logger) *Keyring {
 func NewOSEnvironment(root string, idf Identifier, lookup func(name string) (*user.User, error)) *OSEnvironment {
 	return &OSEnvironment{Identity: idf, root: root, lookup: lookup}
 }
+
+// WithEnvironmentLog makes e log through log in place of slog.Default() and
+// returns it.
+func WithEnvironmentLog(e *OSEnvironment, log *slog.Logger) *OSEnvironment {
+	e.log = log
+	return e
+}

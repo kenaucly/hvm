@@ -117,12 +117,13 @@ func parseFlags(args []string) (config, error) {
 	return c, nil
 }
 
-// parseDNS splits s, --default-dns, on commas and checks that each item is
-// an IP address.
+// parseDNS splits s, --default-dns, on commas, trims the spaces around
+// each item and checks that each is an IP address.
 func parseDNS(s string) ([]string, error) {
 	items := strings.Split(s, ",")
-	for _, item := range items {
-		if _, err := netip.ParseAddr(item); err != nil {
+	for i, item := range items {
+		items[i] = strings.TrimSpace(item)
+		if _, err := netip.ParseAddr(items[i]); err != nil {
 			return nil, fmt.Errorf("--default-dns: must be a comma-separated list of IP addresses, got %q", s)
 		}
 	}

@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/kenaucly/hvm/internal/run"
+	"golang.org/x/sys/unix"
 )
 
 // GuestIdentity is the per-workspace identity written into the guest's /etc.
@@ -67,29 +68,63 @@ func IdentityFiles(id GuestIdentity) []IdentityFile {
 	}
 }
 
-// WriteFile removes whatever is at rel under root (without following a
-// symlink there) and creates a fresh regular file with content and mode,
-// creating parent dirs. Finalize and the guest agent share it.
+// WriteFile replaces whatever is at rel under root, a symlink there
+// included and never followed, with a regular file holding content with
+// mode, creating parent dirs. It writes rel+".tmp", removing a stale one a
+// crash left first, and renames it over rel within rel's directory, so a
+// reader always finds either the old file or the new one. Finalize and the
+// guest agent share it.
 func WriteFile(root *os.Root, rel, content string, mode fs.FileMode) error {
-	if err := mkdirAll(root, filepath.Dir(rel)); err != nil {
+	dir := filepath.Dir(rel)
+	if err := mkdirAll(root, dir); err != nil {
 		return err
 	}
-	if err := root.Remove(rel); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	tmp := rel + ".tmp"
+	if err := root.Remove(tmp); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	f, err := root.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
 	if err != nil {
 		return err
 	}
-	if _, err := f.WriteString(content); err != nil {
-		f.Close()
+	_, err = f.WriteString(content)
+	if err == nil {
+		err = f.Chmod(mode) // umask may have narrowed mode
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = renameIn(root, dir, filepath.Base(tmp), filepath.Base(rel))
+	}
+	if err != nil {
+		root.Remove(tmp)
 		return err
 	}
-	if err := f.Chmod(mode); err != nil { // umask may have narrowed mode
-		f.Close()
+	return nil
+}
+
+// renameIn renames from to to in dir under root through a descriptor on
+// dir opened through root (os.Root has no Rename before Go 1.25), so the
+// rename stays in the directory the file was written in.
+func renameIn(root *os.Root, dir, from, to string) error {
+	d, err := root.Open(dir)
+	if err != nil {
 		return err
 	}
-	return f.Close()
+	defer d.Close()
+	rc, err := d.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var rerr error
+	if err := rc.Control(func(fd uintptr) { rerr = unix.Renameat(int(fd), from, int(fd), to) }); err != nil {
+		return err
+	}
+	if rerr != nil {
+		return &os.LinkError{Op: "rename", Old: filepath.Join(dir, from), New: filepath.Join(dir, to), Err: rerr}
+	}
+	return nil
 }
 
 // mkdirAll creates dir under root one component at a time (os.Root has no

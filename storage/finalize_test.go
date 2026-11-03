@@ -2,8 +2,10 @@ package storage
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -105,4 +107,96 @@ func TestFinalizeRefusesSymlinkedEtcOutsideRoot(t *testing.T) {
 	}
 	assert.Equal(t, []string{"hostname"}, names, "nothing may be created outside the root")
 	assertFile(t, elsewhere, "hostname", "host\n")
+}
+
+// TestWriteFileReplacesAtomically pins the rename: a reader holding the old
+// file still reads the old content while the path reads the new one, so no
+// moment passes without a file at the path.
+func TestWriteFileReplacesAtomically(t *testing.T) {
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	require.NoError(t, err)
+	defer root.Close()
+	require.NoError(t, WriteFile(root, "etc/hvm/env", "old\n", 0o644))
+	old, err := os.Open(filepath.Join(dir, "etc/hvm/env"))
+	require.NoError(t, err)
+	defer old.Close()
+
+	require.NoError(t, WriteFile(root, "etc/hvm/env", "new\n", 0o640))
+	assertFile(t, dir, "etc/hvm/env", "new\n")
+	b, err := io.ReadAll(old)
+	require.NoError(t, err)
+	assert.Equal(t, "old\n", string(b), "the old file was renamed over, not truncated")
+	info, err := os.Stat(filepath.Join(dir, "etc/hvm/env"))
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o640), info.Mode().Perm())
+	_, err = os.Lstat(filepath.Join(dir, "etc/hvm/env.tmp"))
+	assert.ErrorIs(t, err, os.ErrNotExist, "no temporary file is left")
+}
+
+func TestWriteFileRemovesStaleTmp(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "etc"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "etc/hostname.tmp"), []byte("stale"), 0o600))
+	root, err := os.OpenRoot(dir)
+	require.NoError(t, err)
+	defer root.Close()
+	require.NoError(t, WriteFile(root, "etc/hostname", "demo\n", 0o644))
+	assertFile(t, dir, "etc/hostname", "demo\n")
+	_, err = os.Lstat(filepath.Join(dir, "etc/hostname.tmp"))
+	assert.ErrorIs(t, err, os.ErrNotExist)
+}
+
+func TestWriteFileReplacesSymlink(t *testing.T) {
+	dir := t.TempDir()
+	elsewhere := t.TempDir()
+	target := filepath.Join(elsewhere, "resolv.conf")
+	require.NoError(t, os.WriteFile(target, []byte("host\n"), 0o644))
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "etc"), 0o755))
+	require.NoError(t, os.Symlink(target, filepath.Join(dir, "etc/resolv.conf")))
+	root, err := os.OpenRoot(dir)
+	require.NoError(t, err)
+	defer root.Close()
+
+	require.NoError(t, WriteFile(root, "etc/resolv.conf", "nameserver 1.1.1.1\n", 0o644))
+	info, err := os.Lstat(filepath.Join(dir, "etc/resolv.conf"))
+	require.NoError(t, err)
+	assert.True(t, info.Mode().IsRegular(), "the symlink is replaced by a regular file")
+	assertFile(t, dir, "etc/resolv.conf", "nameserver 1.1.1.1\n")
+	assertFile(t, elsewhere, "resolv.conf", "host\n")
+}
+
+// TestWriteFileNeverLeavesThePathMissing rewrites a file while a reader
+// opens it in a loop: with the rename, every open finds a file.
+func TestWriteFileNeverLeavesThePathMissing(t *testing.T) {
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	require.NoError(t, err)
+	defer root.Close()
+	require.NoError(t, WriteFile(root, "etc/hvm/env", "0\n", 0o644))
+
+	path := filepath.Join(dir, "etc/hvm/env")
+	stop := make(chan struct{})
+	missed := make(chan int)
+	go func() {
+		n := 0
+		for {
+			select {
+			case <-stop:
+				missed <- n
+				return
+			default:
+			}
+			if f, err := os.Open(path); err != nil {
+				n++
+			} else {
+				f.Close()
+			}
+		}
+	}()
+	for i := range 2000 {
+		require.NoError(t, WriteFile(root, "etc/hvm/env", strconv.Itoa(i)+"\n", 0o644))
+	}
+	close(stop)
+	assert.Zero(t, <-missed, "an open found no file at the path")
 }

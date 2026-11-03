@@ -4,8 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"os/user"
+	"slices"
 	"strings"
 
 	"github.com/kenaucly/hvm/storage"
@@ -41,17 +43,21 @@ type OSEnvironment struct {
 	root string
 	// lookup resolves the user the YAML's entries expand for.
 	lookup func(name string) (*user.User, error)
+	// log takes the warnings for skipped image entries; nil means
+	// slog.Default().
+	log *slog.Logger
 }
 
-// Write merges imageEnv and env with MergeEnv against the base an exec of
-// user starts from, PATH, HOME, USER, LANG and HVM_WORKSPACE, the last
-// Identity's Hostname, which Serve has applied by then, then writes etc/hvm/env as
-// one EnvLine per merged entry and etc/hvm/workdir as workdir and a
-// newline, root-owned with mode 0644 in a directory of mode 0755, through
-// storage.WriteFile, which replaces whatever is there. An empty merge
-// removes etc/hvm/env and an empty workdir etc/hvm/workdir. user, "" for
-// root, is looked up only when env has an entry to expand, so an empty
-// environment never fails on it. It holds setupMu, as Apply does.
+// Write merges imageEnv, less the entries imageEntries skips, and env with
+// MergeEnv against the base an exec of user starts from, PATH, HOME, USER,
+// LANG and HVM_WORKSPACE, the last Identity's Hostname, which Serve has
+// applied by then, then writes etc/hvm/env as one EnvLine per merged entry
+// and etc/hvm/workdir as workdir and a newline, root-owned with mode 0644
+// in a directory of mode 0755, through storage.WriteFile, which replaces
+// whatever is there by a rename. An empty merge removes etc/hvm/env and an
+// empty workdir etc/hvm/workdir. user, "" for root, is looked up only when
+// env has an entry to expand, so an empty environment never fails on it.
+// It holds setupMu, as Apply does.
 func (o *OSEnvironment) Write(name string, imageEnv, env []string, workdir string) error {
 	setupMu.Lock()
 	defer setupMu.Unlock()
@@ -71,7 +77,7 @@ func (o *OSEnvironment) Write(name string, imageEnv, env []string, workdir strin
 		}
 		base = []string{"PATH=" + commandPath, "HOME=" + u.HomeDir, "USER=" + u.Username, "LANG=C.UTF-8", "HVM_WORKSPACE=" + hostname}
 	}
-	merged := MergeEnv(base, imageEnv, env)
+	merged := MergeEnv(base, o.imageEntries(imageEnv), env)
 
 	dir := o.root
 	if dir == "" {
@@ -98,6 +104,36 @@ func (o *OSEnvironment) Write(name string, imageEnv, env []string, workdir strin
 		return fmt.Errorf("workdir file: %w", err)
 	}
 	return nil
+}
+
+// agentOwnedEnv are the variables the agent sets for every exec that an
+// image entry must not set, as spec.EnvReservedNames are for the YAML's.
+var agentOwnedEnv = []string{"HOME", "USER", "HVM_WORKSPACE", "HVM_HOOK", "SSH_AUTH_SOCK", "SSH_AUTH_SOCK_FORWARDED"}
+
+// imageEntries returns the entries of imageEnv that an env file can carry:
+// it skips, with one warning each, an entry without =, one whose name is
+// not a shell variable name, which Docker's ENV accepts, and one naming a
+// variable of agentOwnedEnv.
+func (o *OSEnvironment) imageEntries(imageEnv []string) []string {
+	log := o.log
+	if log == nil {
+		log = slog.Default()
+	}
+	var out []string
+	for _, e := range imageEnv {
+		k, _, ok := strings.Cut(e, "=")
+		switch {
+		case !ok:
+			log.Warn("image env entry skipped", "name", k, "reason", "no =")
+		case !validSecretName(k):
+			log.Warn("image env entry skipped", "name", k, "reason", "not a variable name")
+		case slices.Contains(agentOwnedEnv, k):
+			log.Warn("image env entry skipped", "name", k, "reason", "set by the agent")
+		default:
+			out = append(out, e)
+		}
+	}
+	return out
 }
 
 // writeOrRemove writes content to rel under root with mode 0644, or removes
