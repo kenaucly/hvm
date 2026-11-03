@@ -67,7 +67,7 @@ hvm resize -f hvm.yaml                   # stopped workspace: resources and disk
 hvm secrets -f hvm.yaml                  # resolve the YAML's secrets here and store them; a running workspace gets them at once
 hvm secrets --check -f hvm.yaml          # resolve each secret here and report ok or missing, no values, nothing sent
 hvm ls                                   # NAME STATE ADDRESS VCPUS MEMORY DISK
-hvm inspect demo                         # one workspace as JSON, last_error, create_pending and context_digest included
+hvm inspect demo                         # one workspace as JSON, last_error, create_pending, context_digest and agent_protocol included
 hvm start demo                           # boot, or resume a suspended workspace, then run its hooks
 hvm stop demo                            # --grace 10s before it is killed; discards a suspended workspace's snapshot
 hvm suspend demo                         # snapshot memory and state to disk and free them; hvm start resumes
@@ -137,6 +137,9 @@ The steps come in this order, each only when it is needed:
   its memory state, as with `hvm stop`.
 - `rebuild`, with the first reason that holds: `image unknown`, for a
   workspace built before apply existed, which has no recorded digest;
+  `agent outdated`, when the workspace was built with a guest agent of
+  another protocol than hvmd's, as after an hvmd upgrade, the protocol it
+  was built with showing as `agent_protocol` in `hvm inspect`;
   `build context changed`; `build secret changed`, when a secret the
   Dockerfile mounts has another value, see "Build secrets";
   `hvm.yaml adds a data disk`;
@@ -147,9 +150,12 @@ The steps come in this order, each only when it is needed:
   `disk_gib`, `data.size_gib`, `data.mount`, `dns` and `hooks`, the sizes
   and the mount with both values, as in
   `resize: memory_mib 2048 to 4096, disk_gib 10 to 20`.
-- `secrets: N declared` whenever the YAML declares secrets and no create
-  or rebuild is planned. The plan never sees a value, so the step always
-  runs; values the workspace already has change nothing and run no hook.
+- `secrets: N declared` whenever the YAML declares secrets other than
+  `build_only` ones, which N does not count, and no create or rebuild is
+  planned. The plan never sees a value, so the step always runs; values the
+  workspace already has change nothing and run no hook, unless an earlier
+  delivery or `on_secrets` hook failed, in which case the step delivers
+  and runs the hook again; see "Secrets".
 - `start` when the workspace is stopped or a stop is planned, unless
   `--no-start` is given.
 
@@ -201,9 +207,11 @@ Apply takes the workspace's lock for one step at a time, as separate
 commands would, so another command can slip in between two steps; the
 next apply plans from whatever it left. It packs the build context for
 the digest on every run, and a second time for the upload when it creates
-or rebuilds. And it does not notice an hvmd upgrade whose agent needs a
-rebuild: such a workspace still takes `hvm rebuild -f hvm.yaml`, as
-"Known limitations" says.
+or rebuilds. hvmd records the protocol of the agent each create and
+rebuild bakes in, so after an hvmd upgrade whose agent needs a rebuild the
+next apply plans `rebuild: agent outdated`; a workspace built by a release
+before that record existed shows `"agent_protocol": 0` and plans it only
+once a start has refused its agent, as "Known limitations" says.
 
 `hvm apply` and the `unchanged` line of `hvm secrets` need an `hvm` and an
 `hvmd` of the same release: an older `hvm` cannot plan, and an older `hvmd`
@@ -225,7 +233,8 @@ never changes the build context's digest, though a change such as adding
 YAML of another name given to `-f`, is packed like any file. An unknown
 key is an error. `hooks` maps `on_create`, `on_start` and
 `on_secrets` each to a list of shell commands, at most 64 a hook and 4096
-bytes a command; "Hooks" below says when each runs.
+bytes a command, and `timeout` to a limit for each command; "Hooks"
+below says when each runs.
 
 `Dockerfile.hvm` is a plain Dockerfile `FROM` a Debian, Ubuntu, AlmaLinux,
 Rocky Linux, RHEL or CentOS Stream 9 image. Once it has built, HVM reads the
@@ -335,8 +344,11 @@ Ctrl-C. Each SPEC is `PORT`, the same number on both ends, or
 `LOCAL:REMOTE`, and a command takes several; both ends listen and connect
 on loopback only. `-R` turns every SPEC around: `hvm forward -R demo 5432`
 lets the guest's `127.0.0.1:5432` reach the laptop's. Arguments after `--`
-go to ssh, so its own `-L` and `-R` forms stay available. Each forward and
-each ssh holds one session under the per-user session cap, 32 by default.
+go to ssh, so its own `-L` and `-R` forms stay available. `hvm forward`
+passes `-o ForwardAgent=yes` as `hvm ssh` does, but `ssh -N` opens no
+session, so the forwarded agent reaches nothing there; the option is kept
+for symmetry. Each forward and each ssh holds one session under the
+per-user session cap, 32 by default.
 
 ### Copying files
 
@@ -363,6 +375,7 @@ life:
 
 ```yaml
 hooks:
+  timeout: 10m                  # each command's limit; absent means none
   on_create:                    # once per root disk: after create and after each rebuild
     - GIT_SSH_COMMAND='ssh -o StrictHostKeyChecking=accept-new' git clone git@github.com:acme/app ~/app
     - cd ~/app && make deps
@@ -415,25 +428,44 @@ with no `last_error`, for `hvm ssh` to look at what went wrong;
 `hvm inspect` shows the `hooks` and `"create_pending": true` until
 `on_create` succeeds, and the next start, after `hvm stop` or from a
 suspend, runs it again from its first command, so write commands that can
-run twice. A hook has no timeout: Ctrl-C ends `hvm start`, as it ends
-`hvm secrets`, silently with exit 130, terminates the command in the guest
-and leaves the same state as a failure. While a hook runs the start still
-holds the workspace, so `hvm stop`, `hvm suspend`, `hvm exec`, `hvm ssh`
-and `hvm forward` on it fail with `workspace busy: demo`. If hvmd restarts
-during a hook, the command is terminated, `hvm start` fails as the
-connection drops, and the workspace stays `running`; an `on_create` cut
-off this way stays pending for the next start, and an `on_start` runs
-again only at the next boot.
+run twice.
+
+`timeout`, a duration such as `30s`, `10m` or `1h30m`, limits each command
+of every hook. A command still running when it expires is terminated in
+the guest and ends its hook and the start as a failed command does:
+
+```
+hvm: on_create 1/1: timed out after 10m; workspace is running
+```
+
+and exit 1, the workspace `running` and `on_create` still pending; under
+`hvm secrets` the line ends in `; secrets delivered`. Without the key a
+command runs as long as it takes. A zero, negative or unparsable value is
+refused as `hvm.yaml: hooks.timeout: must be a positive duration such as 10m`,
+and a changed `timeout` is a hooks change, which `hvm resize` and
+`hvm apply` apply as they do the others. A command that loses the agent
+before its time is up fails as
+`on_create 1/1: guest unreachable: <message>`, not as timed out. Ctrl-C
+ends `hvm start`, as it ends `hvm secrets`, silently with exit 130,
+terminates the command in the guest and leaves the same state as a
+failure. While a hook runs the start still holds the workspace, so
+`hvm stop`, `hvm suspend`, `hvm exec`, `hvm ssh` and `hvm forward` on it
+fail with `workspace busy: demo`. If hvmd restarts during a hook, the
+command is terminated, `hvm start` fails as the connection drops, and the
+workspace stays `running`; an `on_create` cut off this way stays pending
+for the next start, and an `on_start` runs again only at the next boot.
 
 `hvm secrets` on a running workspace runs `on_secrets` once the new set is
 delivered, its output streaming before `secrets of demo updated` and
 `delivered`; a failed command prints
 `hvm: on_secrets 1/1 failed: exit status 1; secrets delivered` and exits 1.
-A set with nothing changed is not delivered and runs no `on_secrets`; see
-"Secrets". A stopped or suspended workspace stores the set and runs
-nothing: its next start writes the secrets before any hook, so a boot's
-`on_start` sees them, while a resume runs no `on_start` and no
-`on_secrets`.
+A set with nothing changed is not delivered and runs no `on_secrets`,
+unless the last delivery or `on_secrets` failed: hvmd remembers the
+failure, so the same `hvm secrets` again delivers the set and runs the hook
+instead of printing `unchanged`; see "Secrets". A stopped or suspended
+workspace stores the set and runs nothing: its next start writes the
+secrets before any hook, so a boot's `on_start` sees them, while a resume
+runs no `on_start` and no `on_secrets`.
 
 ## Secrets
 
@@ -454,14 +486,18 @@ secrets:
   - name: git_ssh_key
     file: ~/.ssh/id_ed25519_work
     path: ~/.ssh/id_ed25519                       # also a copy here, for ssh
+  - name: NPM_BUILD_TOKEN
+    build_only: true                              # the image build alone sees it
 ```
 
 A name is letters, digits and `_`, not starting with a digit, at most 64
 bytes; `PATH`, `HOME`, `USER`, `LANG`, `TERM`, `HVM_WORKSPACE`, `HVM_HOOK`,
 `SSH_AUTH_SOCK` and `SSH_AUTH_SOCK_FORWARDED` are reserved. `export: true`
-makes the secret a variable in the guest as well as a file. An entry may
-carry one source, `env`, `file` or `command`, as the default for everyone
-who uses the YAML. Where each value comes from on your machine goes in
+makes the secret a variable in the guest as well as a file, while
+`build_only: true` keeps it out of the workspace altogether, for the
+Dockerfile build alone; see "Build secrets". An entry may carry one
+source, `env`, `file` or `command`, as the default for everyone who uses
+the YAML. Where each value comes from on your machine goes in
 `hvm.secrets.yaml` next to `hvm.yaml`, or in the file `--secrets FILE`
 names: a mapping from name to exactly one source. `env` reads a variable;
 `file` takes a file's bytes, `~` expanded and a relative path resolved
@@ -503,17 +539,20 @@ prints `secrets of demo updated` and, when the workspace is running,
 When the names, values, export and `ssh_key` flags, paths, owners and
 modes are the ones hvmd already holds, it prints
 `secrets of demo unchanged` instead, and stores nothing, delivers nothing
-and runs no `on_secrets`. A retry with the same values is therefore no
-remedy: after a failed delivery, `hvm stop` then `hvm start` delivers the
-stored set, and after a failed `on_secrets` command, run that command with
-`hvm exec`, or change a value.
+and runs no `on_secrets`. A delivery or an `on_secrets` hook that failed,
+or was cut off, is the exception: hvmd remembers it, so the same
+`hvm secrets` again stores the set, delivers it and runs `on_secrets`
+again, printing `updated` and `delivered`, until both succeed. A start
+delivers the set but runs no `on_secrets`, so the record stays across a
+stop and a start until the next `hvm secrets` to the running workspace.
 `hvm inspect` lists the names, export and `ssh_key` flags, paths, owners
 and modes; no command shows a value.
 
 `hvm secrets --check -f hvm.yaml` resolves every declared secret on this
 machine as `hvm create` would and prints a table instead of sending
 anything, with no value on screen and no request to hvmd, even through a
-context:
+context; it never resolves the endpoint, so an unknown `--context` or
+`$HVM_CONTEXT` does not stop it:
 
 ```
 NAME                     SOURCE                              STATUS
@@ -639,36 +678,94 @@ in the image for anyone who has the image. A clone's `.git/config` is such
 a copy, since git keeps the URL it cloned from, token included, so the
 examples set it back to the bare URL with `remote set-url`.
 
-A Dockerfile that mounts a secret builds with `--no-cache` as a whole,
-every step run again. BuildKit does not key a step by a secret's content,
-and the build cache is one per Docker daemon, shared by every owner on the
-host, so a cached step could serve one owner's token to another, or an old
-token after a rotation. It is the whole build and not only the stage that
-mounts the secret, since BuildKit serves a `COPY --from` of a rerun stage
-from the cache, with a previous build's output. Put the steps that need a
-secret in a named stage and copy their results out, so the stage that
-handles the secret is left behind and only what it copies out reaches the
-image:
+BuildKit does not key a step by a secret's content, and the build cache
+is one per Docker daemon, shared by every owner on the host, so a cached
+step could serve one owner's token to another, or an old token after a
+rotation; and it serves a `COPY --from` of a rerun stage from the cache,
+with a previous build's output. A Dockerfile that mounts a secret or an
+ssh key therefore reruns every stage that mounts one and every stage that
+copies from one, directly or through another stage, by a `FROM`, a
+`COPY --from` or a `from=` option of a `--mount`: hvmd passes
+`--no-cache-filter` for each of those stages, and the others build from
+the cache as before. When a stage among them has no name, no `AS name` on
+its `FROM`, or a stage outside them makes such a reference with a variable
+in it, as `COPY --from=$BUILDER`, which hvmd cannot follow, the whole
+build runs with `--no-cache` instead, every step run again; so does a
+secret mount whose id hvmd cannot read. Put the steps that need a secret in
+a named stage and copy their results out, so the stage that handles the
+secret is left behind, only what it copies out reaches the image, and a
+stage that neither mounts a secret nor copies from one, as `deps` below,
+stays cached:
 
 ```dockerfile
+FROM ubuntu:24.04 AS deps
+RUN apt-get update && apt-get install -y --no-install-recommends python3
+
 FROM ubuntu:24.04 AS private
 RUN apt-get update && apt-get install -y ca-certificates git
 RUN --mount=type=secret,id=GITHUB_TOKEN,required=true sh -c 'git clone https://$(cat /run/secrets/GITHUB_TOKEN)@github.com/org/repo /repo && git -C /repo remote set-url origin https://github.com/org/repo'
 
-FROM ubuntu:24.04
-RUN apt-get update && apt-get install -y --no-install-recommends python3
+FROM deps AS final
 COPY --from=private /repo /srv/repo
 ```
 
-hvmd keeps a digest of the values of the secrets the Dockerfile mounts, so
-a mounted secret whose value changed makes `hvm apply` plan
-`rebuild: build secret changed`, and the rebuild reruns the step with the
-new value. A secret the Dockerfile does not mount never plans a rebuild,
+Here `private` and `final`, which copies from it, run again on every
+build, while `deps` and its package install come from the cache. A final
+stage without `AS final` would make the whole build run without the
+cache.
+
+A step that needs a private key, as a `git clone` over ssh does, mounts it
+with `--mount=type=ssh`, fed from a secret that holds the key:
+
+```yaml
+secrets:
+  - name: DEPLOY_KEY
+    file: ~/.ssh/id_ed25519_deploy
+    build_only: true
+```
+
+```dockerfile
+RUN mkdir -p -m 0700 ~/.ssh && ssh-keyscan github.com >> ~/.ssh/known_hosts
+RUN --mount=type=ssh,id=DEPLOY_KEY git clone git@github.com:org/repo /repo
+```
+
+hvmd passes `--ssh DEPLOY_KEY=FILE`, the same root-only file as the
+secret, for each id the Dockerfile mounts as ssh and only for those, since
+BuildKit refuses a value that is not a key whether a step mounts it or not;
+a mount without `id=` asks for the secret named `default`. During the step
+BuildKit serves the key through an agent at `SSH_AUTH_SOCK`, so `git` and
+`ssh` sign with it and no key file is in the step's filesystem. A secret
+that is not a private key fails the build with
+`failed to parse DEPLOY_KEY: ssh: no key found` in the build output, and a
+mount with `required=true` and no secret of that id, as an optional one
+that was skipped, fails it with `unset ssh forward key DEPLOY_KEY`. A
+rotated key makes `hvm apply` plan `rebuild: build secret changed`, as a
+mounted secret does.
+
+`build_only: true`, as on the key above, keeps a secret's value in the
+build: hvmd passes it to the Dockerfile build and to nothing else. It is
+never stored by hvmd, so the guest has no `/run/hvm/secrets` file for it,
+`hvm inspect` does not list it and no snapshot holds it; `hvm secrets`
+leaves it out of what it sends and the plan's `secrets: N declared` does
+not count it, while `hvm secrets --check` reports it as any other. hvmd
+keeps only its share of the build-secrets digest below, so the value is
+resolved on every `hvm create`, `hvm rebuild` and `hvm apply`, and by
+`hvm secrets` with the rest, and must resolve on each unless the entry is
+`optional`. An entry with `build_only: true` takes no `export`, `path`,
+`owner`, `mode` or `ssh_key`, refused as
+`hvm.yaml: secrets[0]: build_only takes no export, path, owner, mode or ssh_key`.
+
+hvmd keeps a digest of the values of the secrets the Dockerfile mounts as
+secrets or ssh keys, so a mounted secret whose value changed makes
+`hvm apply` plan `rebuild: build secret changed`, and the rebuild reruns
+the step with the new value. A secret the Dockerfile does not mount never plans a rebuild,
 and `hvm secrets` alone leaves the image as built: it stores and delivers
 the new value as before, and the next `hvm apply` plans the rebuild. hvmd
-and `hvm apply` find the mounts by reading the `RUN` instructions, after
-joining backslash continuations; the body of a heredoc is never read as
-an instruction.
+and `hvm apply` find the mounts and the stages by reading the `FROM`,
+`COPY` and `RUN` instructions, after joining backslash continuations, and
+remove the quotes from a `--mount` flag as BuildKit does, so
+`--mount="type=secret,id=NAME"` reads as the unquoted form; the body of a
+heredoc is never read as an instruction.
 
 ## Suspend and resume
 
@@ -837,7 +934,11 @@ cp -r skills/hvm path/to/project/.claude/skills/hvm   # from a clone, for one pr
   restore from before such an upgrade needs the same rebuild. The release
   with the in-guest ssh agent speaks protocol 9: a workspace built before
   it, refused with `agent: protocol 8 not supported; run hvm rebuild`,
-  starts again after one `hvm rebuild`.
+  starts again after one `hvm rebuild`. `hvm apply` plans that rebuild as
+  `rebuild: agent outdated` from the protocol hvmd records at every create
+  and rebuild; a workspace built by a release that did not record it,
+  `"agent_protocol": 0` in `hvm inspect`, plans it only after a start has
+  refused its agent once, which records the protocol the agent announced.
 - A clone shares its source's ssh host key and machine-id, and so does a
   workspace restored from another workspace's snapshot. `hvm ssh` logs in
   to both, but a service keyed on the machine-id sees them as one machine;
@@ -851,9 +952,10 @@ cp -r skills/hvm path/to/project/.claude/skills/hvm   # from a clone, for one pr
   workspace's jail keeps its memory file, up to the VM's memory size of
   disk, until the next stop.
 - Hooks run as the default user only, in its home directory, without a
-  terminal and without a timeout. Hooks and `hvm exec` get no forwarded
-  laptop agent, only the in-guest one when a key is flagged `ssh_key`; a
-  step that needs a laptop-only key runs through `hvm ssh demo -- CMD`.
+  terminal, and with no time limit unless `hooks.timeout` sets one. Hooks
+  and `hvm exec` get no forwarded laptop agent, only the in-guest one when
+  a key is flagged `ssh_key`; a step that needs a laptop-only key runs
+  through `hvm ssh demo -- CMD`.
 - A secret flagged `ssh_key` must be an unencrypted private key, OpenSSH
   or PEM; a key under a passphrase is refused, and certificates are not
   loaded. A suspended workspace's memory file on the host holds the loaded
@@ -874,13 +976,20 @@ cp -r skills/hvm path/to/project/.claude/skills/hvm   # from a clone, for one pr
 - `hvm apply` holds the workspace's lock one step at a time, so another
   command can run between two steps; it packs the build context twice for
   a create or a rebuild, once for the digest and once for the upload; and
-  it does not notice an hvmd upgrade whose agent needs a rebuild, which
-  still takes `hvm rebuild`. See "Apply".
+  it plans `rebuild: agent outdated` for a workspace built before hvmd
+  recorded the agent's protocol only once a start has refused that agent.
+  See "Apply".
 - A `data.ext4` that `hvm rebuild --drop-data` failed to remove, which
   hvmd logs as `rebuild: remove data disk`, or did not reach because hvmd
   stopped after recording the drop, stays in the workspace's directory on
-  the host: a later rebuild without `data` leaves it, one that adds `data`
-  again replaces it, and `hvm rm` removes it with the workspace.
+  the host until the next rebuild, which removes it before building,
+  logging `removed orphan data disk`, or fails as
+  `remove orphan data disk: <error>` when it cannot; `hvm rm` removes it
+  with the workspace.
+- A `build_only` secret is kept nowhere but in the build, so it must
+  resolve on every build: its source has to be present wherever
+  `hvm apply`, `hvm create` or `hvm rebuild` runs, and `hvm secrets`
+  resolves it too, though it sends nothing of it.
 - A suspend whose freeze does not answer within 60 s is abandoned with the
   workspace running; a thaw that does not reach the agent either can leave
   the data mount frozen until `hvm stop` then `hvm start`, or a retried

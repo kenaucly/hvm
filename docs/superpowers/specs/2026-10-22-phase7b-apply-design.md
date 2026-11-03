@@ -16,7 +16,7 @@ Decided during design on 2026-10-22:
 - The plan is computed by hvmd, where the truth is, over a new route; the steps are run by the CLI through the routes that exist, so each step's failure, exit code and resulting state are those of the command it is today, and a rerun of apply recomputes the plan from the live row and resumes. The per-workspace lock is released between steps, as between any two commands.
 - hvmd records a digest of the build context at create and rebuild, so apply tells a Dockerfile change from none. The digest covers the entries of the packed context, not the tar bytes, so modification times do not count.
 - The CLI packs the context twice when the plan has a build step: once for the digest in the plan request, once for the upload. hvmd stores the digest of what it received.
-- `SetSecrets` compares the incoming secrets with the stored ones and does nothing when they are the same, reporting `unchanged`.
+- `SetSecrets` compares the incoming secrets with the stored ones and does nothing when they are the same, reporting `unchanged`. Amended in 7d: `unchanged` holds only while no delivery or `on_secrets` hook is pending on the row; a failed or cut-off one leaves the row's `secrets_pending` set, and the same set is then stored, delivered and its hook run again.
 - Dropping the data disk is `hvm rebuild --drop-data`, which keeps the name, address, jail, host key and snapshots that `rm` and `create` lose; apply plans it and refuses to run it without the same flag. The refusal without the flag names both ways forward.
 - `--dry-run` prints the plan and exits 0 whatever it holds.
 
@@ -79,7 +79,7 @@ A workspace in `starting`, `stopping`, `suspending` or `snapshotting` is `ErrSta
 
 **Digest on create and rebuild.** `m.build` extracts through `ExtractDigest` with the spec's Dockerfile name and returns the digest, which the create row and the rebuild write-back store. Amended in 7b: `Create` writes the digest after the commit, together with the default user in one spec update, since its row exists before the upload is read; the rebuild write-back carries it in its `SpecUpdate` as planned. A build that fails stores nothing.
 
-**SetSecrets.** After validation and before storing, the incoming list is compared with the stored rows: the same names in any order, and for each the same value, export, path, owner and mode. When equal, nothing is stored, nothing is delivered, no hook runs, and the stream ends with the workspace event marked `unchanged`; the response is otherwise as today.
+**SetSecrets.** After validation and before storing, the incoming list is compared with the stored rows: the same names in any order, and for each the same value, export, path, owner and mode. When equal, nothing is stored, nothing is delivered, no hook runs, and the stream ends with the workspace event marked `unchanged`; the response is otherwise as today. Amended in 7d: the comparison returns `unchanged` only while no delivery or `on_secrets` hook is pending on the row, recorded as `secrets_pending`; with it set, equal values are stored, delivered and the hook run as a change would be.
 
 ## Error handling
 

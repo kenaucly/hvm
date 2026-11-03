@@ -27,6 +27,8 @@ checks it cites by number are in `docs/SMOKE-CHECKS.md`.
 | 7b | `hvm apply` with a dry run, a build-context digest, `hvm rebuild --drop-data` and a clearer dropped-disk error, unchanged secrets left alone | Done 2026-10-22 |
 | 7c | Build secrets through BuildKit's secret mount, with the whole build run without the cache when the Dockerfile mounts one, and agent forwarding by default | Done 2026-10-22 |
 | 7e | In-guest ssh agent: a secret flagged `ssh_key` is loaded into an agent inside `hvm-agent` on `/run/hvm/ssh/agent.sock`, protocol 9, the forwarded agent kept as `SSH_AUTH_SOCK_FORWARDED` | Done 2026-11-02 |
+| 7d | Consolidation after 7c and 7e: stage-closure cache filter, ssh mounts, build-only secrets, hook timeout, redelivery after a failed hook, orphan data disk, agent protocol on the row, --check without hvmd, 130 through a context, the 7e review leftovers | Done 2026-11-03 |
+| 7f | hvm validate, hvm init, presets and a Dockerfile lint; the laptop's agent relayed into hvm exec and hooks; one lock across every hvm apply step | Not started |
 | 5 | Later: egress policies, `devcontainer.json`, prebuilt bases, multi-host | Not started |
 
 Each phase gets its own design spec under `docs/superpowers/specs/` and plan
@@ -477,21 +479,24 @@ Deferred to later:
 
 - Apply takes the workspace lock per step, so another command can run
   between two steps; one route holding the lock across every step was
-  left out.
+  left out. See 7f below.
 - The build context is packed twice for a create or a rebuild, once for
-  the digest and once for the upload.
+  the digest and once for the upload. Kept in 7d: Dmitry chose the two
+  streamed passes over a temp file.
 - Apply does not notice an hvmd upgrade whose agent needs a rebuild;
   recording the agent version per row would let it plan one. Such a
-  workspace still takes `hvm rebuild`.
+  workspace still takes `hvm rebuild`. Done in 7d; see 7d below.
 - A `data.ext4` left behind when its removal after a drop failed, or hvmd
   died between the row update and the removal, is not removed by a later
-  rebuild without `data`; `hvm rm` removes it with the workspace.
+  rebuild without `data`; `hvm rm` removes it with the workspace. Done in
+  7d; see 7d below.
 - After a failed `on_secrets`, `hvm secrets` with the same values does
   nothing; the hook's command is run with `hvm exec`, or a value changed.
-  A row flag recording a failed delivery would let a retry redeliver.
+  A row flag recording a failed delivery would let a retry redeliver. Done
+  in 7d; see 7d below.
 - 7c: build-time secrets through BuildKit `--secret`, without ssh mounts.
   Done; see 7c below.
-- A Dockerfile lint, `hvm validate`, `hvm init` and presets.
+- A Dockerfile lint, `hvm validate`, `hvm init` and presets. See 7f below.
 
 ### 7c: build secrets and agent forwarding
 
@@ -557,18 +562,23 @@ Deferred to later:
 - A stage-closure filter: `--no-cache-filter` for the stages that mount a
   secret and every stage that copies from one transitively, so stages
   that neither mount a secret nor copy from such a stage stay cached, with
-  `--no-cache` when any stage in the closure has no name.
-- Ssh mounts in the build, `--mount=type=ssh`.
+  `--no-cache` when any stage in the closure has no name. Done in 7d; see
+  7d below.
+- Ssh mounts in the build, `--mount=type=ssh`. Done in 7d; see 7d below.
 - A build-only secret, kept out of the store and the guest; it would make
-  `hvm apply` carry values on every run to detect a change.
+  `hvm apply` carry values on every run to detect a change. Done in 7d;
+  see 7d below.
 - Agent forwarding into `hvm exec` and hooks. Amended in 7e: exec and
   hooks get the in-guest agent for the keys the workspace holds; see 7e
-  below. A relayed laptop agent stays deferred.
+  below. A relayed laptop agent stays deferred. See 7f below.
 - The 7b leftovers: a row flag recording a failed delivery, so a retry of
   `hvm secrets` redelivers, and the orphan `data.ext4` a failed drop
   leaves; the per-step lock, the double pack and the agent-version
   check of apply; a Dockerfile lint, `hvm validate`, `hvm init` and
-  presets.
+  presets. Done in 7d for the flag, the orphan disk and the agent-version
+  check, and the double pack kept by Dmitry's choice; see 7d below. The
+  per-step lock, the lint, `hvm validate`, `hvm init` and presets: see 7f
+  below.
 
 ### 7e: in-guest ssh agent
 
@@ -636,7 +646,7 @@ replaced it, so it never signs with a dropped key or sees a later set.
 
 Deferred to later:
 
-- A relayed laptop agent into `hvm exec` and hooks.
+- A relayed laptop agent into `hvm exec` and hooks. See 7f below.
 - A passphrase, or a `passphrase:` secret, for an encrypted key.
 - Ssh certificates; key lifetimes and confirmation; an agent socket the
   user chooses.
@@ -645,7 +655,7 @@ Deferred to later:
 - 7d, the consolidation designed in
   `docs/superpowers/specs/2026-10-22-phase7d-consolidation-design.md` and
   not yet implemented, is the phase that follows, its migration renumbered
-  11 and its smoke checks 81 to 88.
+  11 and its smoke checks 81 to 88. Done; see 7d below.
 
 Deferred to 7d from the 7e reviews, every item the task reviews and the
 final review set aside as minor:
@@ -656,36 +666,155 @@ final review set aside as minor:
   socket file still exists, nor re-apply a changed uid; an `Lstat` for a
   socket before the early return, falling through to `up`, closes both.
   The `Keyring.Dir` doc should say `Close` leaves the socket and the
-  directory in place.
+  directory in place. Done in 7d.
 - `agent/secrets.go`: the `SecretWriter` doc names the not-a-key text but
   not the passphrase text; the `NewRunSecrets` doc should warn that a test
   must never pass a flagged key with nil keys, since the package keyring's
-  directory is fixed by the first root it sees.
+  directory is fixed by the first root it sees. Done in 7d.
 - Agent tests: a failed chown or rename leaving no `.agent.sock.tmp`; the
   leftover tmp removed before the bind; a refusal after a successful
   flagged set keeping the old keys and files; the no-socket assertion of
   `TestWriteSecretsRefusesBadKey` cannot fail on a fresh keyring; the
   snippet test reads shell variables, so a `printenv` through a child
   would pin the `export`; `builder_test.go` pins the snippet as a second
-  escaped literal.
+  escaped literal. Done in 7d.
 - `internal/sshkey`: `ParsePrivate` drops the underlying parse error
   behind `ErrNotKey`; its doc, the README, the example comment and the
   reference say "unencrypted OpenSSH private key" though PEM RSA, EC and
   PKCS#8 keys parse too; the `pem` result of `sshkeytest.Ed25519` shadows
-  the `encoding/pem` import; `TestParsePrivate` has no subtests.
+  the `encoding/pem` import; `TestParsePrivate` has no subtests. Done in
+  7d, except the wrapping. Decided in 7d: `ParsePrivate` keeps the bare
+  error, since its text is pinned by checks 75 to 80 and the docs, and the
+  `x/crypto` texts behind it say nothing a user can act on; the docs now
+  say OpenSSH or PEM.
 - `secrets.Check` parses an oversized flagged value before the size line
-  refuses it, and `Report` shows only the parse error.
+  refuses it, and `Report` shows only the parse error. Done in 7d for the
+  order, the size now checked first. Decided in 7d: `Report` is unchanged,
+  since `--check` reports whether a source resolves and not the size
+  limits, and no private key is over 64 KiB.
 - Test polish: `TestProtocolEightFields` asserts 9 under a name about 8;
   nine schema-version literals in `store_test.go` could be
   `len(migrations)`; `TestCreateRefusesBadSSHKey` passed before the change
-  it sits beside; two new `manager` tests lack a one-line comment.
+  it sits beside; two new `manager` tests lack a one-line comment. Done in
+  7d, the schema versions through `len(migrations)`.
 - Docs: the 7a spec's decision bullet ending "hooks and `hvm exec` still
   get none" lacks a 7e amendment; the README's `ssh_key` example reuses
   the name `git_ssh_key` from the `path` example above it; the skill's
   "Check secrets resolve" row omits that an unparsable flagged key exits 1
   even when optional; the README's mixed-set wording could say a login then
   has no working agent under `SSH_AUTH_SOCK` and should use
-  `SSH_AUTH_SOCK_FORWARDED`.
+  `SSH_AUTH_SOCK_FORWARDED`. Done in 7d.
+
+### 7d: consolidation after 7c and 7e
+
+Done; spec at
+`docs/superpowers/specs/2026-10-22-phase7d-consolidation-design.md`, plan
+at `docs/superpowers/plans/2026-10-22-phase7d-consolidation.md`. Closes
+the items the 7a, 7b, 7c and 7e reviews deferred, around one design
+change: a Dockerfile that mounts a secret no longer rebuilds every stage.
+hvmd passes `--no-cache-filter` for the stage closure, the stages that
+mount a secret or an ssh key and every stage that depends on one,
+transitively, through `FROM`, `COPY --from` or a `from=` mount option, and
+`--no-cache` for the whole build only when the closure holds a stage
+without a name or a stage outside it makes a reference with `$`, so
+unrelated stages stay cached again; the scan removes the quotes of a
+`--mount` flag as BuildKit does. A `RUN --mount=type=ssh,id=NAME` is fed
+from a secret holding a private key, `--ssh NAME=FILE` for the mounted ids
+only, and the build-secrets digest covers the ssh ids with the secret
+ids. `build_only: true` keeps a secret to the build: hvmd never stores,
+delivers, snapshots or reports it, the CLI leaves it out of `hvm secrets`
+and the plan's count, and it takes no `export`, `path`, `owner`, `mode`
+or `ssh_key`. `hooks.timeout` limits each hook command, which past it
+fails as `<hook> <i>/<n>: timed out after <timeout>`, the workspace
+running. Store migration 11 adds `secrets_pending`, so a failed delivery
+or `on_secrets` hook makes the same `hvm secrets` deliver and run the hook
+again instead of printing `unchanged`, and `agent_protocol` on workspaces
+and snapshots, recorded at create and rebuild and by a start that refuses
+an old agent, shown by `hvm inspect`, so `hvm apply` plans
+`rebuild: agent outdated`. A rebuild removes an orphan `data.ext4`,
+logging `removed orphan data disk`; a build whose secrets directory could
+not be removed fails as `build user image: remove build secrets: <error>`;
+`hvm secrets --check` runs before the endpoint is resolved, so an unknown
+context does not stop it; a Ctrl-C that tears a context's tunnel down
+exits 130 from `hvm apply` and `hvm secrets`; rebuild and restore write
+`create_pending` in their one spec update. The items the 7e reviews set
+aside are closed or ruled on, as the 7e section above marks them (smoke
+checks 81 to 88).
+
+Decided during design:
+
+- The cache rule is a closure. 7c's `--no-cache-filter` on the mounting
+  stage alone served the final stage's `COPY --from` of it from the cache;
+  probes on 2026-10-22 with a 12, 12, 20, 12, 20, 12 sequence of values
+  found the filter on the mounting stage and on the stage that copies from
+  it right every time, as `--no-cache` is. A `FROM` child, a `from=` mount
+  and a `COPY --from=0` by index join the closure anyway, since a filtered
+  stage never consults the cache.
+- Every reference the scan cannot resolve fails closed to `--no-cache`.
+- A failed delivery or `on_secrets` hook is recorded on the row, not
+  inferred from the values, so a retry with the same values redelivers.
+- The agent protocol is recorded per row at create and rebuild, and by a
+  start that refuses an old agent, so a row built before 7d, which has
+  none, plans nothing on that account until a start has seen its agent.
+- The double pack of the build context in `hvm apply` stays: Dmitry chose
+  the two streamed passes over a temp file.
+- Ssh mounts are fed from a secret's value, not from a relayed agent.
+  BuildKit's `--ssh ID=PATH` takes a private key file and fails the build
+  on a file that is not a key even when nothing mounts it, so hvmd offers
+  only the ids the Dockerfile mounts as ssh.
+- A build-only secret leaves no value in hvmd: its share of the
+  build-secrets digest is all hvmd keeps, and the CLI provides the value on
+  every command that builds.
+- A hook timeout applies per command, and absent means no limit.
+
+Decided during implementation: `ssh_key` joined the keys `build_only`
+refuses, since a build-only value never reaches the guest whose keyring
+the flag feeds, the message reading
+`secrets[i]: build_only takes no export, path, owner, mode or ssh_key`;
+`SetSecrets` sets the pending flag before it replaces the rows, so a
+failed write of the rows leaves the flag set and the next call
+redelivers; the `$` rule is relative to the closure, a `$` reference
+setting `--no-cache` only from a stage outside it when some stage mounts a
+secret or a key; the in-guest agent's `Load` with its listener up checks
+the socket and rebinds it through `up` when it is gone, not a socket, or
+for another owner, rather than chowning inside the user's directory, so
+root never touches a path in a directory the user owns; the migration
+tests assert `len(migrations)` rather than a schema-version literal;
+`Restore`'s write-back after a failed copy restores the row's own
+`create_pending`; and only an expired limit is `timed out`, a guest
+failure under a limit staying `guest unreachable`.
+
+Deferred to later:
+
+- The laptop's agent relayed into `hvm exec` and hooks, and one lock
+  across every `hvm apply` step. See 7f below.
+- `hvm validate`, `hvm init`, presets and a Dockerfile lint. See 7f
+  below.
+- A cache for the steps that mount a secret; feeding the ssh mounts from
+  the in-guest keyring rather than from the secret's value, since the
+  build runs on the host.
+- Hooks as another user or with a pty, `hvm cp`, persisted paths instead
+  of a whole data mount, the Windows context client, the OpenAPI document.
+
+### 7f: validate, init, presets and lint
+
+Not started; no spec yet. The scope, from the 7d spec's out-of-scope list
+and the items 7e moved out:
+
+- `hvm validate`, `hvm init`, presets and a Dockerfile lint, deferred
+  since 7b: new CLI surface, each with a design of its own.
+- The laptop's ssh agent relayed into `hvm exec` and hooks, which needs an
+  agent relay session in the wire protocol and a protocol bump, so every
+  workspace rebuilds once.
+- One lock held across every `hvm apply` step, which needs a lease or an
+  apply route in hvmd.
+
+It waits because none of it closes a gap in what shipped: 7e gave
+`hvm exec` and hooks the workspace's own keys, so a relay would add only
+the laptop-only ones and would not survive a sleeping laptop either;
+apply's per-step lock leaves a race that the next apply plans around; and
+the new commands want a design of their own rather than a
+consolidation's.
 
 ### 5: later
 

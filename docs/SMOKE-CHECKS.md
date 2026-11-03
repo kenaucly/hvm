@@ -486,3 +486,93 @@ never changes. The README is the user manual.
     passes; with an ssh agent holding a key where `hvm` runs,
     `hvm ssh demo -- 'bash -l -c "ssh-add -l; echo \${SSH_AUTH_SOCK_FORWARDED-unset}"'`
     lists the laptop's key and prints `unset`.
+81. From the repository root, `hvm rm --force demo` if it exists,
+    `rm -rf /tmp/hvm-build && cp -r examples/ubuntu /tmp/hvm-build && cd /tmp/hvm-build`,
+    then
+    `printf 'FROM ubuntu:24.04 AS builder\nRUN echo built > /built\nFROM ubuntu:24.04 AS tokens\nRUN --mount=type=secret,id=GITHUB_TOKEN,required=true wc -c < /run/secrets/GITHUB_TOKEN > /token-length\n' | cat - Dockerfile.hvm > D && mv D Dockerfile.hvm`,
+    `sed -i 's/^FROM ubuntu:24.04$/FROM ubuntu:24.04 AS final/' Dockerfile.hvm`
+    and
+    `printf 'COPY --from=builder /built /built\nCOPY --from=tokens /token-length /token-length\n' >> Dockerfile.hvm`.
+    `GITHUB_TOKEN=hvm-token-7d hvm create -f hvm.yaml` streams the build
+    and prints `created demo (<id>)`; `hvm start demo` and
+    `hvm exec demo -- cat /token-length` prints `12`.
+    `hvm stop demo && GITHUB_TOKEN=hvm-token-7d hvm rebuild -f hvm.yaml`
+    streams a build in which the `builder` stage's `RUN echo built` prints
+    `CACHED` while the `tokens` stage's `RUN` and the `final` stage's
+    steps run again, and prints `rebuilt demo (<id>)`.
+    `GITHUB_TOKEN=hvm-token-7d-rotated hvm apply -f hvm.yaml` plans
+    `rebuild: build secret changed` and `start`, and
+    `hvm exec demo -- cat /token-length` prints `20`;
+    `GITHUB_TOKEN=hvm-token-7d hvm apply -f hvm.yaml` plans the same and
+    the file prints `12` again.
+82. `rm -f /tmp/hvm-deploy-key* && ssh-keygen -q -t ed25519 -N '' -f /tmp/hvm-deploy-key`,
+    `printf '  - name: DEPLOY_KEY\n    file: /tmp/hvm-deploy-key\n' >> hvm.yaml`,
+    `sed -i 's|^RUN --mount=type=secret,id=GITHUB_TOKEN,required=true \(.*\)$|RUN --mount=type=secret,id=GITHUB_TOKEN,required=true \1\nRUN apt-get update \&\& apt-get install -y --no-install-recommends openssh-client\nRUN --mount=type=ssh,id=DEPLOY_KEY,required=true ssh-add -l > /deploy-fingerprint|' Dockerfile.hvm`
+    and
+    `echo 'COPY --from=tokens /deploy-fingerprint /deploy-fingerprint' >> Dockerfile.hvm`.
+    `GITHUB_TOKEN=hvm-token-7d hvm apply -f hvm.yaml` plans
+    `rebuild: build context changed`, the build passes, and
+    `hvm exec demo -- cat /deploy-fingerprint` prints one line whose
+    `SHA256:` fingerprint equals the one
+    `ssh-keygen -lf /tmp/hvm-deploy-key.pub` prints;
+    `hvm exec demo -- grep -rlF "$(sed -n 5p /tmp/hvm-deploy-key)" /etc /usr /srv /root /home /var /opt`,
+    the line of the key that holds its private half, since line 2 of
+    every ed25519 key is the same, prints nothing and exits 1;
+    `hvm exec demo -- cat /run/hvm/secrets/DEPLOY_KEY` prints the key,
+    since the entry is not yet `build_only`.
+83. `sed -i 's|^    file: /tmp/hvm-deploy-key$|    file: /tmp/hvm-deploy-key\n    build_only: true|' hvm.yaml`,
+    GNU sed turning the `\n` into a line break.
+    `GITHUB_TOKEN=hvm-token-7d hvm apply -f hvm.yaml` plans and runs
+    `secrets: 1 declared` alone, printing `secrets of demo updated` and
+    `delivered`; `hvm exec demo -- test -e /run/hvm/secrets/DEPLOY_KEY`
+    exits 1 and `hvm inspect demo` lists `GITHUB_TOKEN` alone under
+    `secrets`.
+    `rm -f /tmp/hvm-deploy-key* && ssh-keygen -q -t ed25519 -N '' -f /tmp/hvm-deploy-key`,
+    then `GITHUB_TOKEN=hvm-token-7d hvm apply --dry-run -f hvm.yaml` plans
+    `rebuild: build secret changed`, and
+    `GITHUB_TOKEN=hvm-token-7d hvm apply -f hvm.yaml` rebuilds,
+    `hvm exec demo -- cat /deploy-fingerprint` printing the new key's
+    fingerprint. `GITHUB_TOKEN=hvm-token-7d hvm secrets --check -f hvm.yaml`
+    lists both names as `ok`.
+84. `printf 'hooks:\n  timeout: 2s\n  on_start:\n    - sleep 30\n' >> hvm.yaml`,
+    then `GITHUB_TOKEN=hvm-token-7d hvm apply --no-start -f hvm.yaml`
+    plans `stop: workspace is running` and `resize: hooks` and runs them.
+    `hvm start demo` prints `hvm: on_start 1/1: sleep 30`, then
+    `hvm: on_start 1/1: timed out after 2s; workspace is running` on
+    stderr and exits 1 within a few seconds; `hvm ls` shows
+    `demo running`; `hvm inspect demo` shows `"timeout": "2s"` under
+    `hooks`.
+85. `sed -i 's|^  on_start:$|  on_secrets:|; s|^    - sleep 30$|    - test -f /tmp/ok|; /^  timeout: 2s$/d' hvm.yaml`,
+    then `GITHUB_TOKEN=hvm-token-7d hvm apply -f hvm.yaml` plans `stop`,
+    `resize: hooks` and `start` and runs them.
+    `GITHUB_TOKEN=hvm-token-7d-rotated hvm secrets -f hvm.yaml` prints
+    `hvm: on_secrets 1/1: test -f /tmp/ok` and
+    `hvm: on_secrets 1/1 failed: exit status 1; secrets delivered`, exit
+    1. `hvm exec demo -- touch /tmp/ok`, then the same
+    `GITHUB_TOKEN=hvm-token-7d-rotated hvm secrets -f hvm.yaml` prints the
+    marker line, `secrets of demo updated` and `delivered`, exit 0,
+    instead of `unchanged`; a third run prints
+    `secrets of demo unchanged`.
+86. `hvm stop demo`,
+    `ID=$(hvm inspect demo | sed -n 's/.*"id": "\([0-9a-f]*\)".*/\1/p')`,
+    `sudo touch /var/lib/hvm/vms/$ID/data.ext4`, then
+    `GITHUB_TOKEN=hvm-token-7d-rotated hvm apply -f hvm.yaml` plans
+    `rebuild: build secret changed` and `start`, the plan naming no data
+    disk; after it `sudo test ! -e /var/lib/hvm/vms/$ID/data.ext4`
+    succeeds and
+    `journalctl -u hvmd --since '-5 min' | grep 'removed orphan data disk'`
+    shows one line with `workspace=$ID`.
+87. `GITHUB_TOKEN=x hvm --context nosuch secrets --check -f hvm.yaml`
+    prints the `NAME SOURCE STATUS` table with both names `ok` and exits
+    0, and `HVM_CONTEXT=nosuch GITHUB_TOKEN=x hvm secrets --check -f hvm.yaml`
+    does the same, while `hvm --context nosuch ls` exits 1 with an error
+    naming `nosuch`.
+88. `hvm inspect demo` shows `"agent_protocol": 9`.
+    `sed -i 's|^RUN --mount=type=secret,id=GITHUB_TOKEN,required=true |RUN --mount="type=secret,id=GITHUB_TOKEN,required=true" |' Dockerfile.hvm`,
+    then `GITHUB_TOKEN=hvm-token-7d hvm apply -f hvm.yaml` plans
+    `rebuild: build context changed` and
+    `hvm exec demo -- cat /token-length` prints `12`;
+    `GITHUB_TOKEN=hvm-token-7d-rotated hvm apply --dry-run -f hvm.yaml`
+    plans `rebuild: build secret changed`, so the quoted mount was read,
+    and `GITHUB_TOKEN=hvm-token-7d-rotated hvm apply -f hvm.yaml` leaves
+    `/token-length` at `20`.

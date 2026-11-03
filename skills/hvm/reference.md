@@ -22,12 +22,15 @@ remedy; `hvm inspect NAME` shows `last_error` for a failed start.
 | `secret NAME: key has a passphrase; decrypt it with a command source or ssh-keygen -p on a copy` | a flagged key is encrypted and is never prompted for; give the entry a `command:` source that prints the decrypted key, or run `ssh-keygen -p` on a copy and point `file:` at the copy |
 | `secret NAME: not set, skipped` (stderr, no `hvm:`) | an `optional: true` secret did not resolve; the command went on without it |
 | `hvm.yaml: hooks.on_create[1]: command is empty`, `... command is longer than 4096 bytes`, `hooks.on_start: 65 commands is over the limit of 64` | fix the hook list; an unknown hook name is the YAML decoder's `field on_stop not found in type api.Hooks` |
+| `hvm.yaml: hooks.timeout: must be a positive duration such as 10m` | `timeout` takes a Go duration above zero, `30s`, `10m`, `1h30m`; leave it out for no limit |
+| `hvm.yaml: secrets[0]: build_only takes no export, path, owner, mode or ssh_key` | a build-only secret never reaches the guest; drop the other keys, or drop `build_only` |
 | `hvm.yaml: secrets[0].path: "etc/key" is not absolute; use /... or ~/...` | give `/abs/path` or `~/path` |
 | `hvm.yaml: secrets[0].path: /var/lib/hvm/paths is inside /var/lib/hvm` | `/run/hvm`, `/var/lib/hvm`, `/proc`, `/sys` and `/dev` are refused; `secrets[0].path: must not contain a newline` likewise |
 | `hvm.yaml: secrets[1].path: duplicate of secrets[0]` | two entries give the same `path` for the same owner; a `~/` path is compared with its `owner`, so `~/k` for two owners, or `~/k` and `/root/k`, do not collide; an absolute path collides whoever owns it |
 | `hvm.yaml: secrets[0].owner: needs path`, `secrets[0].mode: "0200" is not three or four octal digits from 0400 to 0777` | `owner` and `mode` only go with `path`; the mode must leave the owner able to read |
 | `on_create 2/2 failed: exit status 1; workspace is running` (start, exit 1) | a hook command failed; the workspace is `running` with `create_pending` kept; look with `hvm exec`, fix, `hvm stop` and `hvm start` reruns `on_create` |
-| `on_secrets 1/1 failed: exit status 1; secrets delivered` (secrets, exit 1) | the new values are in place; the `on_secrets` command failed; rerunning `hvm secrets` with the same values does nothing, so run the command with `hvm exec`, or change a value |
+| `on_create 1/1: timed out after 10m; workspace is running` (start, exit 1) | a hook command ran past `hooks.timeout` and was terminated; as a failed command: the workspace is `running`, `create_pending` kept; raise the timeout or fix the command, then `hvm apply` |
+| `on_secrets 1/1 failed: exit status 1; secrets delivered` (secrets, exit 1) | the new values are in place; the `on_secrets` command failed; fix what it needs, then the same `hvm secrets` again delivers and reruns the hook, since hvmd remembers the failure, instead of printing `unchanged` |
 | `on_start 1/1: guest unreachable: <message>` | the hook could not reach the agent; the workspace is running, check `hvm logs NAME` |
 | `on_create 2/2 interrupted` (hvmd's log; the client exited 130 on Ctrl-C) | the hook was terminated in the guest; `create_pending` is kept, so the next start reruns it |
 | `agent: setup failed: secret NAME: owner alice: unknown user` | the `owner` of a secret's `path` does not exist in the guest; add the user or fix `owner` |
@@ -49,7 +52,11 @@ remedy; `hvm inspect NAME` shows `last_error` for a failed start.
 | `agent: protocol N not supported; run hvm rebuild` | the workspace was built by an older agent, as `agent: protocol 8 not supported; run hvm rebuild` for one built before the in-guest ssh agent; `hvm stop`, `hvm rebuild -f hvm.yaml`, `hvm start` |
 | `guest unreachable: protocol N not supported; run hvm rebuild` | same, on a workspace that was running during the upgrade |
 | `connection to guest lost` (exit 125) | the workspace stopped, suspended or hvmd restarted during the session; the command in the guest is terminated |
-| `secrets stored; delivery failed: ...; they apply at the next start` | values saved; the running guest did not take them; `hvm stop && hvm start` delivers them, while `hvm secrets` with the same values only prints `secrets of NAME unchanged` |
+| `secrets stored; delivery failed: ...; they apply at the next start` | values saved; the running guest did not take them; the same `hvm secrets` again redelivers them and runs `on_secrets`, or `hvm stop && hvm start` delivers them |
+| `build user image: remove build secrets: <error>` | the build passed but hvmd could not remove the build's secret files, so it failed the build; tell the host's admin |
+| `failed to parse NAME: ssh: no key found` (build output) | a `--mount=type=ssh,id=NAME` is fed a secret that is not a private key; point its source at the private key |
+| `unset ssh forward key NAME` (build output) | a `--mount=type=ssh,id=NAME,required=true` has no secret `NAME`, as an optional one that was skipped; declare it or make it resolve |
+| `remove orphan data disk: <error>` (rebuild) | a `data.ext4` the workspace no longer names could not be removed before the build; tell the host's admin |
 | `snapshot LABEL not found` | no ready snapshot of that label for this user; `hvm snapshot ls` |
 | `snapshot LABEL already exists` | labels are unique per user; pick another or `hvm snapshot rm` |
 | `invalid request: label: must match ^[a-z]([a-z0-9-]{0,29}[a-z0-9])?$` | labels follow workspace name rules |
@@ -64,9 +71,16 @@ remedy; `hvm inspect NAME` shows `last_error` for a failed start.
   to hvmd, which stores them and delivers them at every start. The
   Dockerfile build gets every one as a BuildKit secret, read only by a
   step that mounts it, `RUN --mount=type=secret,id=NAME,required=true CMD`,
-  at `/run/secrets/NAME`; a Dockerfile that mounts a secret builds with
-  `--no-cache`, every step run again, so keep the step in a named stage,
-  left behind, and copy its result out.
+  at `/run/secrets/NAME`, and a `file:` secret holding a private key is
+  offered to `RUN --mount=type=ssh,id=NAME` as an ssh agent. The stages
+  that mount a secret or an ssh key and every stage that depends on one,
+  through `FROM`, `COPY --from` or a `from=` mount option, run again on
+  every build with `--no-cache-filter`; unrelated stages stay cached. An
+  unnamed stage among them, or a `$VAR` reference in another stage, runs
+  the whole build with `--no-cache`. Keep the step in a named stage, left
+  behind, name the final stage, and copy the result out. `build_only: true`
+  keeps a secret to the build: never stored, never in the guest, resolved
+  on every `create`, `rebuild` and `apply`.
 - In the guest: `/run/hvm/secrets/NAME` (0400, default user), `/run/hvm/env`
   with `export NAME='value'` lines (0440, root and the default user's
   group), sourced by login shells through `/etc/profile.d/hvm-secrets.sh`
@@ -86,7 +100,8 @@ remedy; `hvm inspect NAME` shows `last_error` for a failed start.
 - Hooks run in the guest through hvmd, not through the CLI: after the
   boot, the data disk mount and the secrets, as `/bin/sh -c CMD`, default
   user, home directory, no terminal, stdin closed, the exported secrets
-  and `HVM_HOOK` in the environment, no timeout, the in-guest ssh agent
+  and `HVM_HOOK` in the environment, a timeout only when `hooks.timeout`
+  is set, each command ending as failed past it, the in-guest ssh agent
   when a key is flagged, never the laptop's. Output streams through
   `hvm start` after `hvm: on_create 1/2: CMD` marker lines. `on_create`
   runs at the first start after `create` or `rebuild` and until
@@ -112,14 +127,17 @@ remedy; `hvm inspect NAME` shows `last_error` for a failed start.
   `create: no such workspace`; `stop: workspace is running`,
   `stop: workspace is suspended` or `stop: on_create pending`; `rebuild`
   with the first of `image unknown` (built before apply existed),
-  `build context changed`, `build secret changed` (a secret the
-  Dockerfile mounts has a new value), `hvm.yaml adds a data disk`,
+  `agent outdated` (built with an agent of another protocol than hvmd's,
+  `agent_protocol` in `hvm inspect`), `build context changed`,
+  `build secret changed` (a secret the Dockerfile mounts has a new value),
+  `hvm.yaml adds a data disk`,
   `data disk dropped; /home will be lost`, `data disk is missing`;
   `resize: memory_mib 2048 to 4096, disk_gib 10 to 20` (also `vcpus`,
   `data.size_gib`, `data.mount /home to /srv`, `dns`, `hooks`);
-  `secrets: N declared` whenever secrets are declared and nothing is
-  created or rebuilt, a no-op when the values are unchanged; `start`
-  unless `--no-start`. Nothing to do but start prints
+  `secrets: N declared` whenever secrets other than `build_only` ones are
+  declared and nothing is created or rebuilt, a no-op when the values are
+  unchanged and no earlier delivery or hook failed; `start` unless
+  `--no-start`. Nothing to do but start prints
   `no changes for NAME`, so a second run with nothing edited prints it
   only for a YAML without secrets; with secrets declared it plans
   `secrets: N declared` alone, which prints `secrets of NAME unchanged`.
@@ -138,7 +156,11 @@ remedy; `hvm inspect NAME` shows `last_error` for a failed start.
   only a `hvm restore` of an earlier snapshot brings them back.
 - `hvm secrets` with the names, values, export and `ssh_key` flags, paths,
   owners and modes hvmd already holds prints `secrets of NAME unchanged`:
-  nothing is stored or delivered and `on_secrets` does not run.
+  nothing is stored or delivered and `on_secrets` does not run. After a
+  failed or cut-off delivery or `on_secrets` hook, hvmd remembers it, and
+  the same `hvm secrets` delivers and runs the hook again until both
+  succeed. `hvm secrets --check` needs no hvmd, so an unknown `--context`
+  does not stop it.
 - `hvm snapshot take` on a running workspace pauses it for the copy
   (processes and sessions stall and continue; new sessions refused). It
   holds disks, spec, default user, secrets and host key, no memory. A

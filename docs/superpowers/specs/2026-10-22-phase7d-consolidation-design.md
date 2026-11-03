@@ -69,7 +69,13 @@ reach the store or the guest, and a timeout for hook commands.
   `--mount=` of a `RUN`. A stage is referenced by its name, compared without
   case, or by its zero-based index. A reference that matches no stage is an
   image and is ignored. A reference the scan cannot resolve, one containing
-  `$`, sets `Unnamed`.
+  `$`, sets `Unnamed`. Amended in 7d: the `$` rule is relative to the
+  closure: a reference containing `$` sets `Unnamed` only when some stage
+  mounts a secret or an ssh key and the stage holding the reference is
+  outside the closure once every resolvable reference has been followed,
+  since only then could it hide a dependency on a filtered stage; a `$`
+  inside the closure is harmless, and a Dockerfile without a mount returns
+  the zero `Mounts`.
 - `Unnamed` is set when the closure holds a stage without a name, an
   unresolvable reference, or a secret or ssh mount whose id cannot be read.
 - Heredoc bodies and comment lines are skipped as in 7c; continuations are
@@ -105,7 +111,10 @@ mounts.Stages`, `SSH: mounts.SSH`, and computes the digest over `IDs` and
   `api.Secret` gains `BuildOnly bool` with the tag `build_only,omitempty`.
   `build_only: true` together with `export: true`, `path`, `owner` or
   `mode` is a spec error: `secrets[i]: build_only takes no export, path,
-  owner or mode`.
+  owner or mode`. Amended in 7d: `ssh_key` joined the refused keys, since a
+  build-only value never reaches the guest whose keyring the flag feeds,
+  and the message reads `secrets[i]: build_only takes no export, path,
+  owner, mode or ssh_key`.
 - hvmd never stores a build-only secret: `secretRows` leaves it out of the
   rows written to `secrets`, so it is not delivered, not snapshotted and not
   reported by `GET`. `Create`, `Rebuild` and `build` receive the full list
@@ -119,9 +128,16 @@ mounts.Stages`, `SSH: mounts.SSH`, and computes the digest over `IDs` and
   build-only secret skipped sends the digest of the others, as 7c does.
 - Migration 10 adds `secrets_pending INTEGER NOT NULL DEFAULT 0` to
   `workspaces`; `store.Workspace.SecretsPending bool` and
-  `Store.SetSecretsPending(ctx, id, pending)`. `SetSecrets` on a running
+  `Store.SetSecretsPending(ctx, id, pending)`. Amended in 7d: the migration
+  shipped as 11, since 7e took 10, as the `Amended in 7e:` sentence of
+  "Documentation" says; every "Migration 10" and "migration 10" of this
+  spec's 7d sections means 11. `SetSecrets` on a running
   workspace sets it after `ReplaceSecrets` and before `deliver`, and clears
-  it after both the delivery and the `on_secrets` hook succeeded. While it
+  it after both the delivery and the `on_secrets` hook succeeded. Amended
+  in 7d: `SetSecrets` sets the flag before `ReplaceSecrets`, not after, so
+  a failed write of the rows leaves the flag set over the old rows and the
+  next call redelivers them, while a flag set after a successful replace
+  could be lost if its own write failed. While it
   is set, equal values no longer return unchanged: the delivery and the
   hook run again and the CLI prints the lines of a change. A start does not
   clear it, since `Setup` writes the secrets but runs no `on_secrets`. The
@@ -195,7 +211,7 @@ that a start has not refused yet.
 | secrets dir not removed after a successful build | hvmd, create or rebuild | `build user image: remove build secrets: <error>` |
 | ssh mount whose secret is not a private key | BuildKit, in the build output | `failed to parse NAME: ssh: no key found`, the build fails as `build user image: ...` |
 | ssh mount `required=true` with no secret of that id | BuildKit, in the build output | `unset ssh forward key NAME` |
-| `build_only` with export, path, owner or mode | CLI, spec load | `secrets[i]: build_only takes no export, path, owner or mode` |
+| `build_only` with export, path, owner or mode | CLI, spec load | `secrets[i]: build_only takes no export, path, owner or mode`. Amended in 7d: with `ssh_key` too, `secrets[i]: build_only takes no export, path, owner, mode or ssh_key` |
 | `hooks.timeout` zero, negative or unparsable | CLI, spec load | `hooks.timeout: must be a positive duration such as 10m` |
 | hook command past the timeout | hvmd, start or secrets stream | `hvm: on_create 1/1: timed out after 10m`, exit 1, workspace running |
 | orphan data disk not removable | hvmd, rebuild | `remove orphan data disk: <error>` |

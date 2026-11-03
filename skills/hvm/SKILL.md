@@ -78,6 +78,7 @@ data:                         # omit the key for no data disk; data: {} takes de
   mount: /home                # absolute, outside the image's own directories such as /etc /usr /lib /run /tmp /var/run
   size_gib: 10                # only grows; survives hvm rebuild
 hooks:                        # each a list of sh -c commands, run as the default user in its home
+  timeout: 10m                # each command's limit, a Go duration; absent means no limit
   on_create: [git clone https://github.com/acme/app ~/app]  # once per root disk: first start after create or rebuild
   on_start: [~/app/scripts/warm-cache]                       # every boot, after on_create; not on a resume
   on_secrets: [~/app/scripts/reload]                         # after hvm secrets delivers to a running workspace
@@ -95,6 +96,8 @@ secrets:                      # names only, never values
     mode: "0600"              # default 0600, 0400 to 0777; needs path
   - name: git_ssh_key
     ssh_key: true             # loaded into an in-guest ssh agent on /run/hvm/ssh/agent.sock; unencrypted private key, OpenSSH or PEM
+  - name: DEPLOY_KEY
+    build_only: true          # the Dockerfile build alone sees it; never stored, never in the guest; no export, path, owner, mode or ssh_key
 ```
 
 ```yaml
@@ -122,23 +125,25 @@ needs either, a clone with a secret key or a dependency install, in an
 
 | Need | Command |
 | --- | --- |
-| State, address, last error | `hvm ls`; `hvm inspect NAME` (JSON: `state`, `last_error`, `address`, `default_user`, `hooks`, `create_pending`, `context_digest`) |
+| State, address, last error | `hvm ls`; `hvm inspect NAME` (JSON: `state`, `last_error`, `address`, `default_user`, `hooks`, `create_pending`, `context_digest`, `agent_protocol`) |
 | Changed hvm.yaml, any key | `hvm apply -f hvm.yaml`, or `--dry-run` to see the plan; a dropped `data` needs `--drop-data` |
 | Create or start by hand | `hvm create -f hvm.yaml` builds a `stopped` workspace and prints `created NAME (ID)`; `hvm start NAME` boots it and runs the hooks |
-| Did setup finish | `hvm start NAME` exits 0 only when every hook command exited 0; `create_pending: true` in `hvm inspect` means `on_create` has yet to succeed |
+| Did setup finish | `hvm start NAME` exits 0 only when every hook command exited 0; `create_pending: true` in `hvm inspect` means `on_create` has yet to succeed; a command still running past `hooks.timeout` fails as `on_create 1/1: timed out after 10m; workspace is running` |
 | Run tests non-interactively | `hvm exec --user dev --workdir /home/dev/app NAME -- pytest -q` |
 | Secrets in a command | `hvm exec` as root or the default user puts exported secrets straight into the command's environment, so `sh -c 'echo $X'` sees them; files at `/run/hvm/secrets/NAME` (0400); a systemd unit, `hvm ssh NAME -- cmd` or another user gets nothing unless it sources `/run/hvm/env` (root and the default user only) |
 | Process that outlives the exec | `hvm exec NAME -- sh -c 'setsid CMD >/var/log/cmd.log 2>&1 </dev/null &'` (the agent kills the session's process group) or a systemd unit |
 | Reach a guest port | from the host, `curl http://ADDRESS:PORT/` with ADDRESS from `hvm ls` (owner or root only); from a laptop or for loopback-only servers, `hvm forward NAME LOCAL:REMOTE &` then `127.0.0.1:LOCAL` |
 | Copy files in or out | `hvm ssh-config NAME > NAME.ssh` then `rsync -a -e "ssh -F NAME.ssh" ./src/ NAME.default.hvm:src` (trailing slash: contents into `~/src`; rsync in the guest too) or `scp -F NAME.ssh file NAME.default.hvm:/path`; the alias is `NAME.<context>.hvm`, `default` for the local socket, as `hvm ssh-config` prints it; without rsync, `tar c . \| hvm exec NAME -- tar x -C /dst` or `hvm exec NAME -- cat /path > file` |
 | Check secrets resolve | `hvm secrets --check -f hvm.yaml`: NAME SOURCE STATUS, `ok`, `missing: <reason>` or `optional, missing: <reason>`; no values, nothing sent; exit 1 when a required one is missing; a flagged `ssh_key` value that is not a key is `missing: <reason>` and exits 1 even when optional |
-| Rotate a secret | `hvm secrets -f hvm.yaml` (running workspaces get it at once and run `on_secrets`; open shells keep old values); the same values print `secrets of NAME unchanged` and deliver and run nothing |
+| Rotate a secret | `hvm secrets -f hvm.yaml` (running workspaces get it at once and run `on_secrets`; open shells keep old values); the same values print `secrets of NAME unchanged` and deliver and run nothing, unless the last delivery or `on_secrets` hook failed: then the identical `hvm secrets` delivers and runs the hook again |
 | Secret a program reads at a fixed path | `path: ~/.ssh/id_ed25519` on the entry, with `owner` and `mode` if needed; the copy rests on disk, unlike `/run/hvm/secrets` |
 | Optional secret | `optional: true` on the entry: an unresolved source prints `secret NAME: not set, skipped` and the secret is left out |
-| Use the laptop's ssh keys in the guest | `hvm ssh NAME -- CMD` forwards the agent by default, as do `hvm forward` and the `hvm ssh-config` stanza; `hvm ssh NAME -- -a CMD` turns it off; hooks and `hvm exec` get the in-guest agent when the workspace holds a flagged key, never the laptop's |
+| Use the laptop's ssh keys in the guest | `hvm ssh NAME -- CMD` forwards the agent by default, as does the `hvm ssh-config` stanza, while `hvm forward` passes the option to an `ssh -N` that opens no session for it; `hvm ssh NAME -- -a CMD` turns it off; hooks and `hvm exec` get the in-guest agent when the workspace holds a flagged key, never the laptop's |
 | Keys that survive a laptop sleep | `ssh_key: true` on the secret's entry, then `hvm secrets -f hvm.yaml` or `hvm apply`: the key is loaded into an agent in the guest, and `ssh-add -l` there names it after the secret; login shells, `hvm exec` and hooks use it, so a process started from an `hvm ssh` login keeps its keys when the laptop sleeps; such a login keeps the forwarded agent as `SSH_AUTH_SOCK_FORWARDED`, and non-login shells, `hvm ssh NAME -- cmd` among them, keep the forwarded one |
-| Secret the Dockerfile needs | declare it in `hvm.yaml` as any secret, then `RUN --mount=type=secret,id=NAME,required=true CMD` reads it at `/run/secrets/NAME` during that step only; without `required=true` a skipped optional secret leaves the step without the file. A Dockerfile that mounts a secret builds with `--no-cache`, every step run again, so put the step in a named stage, `FROM IMAGE AS private`, that is left behind, and `COPY --from=private` its result, never the secret; a changed value makes `hvm apply` plan `rebuild: build secret changed`, while `hvm secrets` alone leaves the image as built |
-| Dockerfile changed | `hvm apply -f hvm.yaml` plans `rebuild: build context changed`, or `rebuild: build secret changed` when a secret the Dockerfile mounts has a new value, between a stop and a start (data disk kept); by hand `hvm stop NAME && hvm rebuild -f hvm.yaml && hvm start NAME`; a `touch` alone changes nothing |
+| Secret the Dockerfile needs | declare it in `hvm.yaml` as any secret, then `RUN --mount=type=secret,id=NAME,required=true CMD` reads it at `/run/secrets/NAME` during that step only; without `required=true` a skipped optional secret leaves the step without the file. The stages that mount a secret and every stage that copies from one, directly or through another stage, by `FROM`, `COPY --from` or `from=`, run again on every build; unrelated stages stay cached. So put the step in a named stage, `FROM IMAGE AS private`, that is left behind, name the final stage too, `FROM IMAGE AS final`, and `COPY --from=private` its result, never the secret; an unnamed stage among them, or a `$VAR` reference outside them, runs the whole build without the cache. A changed value makes `hvm apply` plan `rebuild: build secret changed`, while `hvm secrets` alone leaves the image as built |
+| Private key the Dockerfile build needs | a `file:` secret holding the private key, as `DEPLOY_KEY` with `file: ~/.ssh/id_ed25519_deploy`, then `RUN --mount=type=ssh,id=DEPLOY_KEY git clone git@github.com:org/repo /repo`, after an `ssh-keyscan github.com >> ~/.ssh/known_hosts`; the step signs through an agent BuildKit serves, no key file in the image; a value that is not a key fails the build with `failed to parse DEPLOY_KEY: ssh: no key found`, `required=true` without the secret with `unset ssh forward key DEPLOY_KEY`; a rotated key plans `rebuild: build secret changed` |
+| Secret only the build needs | `build_only: true` on the entry: the build gets it as a secret or ssh mount, hvmd never stores it, the guest and `hvm inspect` never see it, `hvm secrets` and the plan's count leave it out, `--check` reports it; it must resolve on every `hvm apply`, `create` and `rebuild` |
+| Dockerfile changed | `hvm apply -f hvm.yaml` plans `rebuild: build context changed`, or `rebuild: build secret changed` when a secret the Dockerfile mounts has a new value, between a stop and a start (data disk kept); by hand `hvm stop NAME && hvm rebuild -f hvm.yaml && hvm start NAME`; a `touch` alone changes nothing; after an hvmd upgrade whose agent needs it, `rebuild: agent outdated` likewise |
 | More memory or disk | edit `resources` or `data.size_gib`, `hvm apply -f hvm.yaml`: stop, `resize: memory_mib 2048 to 4096`, start, seconds, no build; by hand `hvm stop NAME && hvm resize -f hvm.yaml` |
 | Remove the data disk | `hvm snapshot take NAME LABEL` first if its contents matter, delete `data` from `hvm.yaml`, `hvm apply --drop-data -f hvm.yaml`; by hand `hvm stop NAME && hvm rebuild --drop-data -f hvm.yaml`; everything under the mount is lost |
 | Fresh copy of a workspace | `hvm snapshot take NAME LABEL && hvm clone LABEL NAME2 && hvm start NAME2` |
@@ -195,9 +200,9 @@ Error messages and remedies are in [reference.md](reference.md).
   workspace away, its address and host key with it; use
   `hvm apply --drop-data` or `hvm rebuild --drop-data`, which keep the
   workspace and lose the data disk only.
-- Reading `secrets: 1 declared` in every plan as a pending change: apply
-  never sees values, so it always sends the declared secrets, and values
-  hvmd already holds change nothing.
+- Reading `secrets: 1 declared` in every plan as a pending change: the
+  plan never carries values, so it always lists the declared secrets, and
+  values hvmd already holds change nothing.
 - Writing a systemd unit with an `until mountpoint` loop or a polling
   script to run setup after the start: use `hooks`, whose failure is
   `hvm start`'s exit status.

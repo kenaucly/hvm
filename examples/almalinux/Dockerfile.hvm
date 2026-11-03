@@ -10,16 +10,20 @@ FROM almalinux:9
 # package, so dnf is not asked for it.
 RUN dnf install -y git python3 && dnf clean all
 # A step that needs a secret of hvm.yaml mounts it by name and reads it at
-# /run/secrets/NAME. A Dockerfile with such a step builds without the cache,
-# every step run again. Put the step in a named stage above this file's FROM,
-# so the stage that handles the secret is left behind, and copy its result
-# out, never the secret: nothing from the mount reaches the image unless
-# copied, and the remote set-url keeps the token out of the clone's
-# .git/config.
+# /run/secrets/NAME. Only the stages that mount a secret and the stages that
+# copy from them run again on every build; unrelated stages stay cached, as
+# long as each of those stages is named, so give this file's FROM an AS name
+# too. Put the step in a named stage above this file's FROM, so the stage
+# that handles the secret is left behind, and copy its result out, never the
+# secret: nothing from the mount reaches the image unless copied, and the
+# remote set-url keeps the token out of the clone's .git/config.
 #   FROM almalinux:9 AS private
 #   RUN dnf install -y git
 #   RUN --mount=type=secret,id=GITHUB_TOKEN,required=true sh -c 'git clone https://$(cat /run/secrets/GITHUB_TOKEN)@github.com/org/repo /repo && git -C /repo remote set-url origin https://github.com/org/repo'
 # COPY --from=private /repo /srv/repo
+# A private key in a file: secret of hvm.yaml, DEPLOY_KEY here, reaches a step
+# as an ssh agent, after an ssh-keyscan of the host into ~/.ssh/known_hosts.
+#   RUN --mount=type=ssh,id=DEPLOY_KEY git clone git@github.com:org/repo /repo
 RUN mkdir -p /srv/hello && echo 'hello from hvm' > /srv/hello/index.html
 COPY hello.service /etc/systemd/system/hello.service
 RUN mkdir -p /etc/systemd/system/multi-user.target.wants \
