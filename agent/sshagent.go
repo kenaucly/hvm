@@ -40,6 +40,9 @@ type Keyring struct {
 	// on and an RSA key signs with SHA-2 when the client asks for it.
 	ring     sshagent.ExtendedAgent
 	listener net.Listener
+	// uid and gid own the socket and the directory of the listener, as
+	// the up that bound it set them.
+	uid, gid int
 }
 
 // Socket returns the path of the agent's socket, Dir/agent.sock.
@@ -54,10 +57,12 @@ func (k *Keyring) Socket() string {
 // makes sure the socket is up, the directory 0700 and the socket 0600, both
 // owned by uid and gid; with none it closes the listener and removes the
 // socket and the directory. With the listener already up, a socket file
-// that is gone or no longer a socket brings it up again, and otherwise the
-// socket and the directory are chowned to uid and gid, so a changed user
-// takes them over. A connection keeps the ring it was accepted with,
-// emptied when a Load replaces it, so it never sees a later set.
+// that is gone or no longer a socket, or a uid or gid other than the ones
+// the listener was bound for, brings it up again, so the owner changes
+// while the directory is root's and root never chowns a path inside a
+// directory a user owns; an intact socket for the same owner touches no
+// file. A connection keeps the ring it was accepted with, emptied when a
+// Load replaces it, so it never sees a later set.
 func (k *Keyring) Load(keys []LoadedKey, uid, gid int) error {
 	ring, ok := sshagent.NewKeyring().(sshagent.ExtendedAgent)
 	if !ok {
@@ -76,18 +81,11 @@ func (k *Keyring) Load(keys []LoadedKey, uid, gid int) error {
 	}
 	if k.listener != nil {
 		fi, err := os.Lstat(k.Socket())
-		if err != nil || fi.Mode()&fs.ModeSocket == 0 {
-			// Removed, or replaced by something else: nobody can reach
-			// the listener, so bind it again.
+		// Removed or replaced by something else, nobody can reach the
+		// listener; for another owner, up hands the directory to root
+		// before anything in it changes hands. Either way, bind again.
+		if err != nil || fi.Mode()&fs.ModeSocket == 0 || uid != k.uid || gid != k.gid {
 			if err := k.closeListener(); err != nil {
-				return fmt.Errorf("ssh agent: %w", err)
-			}
-		} else {
-			chown := k.chownFunc()
-			if err := chown(k.Socket(), uid, gid); err != nil {
-				return fmt.Errorf("ssh agent: %w", err)
-			}
-			if err := chown(k.Dir, uid, gid); err != nil {
 				return fmt.Errorf("ssh agent: %w", err)
 			}
 		}
@@ -133,7 +131,11 @@ func (k *Keyring) swap(ring sshagent.ExtendedAgent) {
 // failure removes the temporary socket and, once renamed, Dir/agent.sock, so
 // no socket is left that nobody listens on.
 func (k *Keyring) up(uid, gid int) error {
-	chown := k.chownFunc()
+	chown := k.chown
+	if chown == nil {
+		// Lchown, since the user may own a directory left from before.
+		chown = os.Lchown
+	}
 	if err := os.MkdirAll(k.Dir, 0o700); err != nil {
 		return err
 	}
@@ -176,19 +178,9 @@ func (k *Keyring) up(uid, gid int) error {
 		}
 		return err
 	}
-	k.listener = l
+	k.listener, k.uid, k.gid = l, uid, gid
 	go k.serve(l)
 	return nil
-}
-
-// chownFunc returns the chown Load and up set owners with.
-func (k *Keyring) chownFunc() func(path string, uid, gid int) error {
-	if k.chown == nil {
-		// Lchown, since the user may own a directory left from before
-		// and put a link in it.
-		return os.Lchown
-	}
-	return k.chown
 }
 
 // down closes the listener and removes the socket and the directory. A
