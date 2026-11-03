@@ -9,17 +9,15 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/kenaucly/hvm/agent/wire"
 	"github.com/kenaucly/hvm/api"
 	"github.com/kenaucly/hvm/guest/guesttest"
-	"github.com/kenaucly/hvm/image"
 	"github.com/kenaucly/hvm/internal/sshkey/sshkeytest"
 	. "github.com/kenaucly/hvm/manager"
-	"github.com/kenaucly/hvm/secrets"
-	"github.com/kenaucly/hvm/spec"
 	"github.com/kenaucly/hvm/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -163,46 +161,80 @@ func TestSetupFromRows(t *testing.T) {
 		"the ssh_key flag")
 }
 
-// TestSetupFitsTheFrame pins that the largest Setup the limits allow, every
-// env entry, image env byte, workdir byte and secret byte at its bound and
-// every secret copied to a path of 4096 bytes, encodes under one frame.
-func TestSetupFitsTheFrame(t *testing.T) {
-	const maxPath = 4096
-	name := func(prefix string, i int) string {
-		n := fmt.Sprintf("%s%d_", prefix, i)
-		return n + strings.Repeat("X", 64-len(n))
-	}
-	w := store.Workspace{Name: "demo", DefaultUser: "dev", DataGiB: 20,
-		DataMount: "/" + strings.Repeat("d", maxPath-1),
-		Workdir:   "/" + strings.Repeat("w", spec.MaxWorkdir-1),
-		Env:       map[string]string{}}
-	for i := range spec.MaxEnvEntries {
-		w.Env[name("E", i)] = strings.Repeat("v", spec.MaxEnvValue)
-	}
-	imageEnv := 0
-	for i := 0; imageEnv < image.MaxImageEnv; i++ {
-		e := name("I", i) + "="
-		e += strings.Repeat("v", min(4096, image.MaxImageEnv-imageEnv)-len(e))
-		w.ImageEnv = append(w.ImageEnv, e)
-		imageEnv += len(e)
-	}
-	var rows []store.Secret
-	values := 0
-	for i := 0; values < secrets.MaxTotal; i++ {
-		v := make([]byte, min(secrets.MaxValue, secrets.MaxTotal-values))
-		rows = append(rows, store.Secret{Name: name("S", i)[:spec.MaxSecretName], Value: v,
-			Path: "/" + strings.Repeat("p", maxPath-1), Owner: "dev", Mode: "0600"})
-		values += len(v)
-	}
-	require.Equal(t, image.MaxImageEnv, imageEnv)
-	require.Equal(t, secrets.MaxTotal, values)
+// framePath returns a clean path of 4096 bytes under ~/ for secret i, none a
+// prefix of another.
+func framePath(i int) string {
+	p := fmt.Sprintf("~/%05d_", i)
+	return p + strings.Repeat("p", 4096-len(p))
+}
 
-	var buf bytes.Buffer
-	sum := fmt.Sprintf("env %d entries of %d bytes, image env %d bytes, workdir %d bytes, %d secrets of %d bytes in all with %d byte paths",
-		len(w.Env), spec.MaxEnvValue, imageEnv, len(w.Workdir), len(rows), values, maxPath)
-	require.NoError(t, wire.NewEncoder(&buf).WriteJSON(wire.TypeSetup, SetupFromRows(w, rows)), sum)
-	assert.Less(t, buf.Len(), wire.MaxPayload, "%s: %d bytes", sum, buf.Len())
-	t.Logf("%s: %d bytes of %d", sum, buf.Len(), wire.MaxPayload)
+// frameSecrets returns n secrets with empty values, each copied to its own
+// framePath: nothing bounds their number, so they alone can fill a frame.
+func frameSecrets(n int) []api.Secret {
+	list := make([]api.Secret, n)
+	for i := range list {
+		list[i] = api.Secret{Name: fmt.Sprintf("S%05d", i), Path: framePath(i)}
+	}
+	return list
+}
+
+const frameError = "invalid request: secrets and environment do not fit the setup frame of 2 MiB"
+
+func TestCheckSetupFrame(t *testing.T) {
+	w := store.Workspace{Name: "demo", DefaultUser: "dev", ImageEnv: []string{"F="}}
+	var rows []store.Secret
+	for i := range 400 {
+		rows = append(rows, store.Secret{Name: fmt.Sprintf("S%05d", i), Path: framePath(i)})
+	}
+	size := func() int {
+		var buf bytes.Buffer
+		require.NoError(t, wire.NewEncoder(&buf).WriteJSON(wire.TypeSetup, SetupFromRows(w, rows)))
+		return buf.Len()
+	}
+	// Fill the frame to the limit exactly with one image env entry.
+	w.ImageEnv[0] += strings.Repeat("f", wire.MaxPayload-size())
+	require.Equal(t, wire.MaxPayload, size())
+	assert.NoError(t, CheckSetupFrame(w, rows), "a frame at the limit fits")
+
+	more := append(slices.Clone(rows), store.Secret{Name: "S99999", Path: framePath(99999)})
+	err := CheckSetupFrame(w, more)
+	require.ErrorIs(t, err, ErrInvalid)
+	assert.EqualError(t, err, frameError, "one more 4096 byte path is over")
+
+	w.ImageEnv[0] += "f"
+	err = CheckSetupFrame(w, rows)
+	require.ErrorIs(t, err, ErrInvalid)
+	assert.EqualError(t, err, frameError, "one byte over the limit")
+}
+
+func TestSetSecretsRefusesOversizedFrame(t *testing.T) {
+	f := newFixture(t)
+	f.withAgent(t, guesttest.Mounting(t, wire.Hello{Protocol: wire.Protocol}))
+	f.createWithSecrets(t, 1000, "demo", []api.Secret{{Name: "TOKEN", Value: []byte("t")}})
+	f.r.show = []string{showActive}
+	w, err := f.m.Start(ctx, 1000, "demo", io.Discard)
+	require.NoError(t, err)
+	require.Equal(t, "running", w.State)
+	setups := len(f.agent.Setups())
+	_, _, err = f.m.SetSecrets(ctx, 1000, "demo", frameSecrets(600), io.Discard)
+	require.ErrorIs(t, err, ErrInvalid)
+	assert.EqualError(t, err, frameError)
+	assert.Equal(t, []store.Secret{{Name: "TOKEN", Value: []byte("t")}}, secretRows(t, f, w.ID), "the stored rows are unchanged")
+	assert.Len(t, f.agent.Setups(), setups, "the agent received no Setup")
+	assert.False(t, storeRow(t, f, w.ID).SecretsPending)
+}
+
+func TestCreateRefusesOversizedFrame(t *testing.T) {
+	f := newFixture(t)
+	_, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo", Secrets: frameSecrets(600)}, contextTar(t), io.Discard)
+	require.ErrorIs(t, err, ErrInvalid)
+	assert.EqualError(t, err, frameError)
+	_, err = f.st.Get(ctx, 1000, "demo")
+	assert.ErrorIs(t, err, store.ErrNotFound, "the row is removed again")
+	entries, err := os.ReadDir(filepath.Join(f.data, "vms"))
+	if err == nil {
+		assert.Empty(t, entries, "the workspace directory is removed")
+	}
 }
 
 func TestSetupCarriesTargets(t *testing.T) {

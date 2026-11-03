@@ -882,6 +882,24 @@ func TestRebuildDropDataClearsDataCreatePending(t *testing.T) {
 	assert.False(t, got.DataCreatePending)
 }
 
+func TestRebuildRefusesOversizedFrame(t *testing.T) {
+	f := newFixture(t)
+	w := f.createWithSecrets(t, 1000, "demo", []api.Secret{{Name: "TOKEN", Value: []byte("t")}})
+	before := storeRow(t, f, w.ID)
+	dir := filepath.Join(f.data, "vms", w.ID)
+	rootBefore, err := os.Stat(filepath.Join(dir, "rootfs.ext4"))
+	require.NoError(t, err)
+	_, err = f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Secrets: frameSecrets(600)}, contextTar(t), io.Discard, false)
+	require.ErrorIs(t, err, ErrInvalid)
+	assert.EqualError(t, err, frameError)
+	assert.Equal(t, before, storeRow(t, f, w.ID), "the row is unchanged")
+	assert.Equal(t, []store.Secret{{Name: "TOKEN", Value: []byte("t")}}, secretRows(t, f, w.ID))
+	rootAfter, err := os.Stat(filepath.Join(dir, "rootfs.ext4"))
+	require.NoError(t, err)
+	assert.True(t, os.SameFile(rootBefore, rootAfter), "the root disk is kept")
+	assert.NoDirExists(t, filepath.Join(dir, "build"))
+}
+
 // setAgentProtocol writes p as the agent protocol of the workspace with id
 // through the SpecUpdate of its own row.
 func setAgentProtocol(t *testing.T, f *fixture, id string, p int) {

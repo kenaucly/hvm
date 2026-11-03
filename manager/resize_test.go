@@ -3,6 +3,7 @@ package manager_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -449,4 +450,20 @@ func TestResizeKeepsEnvironment(t *testing.T) {
 	row = storeRow(t, f, w.ID)
 	assert.Equal(t, 10, row.DiskGiB, "the failed grow wrote the old size back")
 	assert.Equal(t, [4]any{envImage, "/srv", env, "~/app"}, [4]any{row.ImageEnv, row.ImageWorkdir, row.Env, row.Workdir})
+}
+
+func TestResizeRefusesOversizedFrame(t *testing.T) {
+	f := newFixture(t)
+	w := f.createWithSecrets(t, 1000, "demo", frameSecrets(480))
+	before := storeRow(t, f, w.ID)
+	env := map[string]string{}
+	for i := range 64 {
+		env[fmt.Sprintf("E%02d", i)] = strings.Repeat("v", 4096)
+	}
+	n := len(f.r.calls())
+	_, err := f.m.Resize(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Env: env})
+	require.ErrorIs(t, err, ErrInvalid)
+	assert.EqualError(t, err, frameError)
+	assert.Equal(t, before, storeRow(t, f, w.ID), "the row is unchanged")
+	assert.Empty(t, f.r.calls()[n:], "no disk was touched")
 }

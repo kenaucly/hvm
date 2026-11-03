@@ -31,7 +31,9 @@ import (
 // failed grow writes back what is on disk: a root disk grown before it keeps
 // its new size, the rest of the record is as it was. cs.Secrets is ignored:
 // secrets change through SetSecrets and Rebuild. The root disk is kept, and
-// with it whether on_create is pending.
+// with it whether on_create is pending. A spec whose Setup, with the stored
+// secrets, does not fit one wire frame fails with ErrInvalid before anything
+// is written, as checkSetupFrame measures it.
 func (m *Manager) Resize(ctx context.Context, ownerUID int, name string, cs api.CreateSpec) (api.Workspace, error) {
 	unlock, err := m.lock(ownerUID, name)
 	if err != nil {
@@ -93,6 +95,13 @@ func (m *Manager) Resize(ctx context.Context, ownerUID int, name string, cs api.
 	// or resize2fs halfway through a disk.
 	bg := context.WithoutCancel(ctx)
 	u.DefaultUser = w.DefaultUser
+	rows, err := m.st.Secrets(ctx, w.ID)
+	if err != nil {
+		return api.Workspace{}, fmt.Errorf("secrets: %w", err)
+	}
+	if err := checkSetupFrame(applyUpdate(w, u), rows); err != nil {
+		return api.Workspace{}, err
+	}
 	if err := m.reserve(ctx, bg, w, u); err != nil {
 		return api.Workspace{}, err
 	}

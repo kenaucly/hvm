@@ -24,8 +24,10 @@ import (
 // SetSecrets replaces ownerUID's workspace name's secrets and, when it
 // runs, delivers them at once. A list secrets.Check refuses fails with
 // ErrInvalid before anything else; another action on the workspace with
-// ErrBusy. Delivery sends the Setup a start would send, once, under
-// guest.Setup's reply timeout, and runs to the end even if ctx is
+// ErrBusy. A changed set whose Setup does not fit one wire frame, as
+// checkSetupFrame measures it, fails with ErrInvalid before anything is
+// stored or delivered. Delivery sends the Setup a start would send, once,
+// under guest.Setup's reply timeout, and runs to the end even if ctx is
 // cancelled. The Setup is built from the rows just written, in name order
 // as a start reads them, so only the guest can fail a delivery. The store
 // is the truth: a failed delivery leaves the new rows in place, for the
@@ -81,6 +83,9 @@ func (m *Manager) SetSecrets(ctx context.Context, ownerUID int, name string, lis
 	slices.SortFunc(stored, func(a, b store.Secret) int { return strings.Compare(a.Name, b.Name) })
 	if !w.SecretsPending && secretsEqual(rows, stored) {
 		return m.toAPI(ctx, w), true, nil
+	}
+	if err := checkSetupFrame(w, rows); err != nil {
+		return api.Workspace{}, false, err
 	}
 	// Detach from the request: once the rows are replaced, a client that
 	// goes away must not cut the delivery short.
@@ -211,6 +216,20 @@ func setupFromRows(w store.Workspace, rows []store.Secret) wire.Setup {
 		req.Secrets = append(req.Secrets, wire.Secret{Name: s.Name, Export: s.Export, SSHKey: s.SSHKey, Value: s.Value, Path: s.Path, Owner: s.Owner, Mode: uint32(mode)})
 	}
 	return req
+}
+
+// checkSetupFrame fails with ErrInvalid when the Setup a start would send
+// workspace w with rows does not fit one wire frame. hvmd measures the
+// encoded frame rather than counting: nothing bounds the number of secrets,
+// and JSON escaping can make a path or an env value up to six times its
+// length, so no sum of the limits keeps a Setup under wire.MaxPayload.
+func checkSetupFrame(w store.Workspace, rows []store.Secret) error {
+	var buf bytes.Buffer
+	err := wire.NewEncoder(&buf).WriteJSON(wire.TypeSetup, setupFromRows(w, rows))
+	if errors.Is(err, wire.ErrFrameTooLarge) || err == nil && buf.Len() > wire.MaxPayload {
+		return fmt.Errorf("%w: secrets and environment do not fit the setup frame of 2 MiB", ErrInvalid)
+	}
+	return err
 }
 
 // envEntries returns env as NAME=value entries sorted by name, nil when env

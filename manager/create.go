@@ -36,8 +36,10 @@ import (
 // list, build context or Dockerfile, or a data mount path that is not a
 // directory in the image, fails with an error wrapping ErrInvalid; a disk too
 // small for its contents with storage.ErrDiskTooSmall; an existing name with
-// store.ErrExists. A failure after the workspace is registered removes it and
-// its directory again.
+// store.ErrExists. Secrets and environment whose Setup does not fit one wire
+// frame, measured after the build by checkSetupFrame, fail with ErrInvalid.
+// A failure after the workspace is registered removes it and its directory
+// again.
 func (m *Manager) Create(ctx context.Context, ownerUID int, cs api.CreateSpec, buildCtx io.Reader, log io.Writer) (api.Workspace, error) {
 	sp, err := specFromCreate(cs, m.cfg.DefaultDNS)
 	if err != nil {
@@ -81,15 +83,19 @@ func (m *Manager) Create(ctx context.Context, ownerUID int, cs api.CreateSpec, b
 	}
 	res, imaged, err := m.build(ctx, w, sp.Build.Dockerfile, cs.Secrets, buildCtx, log, hasData(w))
 	if err == nil {
-		err = m.commit(m.dir(w.ID), res)
-	}
-	if err == nil {
 		// The row is inserted before the build, which is what reads the
 		// upload, so the default user, the digests and the image's ENV and
-		// WORKDIR are written after it.
+		// WORKDIR are written after it; the setup frame can only be
+		// measured once the image's ENV is known.
 		w.DefaultUser, w.ContextDigest = res.DefaultUser, res.ContextDigest
 		w.BuildSecretsDigest, w.AgentProtocol = res.BuildSecretsDigest, wire.Protocol
 		w.ImageEnv, w.ImageWorkdir = res.ImageEnv, res.ImageWorkdir
+		err = checkSetupFrame(w, secretList)
+	}
+	if err == nil {
+		err = m.commit(m.dir(w.ID), res)
+	}
+	if err == nil {
 		err = m.st.UpdateSpec(ctx, w.ID, specUpdateOf(w))
 	}
 	if err != nil {

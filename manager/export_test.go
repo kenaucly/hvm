@@ -82,6 +82,9 @@ func CheckSnapshotQuota(m *Manager, ctx context.Context, w store.Workspace, requ
 // IdentityOf is identityOf.
 func IdentityOf(w store.Workspace) wire.Identity { return identityOf(w) }
 
+// CheckSetupFrame is checkSetupFrame.
+func CheckSetupFrame(w store.Workspace, rows []store.Secret) error { return checkSetupFrame(w, rows) }
+
 // SetupFromRows is setupFromRows.
 func SetupFromRows(w store.Workspace, rows []store.Secret) wire.Setup {
 	return setupFromRows(w, rows)

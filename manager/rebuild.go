@@ -49,7 +49,9 @@ import (
 // again after it, under createMu held through UpdateSpec, so a reservation
 // made during the build is counted. The data disk grows after that, outside
 // createMu, when its filesystem is smaller than the request; a failed grow
-// writes the old size back.
+// writes the old size back. Secrets and environment whose Setup does not fit
+// one wire frame, measured after the build by checkSetupFrame, fail with
+// ErrInvalid before the commit, leaving everything as a failed build does.
 //
 // A failed build removes <dir>/build and leaves the record, both disks and
 // the image the workspace runs from as they were. A dropped data disk is
@@ -140,6 +142,12 @@ func (m *Manager) Rebuild(ctx context.Context, ownerUID int, name string, cs api
 	u.DefaultUser, u.ContextDigest = res.DefaultUser, res.ContextDigest
 	u.BuildSecretsDigest, u.AgentProtocol = res.BuildSecretsDigest, intPtr(wire.Protocol)
 	u.ImageEnv, u.ImageWorkdir = res.ImageEnv, res.ImageWorkdir
+	// The setup frame can only be measured once the image's ENV is known.
+	next = applyUpdate(w, u)
+	next.DefaultUser = u.DefaultUser
+	if err := checkSetupFrame(next, secretList); err != nil {
+		return api.Workspace{}, errors.Join(err, os.RemoveAll(work))
+	}
 	// The new root disk has yet to run on_create.
 	pending := true
 	u.CreatePending = &pending
