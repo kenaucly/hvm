@@ -6,32 +6,69 @@ import (
 	"path"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Mounts is what SecretMounts finds in a Dockerfile: the ids of the secrets
-// its RUN instructions mount, the names of the stages that mount one, and
-// whether a stage without a name mounts one. hvmd skips the cache for the
-// whole build when Unnamed is set or Stages is non-empty.
+// and of the ssh keys its RUN instructions mount, the names of the stages
+// whose cache a changed value must skip, and whether that cannot be told
+// by stage name. hvmd passes --no-cache for the whole user build when
+// Unnamed is set, else --no-cache-filter for each stage in Stages.
 type Mounts struct {
-	IDs, Stages []string
-	Unnamed     bool
+	IDs, SSH, Stages []string
+	Unnamed          bool
 }
 
-// SecretMounts scans a Dockerfile for RUN --mount=type=secret flags. It
-// reads RUN instructions only, case-insensitive, after joining backslash
-// continuations and dropping blank and comment lines. The bodies of the
-// here-documents a RUN, COPY or ADD opens are skipped. As BuildKit does, it
-// strips one pair of matching quotes around a --mount= value, around each
-// of its key=value pairs and around each value. A secret mount gives its
-// id=, else its src= or source=, else the base name of its target=, dst= or
-// destination=. A secret mount whose id cannot be read adds no id but still
-// marks its stage, so it still costs the cache. FROM ... AS name names the
-// stage the instructions after it belong to. The slices are sorted and
-// unique, nil when empty.
+// Mounted returns IDs and SSH together, sorted and unique, nil when both
+// are empty: the names whose values the build-secrets digest covers.
+func (m Mounts) Mounted() []string {
+	return sortedUnique(slices.Concat(m.IDs, m.SSH))
+}
+
+// stage is one FROM block of a Dockerfile as SecretMounts reads it: its
+// name, empty when it has none, whether it mounts a secret or an ssh key,
+// whether a secret mount's id could not be read, and the references it
+// makes to other stages or images.
+type stage struct {
+	name       string
+	mounts     bool
+	unreadable bool
+	refs       []string
+}
+
+// SecretMounts scans a Dockerfile for RUN --mount=type=secret and
+// --mount=type=ssh flags. It reads FROM, COPY and RUN instructions only,
+// case-insensitive, after joining backslash continuations and dropping
+// blank and comment lines. The bodies of the here-documents a RUN, COPY or
+// ADD opens are skipped. Fields split at every Unicode space outside
+// quotes. As BuildKit does, it removes every unescaped double and single
+// quote from a flag, keeping the byte after a backslash. A secret mount
+// gives its id=, else its src= or source=, else the base name of its
+// target=, dst= or destination=; one whose id cannot be read adds no id.
+// An ssh mount gives its id=, else default.
+//
+// Stages is the closure of the stages that mount a secret or an ssh key:
+// those stages and every stage that depends on one of them, transitively,
+// through its FROM, a COPY --from= or a from= on a --mount= of a RUN. A
+// reference names a stage, compared without case, or gives its zero-based
+// index; one that matches no stage is an image and is ignored. Unnamed is
+// set when the closure holds a stage without a name or a secret mount
+// whose id cannot be read, or when a stage outside a non-empty closure
+// makes a reference containing $, which the scan cannot resolve. FROM ...
+// AS name names the stage the instructions after it belong to. The slices
+// are sorted and unique, nil when empty.
 func SecretMounts(dockerfile []byte) Mounts {
 	var m Mounts
-	stage := ""
+	var stages []stage
+	current := func() *stage {
+		if len(stages) == 0 {
+			stages = append(stages, stage{})
+		}
+		return &stages[len(stages)-1]
+	}
 	instruction := func(line string) {
 		fields := shellFields(line)
 		if len(fields) == 0 {
@@ -39,33 +76,53 @@ func SecretMounts(dockerfile []byte) Mounts {
 		}
 		switch strings.ToUpper(fields[0]) {
 		case "FROM":
-			stage = ""
-			for i := 1; i+1 < len(fields); i++ {
-				if strings.EqualFold(fields[i], "AS") {
-					stage = fields[i+1]
-					break
-				}
+			args := fields[1:]
+			for len(args) > 0 && strings.HasPrefix(args[0], "--") {
+				args = args[1:]
 			}
-		case "RUN":
+			var st stage
+			if len(args) > 0 {
+				st.refs = append(st.refs, unquote(args[0]))
+			}
+			if len(args) > 2 && strings.EqualFold(args[1], "AS") {
+				st.name = args[2]
+			}
+			stages = append(stages, st)
+		case "COPY":
+			st := current()
 			for _, f := range fields[1:] {
 				if !strings.HasPrefix(f, "--") {
 					break
 				}
-				v, ok := strings.CutPrefix(f, "--mount=")
+				if v, ok := strings.CutPrefix(unquote(f), "--from="); ok {
+					st.refs = append(st.refs, v)
+				}
+			}
+		case "RUN":
+			st := current()
+			for _, f := range fields[1:] {
+				if !strings.HasPrefix(f, "--") {
+					break
+				}
+				v, ok := strings.CutPrefix(unquote(f), "--mount=")
 				if !ok {
 					continue
 				}
-				id, secret := secretID(unquote(v))
-				if !secret {
-					continue
+				mt := readMount(v)
+				if mt.from != "" {
+					st.refs = append(st.refs, mt.from)
 				}
-				if id != "" {
-					m.IDs = append(m.IDs, id)
-				}
-				if stage == "" {
-					m.Unnamed = true
-				} else {
-					m.Stages = append(m.Stages, stage)
+				switch mt.typ {
+				case "secret":
+					st.mounts = true
+					if mt.id == "" {
+						st.unreadable = true
+					} else {
+						m.IDs = append(m.IDs, mt.id)
+					}
+				case "ssh":
+					st.mounts = true
+					m.SSH = append(m.SSH, mt.id)
 				}
 			}
 		}
@@ -102,9 +159,69 @@ func SecretMounts(dockerfile []byte) Mounts {
 		instruction(joined.String())
 	}
 
+	in, dynamic := closure(stages)
+	empty := !slices.Contains(in, true)
+	for i, st := range stages {
+		switch {
+		case !in[i]:
+			if dynamic[i] && !empty {
+				m.Unnamed = true
+			}
+			continue
+		case st.name == "" || st.unreadable:
+			m.Unnamed = true
+		}
+		if st.name != "" {
+			m.Stages = append(m.Stages, st.name)
+		}
+	}
+
 	m.IDs = sortedUnique(m.IDs)
+	m.SSH = sortedUnique(m.SSH)
 	m.Stages = sortedUnique(m.Stages)
 	return m
+}
+
+// closure reports which stages are in the closure of the mounting stages,
+// computed to a fixed point over the references that resolve to a stage,
+// and which stages make a reference containing $.
+func closure(stages []stage) (in, dynamic []bool) {
+	in = make([]bool, len(stages))
+	dynamic = make([]bool, len(stages))
+	deps := make([][]int, len(stages))
+	for i, st := range stages {
+		in[i] = st.mounts
+		for _, ref := range st.refs {
+			if strings.Contains(ref, "$") {
+				dynamic[i] = true
+				continue
+			}
+			if n, err := strconv.Atoi(ref); err == nil && n >= 0 && n < len(stages) && n != i {
+				deps[i] = append(deps[i], n)
+			}
+			for j, other := range stages {
+				if j != i && other.name != "" && strings.EqualFold(other.name, ref) {
+					deps[i] = append(deps[i], j)
+				}
+			}
+		}
+	}
+	for changed := true; changed; {
+		changed = false
+		for i := range stages {
+			if in[i] {
+				continue
+			}
+			for _, j := range deps[i] {
+				if in[j] {
+					in[i] = true
+					changed = true
+					break
+				}
+			}
+		}
+	}
+	return in, dynamic
 }
 
 // heredoc is one here-document an instruction opens: the word that ends
@@ -149,36 +266,39 @@ func heredocs(line string) []heredoc {
 	return docs
 }
 
-// shellFields splits line at unquoted white space, as strings.Fields does,
-// but keeps white space inside double or single quotes or escaped by a
-// backslash within its field. Quotes and backslashes stay in the fields.
-// A backslash escapes the next byte outside single quotes.
+// shellFields splits line at unquoted white space, any rune for which
+// unicode.IsSpace holds, but keeps white space inside double or single
+// quotes or escaped by a backslash within its field. Quotes and
+// backslashes stay in the fields. A backslash escapes the next rune
+// outside single quotes.
 func shellFields(line string) []string {
 	var fields []string
 	var field strings.Builder
 	in := false
-	var quote byte
-	for i := 0; i < len(line); i++ {
-		c := line[i]
+	var quote rune
+	for i := 0; i < len(line); {
+		r, size := utf8.DecodeRuneInString(line[i:])
 		switch {
-		case quote == 0 && (c == ' ' || c == '\t' || c == '\n' || c == '\r'):
+		case quote == 0 && unicode.IsSpace(r):
 			if in {
 				fields = append(fields, field.String())
 				field.Reset()
 				in = false
 			}
+			i += size
 			continue
-		case c == '\\' && quote != '\'' && i+1 < len(line):
-			field.WriteByte(c)
-			i++
-			c = line[i]
-		case quote == 0 && (c == '"' || c == '\''):
-			quote = c
-		case c == quote:
+		case r == '\\' && quote != '\'' && i+size < len(line):
+			field.WriteString(line[i : i+size])
+			i += size
+			r, size = utf8.DecodeRuneInString(line[i:])
+		case quote == 0 && (r == '"' || r == '\''):
+			quote = r
+		case r == quote:
 			quote = 0
 		}
-		field.WriteByte(c)
+		field.WriteString(line[i : i+size])
 		in = true
+		i += size
 	}
 	if in {
 		fields = append(fields, field.String())
@@ -186,45 +306,70 @@ func shellFields(line string) []string {
 	return fields
 }
 
-// unquote strips one pair of matching double or single quotes around s.
+// unquote removes every unescaped double and single quote from s and
+// keeps the byte after a backslash in place of the pair, as BuildKit's
+// flag extraction does. A trailing backslash is dropped.
 func unquote(s string) string {
-	if len(s) >= 2 && (s[0] == '"' || s[0] == '\'') && s[len(s)-1] == s[0] {
-		return s[1 : len(s)-1]
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; c {
+		case '\\':
+			if i+1 < len(s) {
+				i++
+				b.WriteByte(s[i])
+			}
+		case '"', '\'':
+		default:
+			b.WriteByte(c)
+		}
 	}
-	return s
+	return b.String()
 }
 
-// secretID reads a --mount= value. It reports whether the mount's type is
-// secret, and returns the id it names: its id=, else its src= or source=,
-// else the base name of its target=, dst= or destination=, else "".
-func secretID(value string) (string, bool) {
-	var typ, id, src, target string
+// mount is what readMount takes from a --mount= value: its type in lower
+// case, the id it names and the stage or image its from= names.
+type mount struct {
+	typ, id, from string
+}
+
+// readMount reads an unquoted --mount= value. A secret mount's id is its
+// id=, else its src= or source=, else the base name of its target=, dst= or
+// destination=, else "". An ssh mount's id is its id=, else default.
+func readMount(value string) mount {
+	var mt mount
+	var id, src, target string
 	for _, pair := range strings.Split(value, ",") {
-		k, v, _ := strings.Cut(unquote(pair), "=")
-		v = unquote(v)
+		k, v, _ := strings.Cut(pair, "=")
 		switch strings.ToLower(k) {
 		case "type":
-			typ = strings.ToLower(v)
+			mt.typ = strings.ToLower(v)
 		case "id":
 			id = v
 		case "src", "source":
 			src = v
 		case "target", "dst", "destination":
 			target = v
+		case "from":
+			mt.from = v
 		}
 	}
-	if typ != "secret" {
-		return "", false
+	switch mt.typ {
+	case "secret":
+		switch {
+		case id != "":
+			mt.id = id
+		case src != "":
+			mt.id = src
+		case target != "":
+			mt.id = path.Base(target)
+		}
+	case "ssh":
+		mt.id = id
+		if mt.id == "" {
+			mt.id = "default"
+		}
 	}
-	switch {
-	case id != "":
-		return id, true
-	case src != "":
-		return src, true
-	case target != "":
-		return path.Base(target), true
-	}
-	return "", true
+	return mt
 }
 
 // sortedUnique sorts s and drops repeats, returning nil when s is empty.
