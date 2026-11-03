@@ -34,16 +34,19 @@ type Snapshot struct {
 	// BuildSecretsDigest carries the workspace's build-secrets digest, ""
 	// when it had none recorded.
 	BuildSecretsDigest string
+	// AgentProtocol carries the workspace's agent protocol, 0 when it had
+	// none recorded.
+	AgentProtocol int
 }
 
 // snapshotColumns lists the snapshots columns in the order scanSnapshot
 // reads them.
 const snapshotColumns = `id, owner_uid, label, source, state, vcpus, memory_mib, disk_gib,
-	dns, data_mount, data_gib, default_user, created_at, hooks, create_pending, context_digest, build_secrets_digest`
+	dns, data_mount, data_gib, default_user, created_at, hooks, create_pending, context_digest, build_secrets_digest, agent_protocol`
 
 // CreateSnapshot inserts sn in state "creating" with a fresh id and its
 // secrets in one transaction, writing its Hooks, CreatePending,
-// ContextDigest and BuildSecretsDigest as given, or returns
+// ContextDigest, BuildSecretsDigest and AgentProtocol as given, or returns
 // ErrSnapshotExists when the owner has the label, and returns the stored
 // record.
 func (s *Store) CreateSnapshot(ctx context.Context, sn Snapshot, secrets []Secret) (Snapshot, error) {
@@ -73,9 +76,10 @@ func (s *Store) CreateSnapshot(ctx context.Context, sn Snapshot, secrets []Secre
 		return Snapshot{}, ErrSnapshotExists
 	}
 	sn.ID, sn.State, sn.CreatedAt = id, SnapshotStateCreating, time.Now().UTC().Round(0)
-	if _, err := tx.ExecContext(ctx, "INSERT INTO snapshots ("+snapshotColumns+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+	if _, err := tx.ExecContext(ctx, "INSERT INTO snapshots ("+snapshotColumns+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
 		sn.ID, sn.OwnerUID, sn.Label, sn.Source, sn.State, sn.VCPUs, sn.MemoryMiB, sn.DiskGiB,
-		string(dns), sn.DataMount, sn.DataGiB, sn.DefaultUser, stamp(sn.CreatedAt), hooks, sn.CreatePending, sn.ContextDigest, sn.BuildSecretsDigest); err != nil {
+		string(dns), sn.DataMount, sn.DataGiB, sn.DefaultUser, stamp(sn.CreatedAt), hooks, sn.CreatePending, sn.ContextDigest, sn.BuildSecretsDigest,
+		sn.AgentProtocol); err != nil {
 		return Snapshot{}, err
 	}
 	if err := insertSecrets(ctx, tx, "snapshot_secrets", "snapshot_id", sn.ID, secrets); err != nil {
@@ -150,7 +154,7 @@ func scanSnapshot(r scanner) (Snapshot, error) {
 	var sn Snapshot
 	var dns, created, hooks string
 	err := r.Scan(&sn.ID, &sn.OwnerUID, &sn.Label, &sn.Source, &sn.State, &sn.VCPUs, &sn.MemoryMiB, &sn.DiskGiB,
-		&dns, &sn.DataMount, &sn.DataGiB, &sn.DefaultUser, &created, &hooks, &sn.CreatePending, &sn.ContextDigest, &sn.BuildSecretsDigest)
+		&dns, &sn.DataMount, &sn.DataGiB, &sn.DefaultUser, &created, &hooks, &sn.CreatePending, &sn.ContextDigest, &sn.BuildSecretsDigest, &sn.AgentProtocol)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Snapshot{}, ErrSnapshotNotFound
 	}
