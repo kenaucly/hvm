@@ -776,9 +776,10 @@ func TestWriteSecretsLoadsSSHKey(t *testing.T) {
 		{dir: secrets, file: true, uid: devUID, gid: devGID},
 		{dir: secrets, file: true, uid: devUID, gid: devGID},
 		{dir: root, file: true, uid: 0, gid: devGID},
-		{dir: ssh, uid: devUID, gid: devGID},
+		{dir: ssh, uid: 0, gid: 0},
 		{dir: ssh, file: true, uid: devUID, gid: devGID},
-	}, l.chowns, "the keyring, loaded last, has its directory and socket dev's")
+		{dir: ssh, uid: devUID, gid: devGID},
+	}, l.chowns, "the keyring, loaded last, has its directory and socket dev's, the directory root's until the socket is in place")
 }
 
 func TestWriteSecretsEnvFileForKeyAlone(t *testing.T) {

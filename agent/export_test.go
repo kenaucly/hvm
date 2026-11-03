@@ -70,3 +70,10 @@ func NewOSIdentifier(root string, kernelHostname func() (string, error), sethost
 func NewKeyring(dir string, chown func(path string, uid, gid int) error) *Keyring {
 	return &Keyring{Dir: dir, chown: chown}
 }
+
+// WithKeyringLog makes k log through log in place of slog.Default() and
+// returns it.
+func WithKeyringLog(k *Keyring, log *slog.Logger) *Keyring {
+	k.log = log
+	return k
+}

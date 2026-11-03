@@ -1,8 +1,11 @@
 package agent_test
 
 import (
+	"bytes"
 	"errors"
+	"fmt"
 	"io/fs"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
@@ -106,10 +109,12 @@ func TestKeyringServesKeys(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, fs.ModeSocket, sock.Mode().Type())
 	assert.Equal(t, fs.FileMode(0o600), sock.Mode().Perm())
-	// The socket is chowned at its temporary path, before the rename.
+	// The directory is root's while the socket is chowned at its
+	// temporary path and renamed, and the user's last.
 	assert.Equal(t, []pathChown{
-		{path: k.Dir, uid: 2001, gid: 3001},
+		{path: k.Dir, uid: 0, gid: 0},
 		{path: filepath.Join(k.Dir, ".agent.sock.tmp"), uid: 2001, gid: 3001},
+		{path: k.Dir, uid: 2001, gid: 3001},
 	}, rec.chowns)
 
 	client := dialAgent(t, k.Socket())
@@ -128,6 +133,44 @@ func TestKeyringServesKeys(t *testing.T) {
 	sig, err := client.Sign(edPub, []byte("data"))
 	require.NoError(t, err)
 	assert.NoError(t, edPub.Verify([]byte("data"), sig))
+
+	// The served ring takes the client's flags: an RSA key signs with
+	// SHA-256 when asked, where a plain Agent would sign with SHA-1.
+	rsaPub := publicOf(t, rsaPEM)
+	sig, err = client.SignWithFlags(rsaPub, []byte("data"), sshagent.SignatureFlagRsaSha256)
+	require.NoError(t, err)
+	assert.Equal(t, ssh.KeyAlgoRSASHA256, sig.Format)
+	assert.NoError(t, rsaPub.Verify([]byte("data"), sig))
+}
+
+func TestKeyringDirRootsUntilSocketInPlace(t *testing.T) {
+	skipWithoutUnixSocket(t)
+	dir := filepath.Join(t.TempDir(), "ssh")
+	tmp, sock := filepath.Join(dir, ".agent.sock.tmp"), filepath.Join(dir, "agent.sock")
+	// Each chown records the owner set and which of the two socket paths
+	// exist at that moment.
+	var steps []string
+	chown := func(path string, uid, gid int) error {
+		_, tmpErr := os.Lstat(tmp)
+		_, sockErr := os.Lstat(sock)
+		steps = append(steps, fmt.Sprintf("%s %d:%d tmp=%t sock=%t", filepath.Base(path), uid, gid, tmpErr == nil, sockErr == nil))
+		return nil
+	}
+	// A directory left by an earlier load, open to its user.
+	require.NoError(t, os.Mkdir(dir, 0o755))
+	k := agent.NewKeyring(dir, chown)
+	t.Cleanup(func() { k.Close() })
+	edPEM, _ := sshkeytest.Ed25519(t)
+
+	require.NoError(t, k.Load([]agent.LoadedKey{{Name: "git_ssh_key", Key: parseKey(t, edPEM)}}, 2001, 3001))
+	assert.Equal(t, []string{
+		"ssh 0:0 tmp=false sock=false",
+		".agent.sock.tmp 2001:3001 tmp=true sock=false",
+		"ssh 2001:3001 tmp=false sock=true",
+	}, steps, "root's before the bind, the user's once the socket is in place")
+	fi, err := os.Stat(dir)
+	require.NoError(t, err)
+	assert.Equal(t, fs.FileMode(0o700), fi.Mode().Perm())
 }
 
 func TestKeyringReplacesSet(t *testing.T) {
@@ -152,11 +195,84 @@ func TestKeyringReplacesSet(t *testing.T) {
 	assert.Equal(t, "deploy", keys[0].Comment)
 	assert.Equal(t, rsaPub, keys[0].Marshal())
 
+	// A connection keeps the ring it was accepted with, emptied by the
+	// Load that replaced it: the old key is gone and the new set never
+	// shows there.
 	keys, err = first.List()
+	require.NoError(t, err)
+	assert.Empty(t, keys)
+}
+
+func TestKeyringReloadsLockedRing(t *testing.T) {
+	k, _ := newKeyring(t)
+	edPEM, _ := sshkeytest.Ed25519(t)
+	rsaPEM := sshkeytest.RSA(t)
+	require.NoError(t, k.Load([]agent.LoadedKey{{Name: "git_ssh_key", Key: parseKey(t, edPEM)}}, 2001, 3001))
+
+	// ssh-add -x: the client locks the served ring through the protocol.
+	locker := dialAgent(t, k.Socket())
+	require.NoError(t, locker.Lock([]byte("passphrase")))
+	keys, err := dialAgent(t, k.Socket()).List()
+	require.NoError(t, err)
+	require.Empty(t, keys, "a locked ring lists nothing")
+
+	require.NoError(t, k.Load([]agent.LoadedKey{{Name: "deploy", Key: parseKey(t, rsaPEM)}}, 2001, 3001))
+	keys, err = dialAgent(t, k.Socket()).List()
+	require.NoError(t, err)
+	require.Len(t, keys, 1, "the next Load serves the new set unlocked")
+	assert.Equal(t, "deploy", keys[0].Comment)
+	assert.Equal(t, publicOf(t, rsaPEM).Marshal(), keys[0].Marshal())
+
+	require.NoError(t, k.Load([]agent.LoadedKey{{Name: "deploy", Key: parseKey(t, rsaPEM)}}, 2001, 3001))
+	require.NoError(t, k.Load(nil, 2001, 3001))
+}
+
+func TestKeyringFailedLoadKeepsRing(t *testing.T) {
+	k, _ := newKeyring(t)
+	edPEM, edPub := sshkeytest.Ed25519(t)
+	rsaPEM := sshkeytest.RSA(t)
+	require.NoError(t, k.Load([]agent.LoadedKey{{Name: "git_ssh_key", Key: parseKey(t, edPEM)}}, 2001, 3001))
+	held := dialAgent(t, k.Socket())
+
+	err := k.Load([]agent.LoadedKey{
+		{Name: "deploy", Key: parseKey(t, rsaPEM)},
+		{Name: "k", Key: "not a key"},
+	}, 2001, 3001)
+	require.Error(t, err)
+	assert.True(t, strings.HasPrefix(err.Error(), "ssh agent: "), err.Error())
+
+	for name, client := range map[string]sshagent.ExtendedAgent{"new": dialAgent(t, k.Socket()), "held": held} {
+		keys, err := client.List()
+		require.NoError(t, err, name)
+		require.Len(t, keys, 1, "%s client: the previous set stays served", name)
+		assert.Equal(t, "git_ssh_key", keys[0].Comment, name)
+		assert.Equal(t, edPub.Marshal(), keys[0].Marshal(), name)
+	}
+}
+
+func TestKeyringHeldConnectionNeverSeesLaterSet(t *testing.T) {
+	k, _ := newKeyring(t)
+	edPEM, _ := sshkeytest.Ed25519(t)
+	rsaPEM := sshkeytest.RSA(t)
+	require.NoError(t, k.Load([]agent.LoadedKey{{Name: "git_ssh_key", Key: parseKey(t, edPEM)}}, 2001, 3001))
+	held := dialAgent(t, k.Socket())
+	keys, err := held.List()
+	require.NoError(t, err)
+	require.Len(t, keys, 1)
+
+	require.NoError(t, k.Load(nil, 2001, 3001))
+	keys, err = held.List()
+	require.NoError(t, err)
+	assert.Empty(t, keys, "the dropped key is gone from the held connection")
+
+	require.NoError(t, k.Load([]agent.LoadedKey{{Name: "deploy", Key: parseKey(t, rsaPEM)}}, 2001, 3001))
+	keys, err = held.List()
+	require.NoError(t, err)
+	assert.Empty(t, keys, "the later set never reaches a connection from before")
+	keys, err = dialAgent(t, k.Socket()).List()
 	require.NoError(t, err)
 	require.Len(t, keys, 1)
 	assert.Equal(t, "deploy", keys[0].Comment)
-	assert.Equal(t, rsaPub, keys[0].Marshal())
 }
 
 func TestKeyringEmptySetRemovesSocket(t *testing.T) {
@@ -177,6 +293,31 @@ func TestKeyringEmptySetRemovesSocket(t *testing.T) {
 	assert.Error(t, err)
 
 	assert.NoError(t, k.Load(nil, 2001, 3001))
+}
+
+func TestKeyringEmptySetLeavesForeignDir(t *testing.T) {
+	k, _ := newKeyring(t)
+	var logged bytes.Buffer
+	agent.WithKeyringLog(k, slog.New(slog.NewTextHandler(&logged, nil)))
+	edPEM, _ := sshkeytest.Ed25519(t)
+	require.NoError(t, k.Load([]agent.LoadedKey{{Name: "git_ssh_key", Key: parseKey(t, edPEM)}}, 2001, 3001))
+	// The directory's user put a file of their own in it.
+	foreign := filepath.Join(k.Dir, "notes")
+	require.NoError(t, os.WriteFile(foreign, []byte("mine"), 0o600))
+
+	require.NoError(t, k.Load(nil, 2001, 3001))
+	_, err := os.Lstat(k.Socket())
+	assert.ErrorIs(t, err, fs.ErrNotExist, "the socket is gone")
+	assert.DirExists(t, k.Dir)
+	assert.FileExists(t, foreign)
+	assert.Contains(t, logged.String(), "level=INFO")
+	assert.Contains(t, logged.String(), `msg="ssh agent directory left in place"`)
+	assert.Contains(t, logged.String(), "reason=\"not empty\"")
+
+	require.NoError(t, k.Load([]agent.LoadedKey{{Name: "git_ssh_key", Key: parseKey(t, edPEM)}}, 2001, 3001))
+	keys, err := dialAgent(t, k.Socket()).List()
+	require.NoError(t, err)
+	assert.Len(t, keys, 1, "the next load reuses the directory")
 }
 
 func TestKeyringReplacesStaleSocket(t *testing.T) {
