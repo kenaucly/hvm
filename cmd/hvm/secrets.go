@@ -16,11 +16,13 @@ import (
 // machine and stores them with hvmd, which delivers them at once to a
 // running workspace, printing the stream's log lines, the on_secrets hook's
 // output, before its own two lines, or before the one line saying the set
-// is unchanged when hvmd found nothing to do; ctx being done exits 130
-// silently. With --check it only reports, through checkSecrets, whether
-// each one resolves, and never contacts hvmd.
+// is unchanged when hvmd found nothing to do. It sends runtimeSecrets of
+// the list: a build-only secret never reaches hvmd's secrets route. An
+// interrupt exits 130 silently, as interrupted decides it for a stream lost
+// through a context. --check never reaches here: run hands it to checkCmd
+// before resolving the endpoint.
 func secretsCmd(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.Writer) error {
-	path, secretsPath, check, err := secretsFlags(args, stderr)
+	path, secretsPath, _, err := secretsFlags(args, stderr)
 	if err != nil {
 		return err
 	}
@@ -28,15 +30,12 @@ func secretsCmd(ctx context.Context, ep *endpoint, args []string, stdout, stderr
 	if err != nil {
 		return err
 	}
-	if check {
-		return checkSecrets(ws, filepath.Dir(path), secretsPath, ep.getenv, stdout, stderr)
-	}
 	list, err := resolveSecrets(ws, filepath.Dir(path), secretsPath, ep.getenv, stderr)
 	if err != nil {
 		return err
 	}
-	w, unchanged, err := ep.client.SetSecrets(ctx, ws.Name, list, stdout)
-	if err != nil && ctx.Err() != nil {
+	w, unchanged, err := ep.client.SetSecrets(ctx, ws.Name, runtimeSecrets(list), stdout)
+	if err != nil && interrupted(ctx, ep.client.Remote, false) {
 		return &exitError{Code: 130} // interrupted
 	}
 	if err != nil {
@@ -44,6 +43,40 @@ func secretsCmd(ctx context.Context, ep *endpoint, args []string, stdout, stderr
 	}
 	printSecretsDone(stdout, w, unchanged)
 	return nil
+}
+
+// checkCmd runs hvm secrets --check, the secrets verb's args after it,
+// without an endpoint: it parses args as secretsCmd does and, when --check
+// is among them, reports through checkSecrets whether each secret resolves
+// on this machine, reading the environment through getenv. It is not
+// handled without --check, and a command line that does not parse is
+// handled with its error, the usage printed once.
+func checkCmd(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) (handled bool, err error) {
+	path, secretsPath, check, err := secretsFlags(args, stderr)
+	if err != nil {
+		return true, err
+	}
+	if !check {
+		return false, nil
+	}
+	ws, err := spec.Load(path)
+	if err != nil {
+		return true, err
+	}
+	return true, checkSecrets(ws, filepath.Dir(path), secretsPath, getenv, stdout, stderr)
+}
+
+// runtimeSecrets returns the entries of list that are not build-only, each
+// as it is, its SSHKey flag included: the secrets hvmd stores and delivers
+// to the guest.
+func runtimeSecrets(list []api.Secret) []api.Secret {
+	var out []api.Secret
+	for _, sec := range list {
+		if !sec.BuildOnly {
+			out = append(out, sec)
+		}
+	}
+	return out
 }
 
 // printSecretsDone prints a secrets update's completion: "secrets of NAME

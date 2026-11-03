@@ -116,7 +116,9 @@ func main() {
 
 // run executes the command line args and returns the exit status: 0 on
 // success, 1 when the command fails, 2 on a usage error, or the status an
-// *exitError carries. getenv reads the environment.
+// *exitError carries. getenv reads the environment. dial-stdio, context
+// and secrets --check run without resolving an endpoint; every other
+// command resolves one first.
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string) int {
 	fs := newFlagSet("hvm", stderr)
 	socket := fs.String("socket", "", "hvmd API socket on this machine (default $HVM_SOCKET; with neither, the context decides)")
@@ -134,9 +136,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, getenv fu
 		fmt.Fprint(stderr, usage)
 		return 2
 	}
-	// dial-stdio and context come before any context resolution: dial-stdio
-	// runs on the remote host and ignores --context, and context must work
-	// when $HVM_CONTEXT names a bad context.
+	// dial-stdio, context and secrets --check come before any context
+	// resolution: dial-stdio runs on the remote host and ignores --context,
+	// context must work when $HVM_CONTEXT names a bad context, and secrets
+	// --check reports on this machine alone, never contacting hvmd.
 	if fs.Arg(0) == "dial-stdio" {
 		// A context's ssh runs `hvm dial-stdio --socket PATH`: --socket after
 		// the verb wins over the global one.
@@ -177,6 +180,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, getenv fu
 	if !ok {
 		fmt.Fprint(stderr, usage)
 		return 2
+	}
+	if fs.Arg(0) == "secrets" {
+		if handled, err := checkCmd(ctx, fs.Args()[1:], getenv, stdout, stderr); handled {
+			return exitCode(err, stderr)
+		}
 	}
 	// dial-guest runs as ssh's ProxyCommand on every hvm ssh, hvm forward
 	// and ssh <alias>, so it leaves the contexts file's warning to the other

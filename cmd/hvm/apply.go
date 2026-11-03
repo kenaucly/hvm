@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"syscall"
 
 	"github.com/kenaucly/hvm/api"
@@ -23,11 +22,14 @@ import (
 // prints it and runs its steps in order through the client calls of the
 // commands of the same names, printing "apply: STEP" before each step's own
 // output and "applied NAME" at the end. The plan request also carries
-// image.SecretsDigest of the resolved secrets the Dockerfile mounts, an
-// optional one that was skipped left out. --dry-run stops after the plan. A
-// plan that drops the data disk is refused without --drop-data. A failing
-// step prints its error, then the step apply stopped at, and exits 1, or 125
-// when its connection to hvmd was lost; ctx being done exits 130 silently.
+// image.SecretsDigest of the resolved secrets the Dockerfile mounts as
+// secrets or ssh keys, an optional one that was skipped left out. The plan
+// request and the secrets step carry runtimeSecrets of the list, while
+// create and rebuild send it whole for the build. --dry-run stops after the
+// plan. A plan that drops the data disk is refused without --drop-data. A
+// failing step prints its error, then the step apply stopped at, and exits
+// 1, or 125 when its connection to hvmd was lost; an interrupt exits 130
+// silently, as interrupted decides it for a stream lost through a context.
 func apply(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.Writer) error {
 	fs := newFlagSet("apply", stderr)
 	dryRun := fs.Bool("dry-run", false, "print the plan and run none of it")
@@ -61,8 +63,8 @@ func apply(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.W
 		return err
 	}
 	req := api.PlanRequest{Spec: cs, ContextDigest: digest, DropData: *dropData, NoStart: *noStart}
-	req.BuildSecretsDigest = image.SecretsDigest(image.SecretMounts(b).IDs, values)
-	req.Spec.Secrets = slices.Clone(cs.Secrets)
+	req.BuildSecretsDigest = image.SecretsDigest(image.SecretMounts(b).Mounted(), values)
+	req.Spec.Secrets = runtimeSecrets(cs.Secrets)
 	for i := range req.Spec.Secrets {
 		req.Spec.Secrets[i].Value = nil
 	}
@@ -112,7 +114,7 @@ func apply(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.W
 			return err
 		},
 		"secrets": func() error {
-			w, unchanged, err := ep.client.SetSecrets(ctx, cs.Name, cs.Secrets, stdout)
+			w, unchanged, err := ep.client.SetSecrets(ctx, cs.Name, runtimeSecrets(cs.Secrets), stdout)
 			if err == nil {
 				printSecretsDone(stdout, w, unchanged)
 			}
@@ -137,7 +139,7 @@ func apply(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.W
 		if err == nil {
 			continue
 		}
-		if ctx.Err() != nil {
+		if interrupted(ctx, ep.client.Remote, false) {
 			return &exitError{Code: 130} // interrupted
 		}
 		fmt.Fprintf(stderr, "hvm: %v\n", sshError(err))

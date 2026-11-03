@@ -9,7 +9,10 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/kenaucly/hvm/api"
 	"github.com/stretchr/testify/assert"
@@ -589,4 +592,111 @@ func TestSecretsSkipsOptional(t *testing.T) {
 	assert.Equal(t, "secret B: not set, skipped\n", errb.String())
 	assert.Equal(t, "secrets of demo updated\n", out.String())
 	assert.Equal(t, [][]api.Secret{{{Name: "A", Value: []byte("a")}}}, got)
+}
+
+// writeFileSecretSpec writes writeCheckSpec's workspace declaring A, read
+// from the file a beside hvm.yaml, and that file, and returns hvm.yaml's
+// path: a spec whose secrets resolve without the environment.
+func writeFileSecretSpec(t *testing.T) string {
+	t.Helper()
+	dir := writeCheckSpec(t, "  - name: A\n    file: a\n")
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "a"), []byte("secret-a"), 0o600))
+	return filepath.Join(dir, "hvm.yaml")
+}
+
+// hvm secrets --check runs before the endpoint is resolved: an unknown
+// context, named by --context or by $HVM_CONTEXT, does not stop it, while
+// hvm secrets itself fails on it.
+func TestSecretsCheckIgnoresContext(t *testing.T) {
+	noSSH(t)
+	vars := map[string]string{}
+	getenv, _ := remoteEnv(t, vars)
+	yaml := writeFileSecretSpec(t)
+	for _, tc := range []struct {
+		name, env string
+		global    []string
+	}{
+		{"flag", "", []string{"--context", "nosuch"}},
+		{"variable", "nosuch", nil},
+	} {
+		vars["HVM_CONTEXT"] = tc.env
+		code, out, errb := runHVM(getenv, slices.Concat(tc.global, []string{"secrets", "--check", "-f", yaml})...)
+		assert.Equal(t, 0, code, tc.name)
+		assert.Contains(t, out, "NAME", tc.name)
+		assert.Empty(t, errb, tc.name)
+
+		code, out, errb = runHVM(getenv, slices.Concat(tc.global, []string{"secrets", "-f", yaml})...)
+		assert.Equal(t, 1, code, tc.name)
+		assert.NotEmpty(t, errb, tc.name)
+		assert.Empty(t, out, tc.name)
+	}
+}
+
+// A flag secrets does not know is a usage error printed once, with --check
+// as without it.
+func TestSecretsCheckUsage(t *testing.T) {
+	for _, args := range [][]string{
+		{"secrets", "--check", "--bogus"},
+		{"secrets", "--bogus"},
+	} {
+		var out, errb bytes.Buffer
+		assert.Equal(t, 2, run(ctx, args, &out, &errb, noEnv), "%q", args)
+		assert.Equal(t, 1, strings.Count(errb.String(), usage), "%q", args)
+		assert.Empty(t, out.String(), "%q", args)
+	}
+}
+
+// A build-only secret never reaches hvmd's secrets route, while --check
+// still reports it.
+func TestSecretsLeavesBuildOnlyOut(t *testing.T) {
+	var got [][]api.Secret
+	state := "stopped"
+	sock := secretsStub(t, &got, &state)
+	dir := writeCheckSpec(t, checkA+"  - name: K\n    build_only: true\n    file: k\n")
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "k"), []byte("build"), 0o600))
+	env := envWith(sock, map[string]string{"A": "a"})
+
+	var out, errb bytes.Buffer
+	code := run(ctx, []string{"secrets", "-f", filepath.Join(dir, "hvm.yaml")}, &out, &errb, env)
+	require.Equal(t, 0, code, errb.String())
+	assert.Equal(t, [][]api.Secret{{{Name: "A", Value: []byte("a")}}}, got)
+
+	out.Reset()
+	code = run(ctx, []string{"secrets", "--check", "-f", filepath.Join(dir, "hvm.yaml")}, &out, &errb, env)
+	require.Equal(t, 0, code, errb.String())
+	var names []string
+	for _, line := range strings.Split(strings.TrimSpace(out.String()), "\n") {
+		names = append(names, strings.Fields(line)[0])
+	}
+	assert.Equal(t, []string{"NAME", "A", "K"}, names)
+	assert.Empty(t, errb.String())
+}
+
+// TestSecretsInterruptAfterLostStreamExits130 is Ctrl-C on hvm secrets
+// through a context: the interrupt reaches ssh too, which may exit, ending
+// the stream, before hvm's own signal handling cancels ctx. The interrupt
+// still wins.
+func TestSecretsInterruptAfterLostStreamExits130(t *testing.T) {
+	cctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	mux := http.NewServeMux()
+	mux.HandleFunc("PUT /v1/workspaces/demo/secrets", func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		io.WriteString(w, "{\"log\":\"hvm: on_secrets 1/1: sleep 600\"}\n")
+		w.(http.Flusher).Flush()
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if assert.NoError(t, err) {
+			conn.Close()
+		}
+		time.AfterFunc(50*time.Millisecond, cancel)
+	})
+	fakeSSH(t, "relay", stubServer(t, mux))
+	getenv, path := remoteEnv(t, nil)
+	writeContexts(t, path, "box")
+
+	var out, errb bytes.Buffer
+	assert.Equal(t, 130, run(cctx, []string{"secrets", "-f", writeFileSecretSpec(t)}, &out, &errb, getenv))
+	assert.Equal(t, "hvm: on_secrets 1/1: sleep 600\n", out.String())
+	assert.Empty(t, errb.String())
 }

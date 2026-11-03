@@ -11,10 +11,12 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/kenaucly/hvm/api"
 	"github.com/kenaucly/hvm/buildctx"
 	"github.com/kenaucly/hvm/image"
+	"github.com/kenaucly/hvm/internal/sshkey/sshkeytest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -499,6 +501,12 @@ func TestApplySendsBuildSecretsDigest(t *testing.T) {
 	require.NotEmpty(t, want)
 	assert.Equal(t, want, buildSecretsDigest(t, dir))
 
+	// An ssh mount's id is covered as a secret mount's is.
+	dir = writeBuildSecretsSpec(t, "FROM ubuntu:24.04\nRUN --mount=type=ssh,id=TOKEN ssh-add -l\n")
+	want = image.SecretsDigest([]string{"TOKEN"}, map[string][]byte{"TOKEN": []byte("t")})
+	require.NotEmpty(t, want)
+	assert.Equal(t, want, buildSecretsDigest(t, dir))
+
 	dir = writeSecretsSpec(t)
 	s := &applyStub{}
 	code, _, errb := runApply(ctx, newApplyStub(t, s), dir, "--dry-run")
@@ -542,4 +550,66 @@ func TestApplyUnreadableDockerfile(t *testing.T) {
 	assert.Empty(t, out)
 	assert.Regexp(t, "^hvm: build.dockerfile: ", errb)
 	assert.Empty(t, s.requests())
+}
+
+// TestApplyInterruptAfterLostStreamExits130 is Ctrl-C on apply through a
+// context: the interrupt reaches ssh too, which may exit, ending the start
+// step's stream, before hvm's own signal handling cancels ctx. The
+// interrupt still wins over the lost connection's 125.
+func TestApplyInterruptAfterLostStreamExits130(t *testing.T) {
+	dir := writeSecretsSpec(t)
+	cctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	s := &applyStub{
+		t:    t,
+		plan: api.Plan{Steps: []api.PlanStep{{Op: "start"}}},
+		override: map[string]http.HandlerFunc{startReq: func(w http.ResponseWriter, r *http.Request) {
+			io.WriteString(w, "{\"log\":\"hvm: on_create 1/1: sleep 600\"}\n")
+			w.(http.Flusher).Flush()
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if assert.NoError(t, err) {
+				conn.Close()
+			}
+			time.AfterFunc(50*time.Millisecond, cancel)
+		}},
+	}
+	fakeSSH(t, "relay", stubServer(t, s))
+	getenv, path := remoteEnv(t, nil)
+	writeContexts(t, path, "box")
+	env := func(k string) string {
+		if k == "TOKEN" {
+			return "t"
+		}
+		return getenv(k)
+	}
+
+	code, out, errb := runApply(cctx, env, dir)
+	assert.Equal(t, 130, code)
+	assert.Equal(t, "no changes for demo\n  start\napply: start\nhvm: on_create 1/1: sleep 600\n", out)
+	assert.Empty(t, errb)
+	assert.Equal(t, []string{planReq, startReq}, s.requests())
+}
+
+// A build-only secret rides only in the build: the plan request and the
+// secrets step leave it out, while a flagged runtime key keeps its flag in
+// both, and the create step's body carries all three.
+func TestApplyLeavesBuildOnlyOut(t *testing.T) {
+	key, _ := sshkeytest.Ed25519(t)
+	dir := writeCheckSpec(t, "  - name: TOKEN\n"+
+		"  - name: work_key\n    ssh_key: true\n    file: work_key\n"+
+		"  - name: K\n    build_only: true\n    file: k\n")
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "work_key"), key, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "k"), []byte("build"), 0o600))
+	s := &applyStub{plan: api.Plan{Steps: []api.PlanStep{{Op: "create"}, {Op: "secrets", Reason: "2 declared"}}}}
+	code, _, errb := runApply(ctx, newApplyStub(t, s), dir, "--no-start")
+	require.Equal(t, 0, code, errb)
+
+	assert.Equal(t, []api.Secret{{Name: "TOKEN"}, {Name: "work_key", SSHKey: true}}, s.planReq.Spec.Secrets)
+	runtime := []api.Secret{
+		{Name: "TOKEN", Value: []byte("t")},
+		{Name: "work_key", SSHKey: true, Value: key},
+	}
+	assert.Equal(t, [][]api.Secret{runtime}, s.secrets)
+	require.Len(t, s.builds, 1)
+	assert.Equal(t, append(runtime, api.Secret{Name: "K", BuildOnly: true, Value: []byte("build")}), s.builds[0].spec.Secrets)
 }
