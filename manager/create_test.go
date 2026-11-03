@@ -44,7 +44,7 @@ func TestCreateBuildsAndRegisters(t *testing.T) {
 	ctxDir := filepath.Join(dir, "build", "context")
 	calls := f.r.calls()
 	assert.Equal(t, "docker buildx build --builder default --load -t hvm/1000/demo:user -f "+filepath.Join(ctxDir, "Dockerfile.hvm")+" "+ctxDir, calls[0])
-	assert.Equal(t, "docker image inspect --format {{.Config.User}} hvm/1000/demo:user", calls[1])
+	assert.Equal(t, "docker image inspect --format {{json .Config}} hvm/1000/demo:user", calls[1])
 	assert.Equal(t, "docker run --rm --network none --entrypoint cat hvm/1000/demo:user /etc/os-release", calls[2])
 	assert.Contains(t, log.String(), "family: debian\n")
 	assert.Contains(t, calls[3], "--output type=tar,dest="+filepath.Join(dir, "build", "rootfs.tar"))
@@ -105,7 +105,7 @@ func TestCreateDataSeedsOwnerFromDefaultUser(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(tree, "etc", "passwd"), []byte("root:x:0:0::/root:/bin/sh\ndev:x:1001:1002::/srv/dev:/bin/sh\n"), 0o644))
 	f := newFixture(t)
 	f.r.tree = tree
-	f.r.output("docker image inspect", "dev\n")
+	f.r.output("docker image inspect", imageConfig("dev\n"))
 	w, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo", Data: &api.DataSpec{Mount: "/srv/data"}}, contextTar(t), io.Discard)
 	require.NoError(t, err)
 	calls := f.r.calls()
@@ -125,7 +125,7 @@ func passwdWithoutDev(t *testing.T) string {
 func TestCreateMissingUserIsInvalid(t *testing.T) {
 	f := newFixture(t)
 	f.r.tree = passwdWithoutDev(t)
-	f.r.output("docker image inspect", "dev\n")
+	f.r.output("docker image inspect", imageConfig("dev\n"))
 	_, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo", Data: &api.DataSpec{Mount: "/srv/data"}}, contextTar(t), io.Discard)
 	assert.ErrorIs(t, err, ErrInvalid)
 	assert.ErrorIs(t, err, storage.ErrNoUser)
@@ -139,7 +139,7 @@ func TestCreatePresentMountNeedsNoUser(t *testing.T) {
 	require.NoError(t, os.Mkdir(filepath.Join(tree, "home"), 0o755))
 	f := newFixture(t)
 	f.r.tree = tree
-	f.r.output("docker image inspect", "dev\n")
+	f.r.output("docker image inspect", imageConfig("dev\n"))
 	_, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo", Data: &api.DataSpec{Mount: "/home"}}, contextTar(t), io.Discard)
 	require.NoError(t, err, "the mount point's own owner is used, so the user is never looked up")
 }
@@ -229,7 +229,7 @@ func TestHostKeyInAPIAndSSHKeyPerOwner(t *testing.T) {
 func TestCreateRecordsDefaultUser(t *testing.T) {
 	for in, want := range map[string]string{"": "", "root\n": "root", "vscode\n": "vscode", "vscode:vscode\n": "vscode", "1001\n": "dev", "1002\n": "1002"} {
 		f := newFixture(t)
-		f.r.output("docker image inspect", in)
+		f.r.output("docker image inspect", imageConfig(in))
 		f.r.output("docker run --rm --network none --entrypoint getent hvm/1000/demo:user passwd 1001", "dev:x:1001:1001::/home/dev:/bin/sh\n")
 		f.r.fail("docker run --rm --network none --entrypoint getent hvm/1000/demo:user passwd 1002", errors.New("exit status 2"))
 		w := f.create(t, 1000, "demo")
@@ -241,7 +241,7 @@ func TestCreateRecordsDefaultUser(t *testing.T) {
 			wantAPI = "root"
 		}
 		assert.Equal(t, wantAPI, w.DefaultUser, "%q", in)
-		assert.Contains(t, f.r.calls(), "docker image inspect --format {{.Config.User}} hvm/1000/demo:user")
+		assert.Contains(t, f.r.calls(), "docker image inspect --format {{json .Config}} hvm/1000/demo:user")
 	}
 }
 

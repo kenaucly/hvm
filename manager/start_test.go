@@ -249,7 +249,7 @@ func TestStartSetupHangIsNamed(t *testing.T) {
 func TestStartDeliversSecrets(t *testing.T) {
 	f := newFixture(t)
 	f.withAgent(t, guesttest.Mounting(t, wire.Hello{Protocol: wire.Protocol}))
-	f.r.output("docker image inspect", "dev\n")
+	f.r.output("docker image inspect", imageConfig("dev\n"))
 	f.createWithSecrets(t, 1000, "demo", []api.Secret{{Name: "TOKEN", Export: true, Value: []byte("t")}})
 	f.r.show = []string{showActive}
 	got, err := f.m.Start(ctx, 1000, "demo", io.Discard)

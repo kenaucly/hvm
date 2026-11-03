@@ -296,7 +296,7 @@ func (m *Manager) build(ctx context.Context, w store.Workspace, dockerfile strin
 	}
 	tarPath := filepath.Join(work, "rootfs.tar")
 	builder := image.DockerBuildx{Run: m.cfg.NewRunner(log), WorkDir: work, Agent: m.cfg.Agent}
-	defaultUser, family, err := builder.Build(ctx, image.BuildRequest{
+	info, err := builder.Build(ctx, image.BuildRequest{
 		ContextDir:    ctxDir,
 		Dockerfile:    filepath.Join(ctxDir, dockerfile),
 		Tag:           w.ImageTag,
@@ -315,7 +315,7 @@ func (m *Manager) build(ctx context.Context, w store.Workspace, dockerfile strin
 	if err != nil {
 		return buildResult{}, true, err
 	}
-	fmt.Fprintf(log, "family: %s\n", family)
+	fmt.Fprintf(log, "family: %s\n", info.Family)
 	root := filepath.Join(work, "root")
 	if err := os.Mkdir(root, 0o700); err != nil {
 		return buildResult{}, true, err
@@ -327,7 +327,7 @@ func (m *Manager) build(ctx context.Context, w store.Workspace, dockerfile strin
 	if err := storage.Finalize(root, storage.GuestIdentity{Hostname: w.Name, DNS: w.DNS}); err != nil {
 		return buildResult{}, true, err
 	}
-	res = buildResult{DefaultUser: defaultUser, Rootfs: filepath.Join(work, "rootfs.ext4"), ContextDigest: digest,
+	res = buildResult{DefaultUser: info.DefaultUser, Rootfs: filepath.Join(work, "rootfs.ext4"), ContextDigest: digest,
 		BuildSecretsDigest: image.SecretsDigest(mounts.Mounted(), values)}
 	if hasData(w) {
 		// The mount path's contents leave root before the root disk is made:
@@ -338,7 +338,7 @@ func (m *Manager) build(ctx context.Context, w store.Workspace, dockerfile strin
 		// user missing from the new image's passwd must not fail it.
 		owner := func() (string, error) { return "0:0", nil }
 		if seedData {
-			owner = seedOwner(root, defaultUser)
+			owner = seedOwner(root, info.DefaultUser)
 		}
 		seed, err := storage.PrepareSeed(root, seedDir, w.DataMount, owner)
 		if errors.Is(err, storage.ErrSeed) {

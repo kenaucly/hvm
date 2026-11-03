@@ -112,7 +112,7 @@ func TestExecDialFailureIsErrGuest(t *testing.T) {
 
 func TestExecFillsDefaultUser(t *testing.T) {
 	f := newFixture(t)
-	f.r.output("docker image inspect", "vscode\n")
+	f.r.output("docker image inspect", imageConfig("vscode\n"))
 	got := make(chan wire.ExecRequest, 2)
 	f.running(t, 1000, "demo")
 	f.withAgent(t, guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: wire.Protocol}, func(c net.Conn) {

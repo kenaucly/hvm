@@ -32,7 +32,7 @@ func TestProvisionDockerfileInstallsSSHD(t *testing.T) {
 		" && mkdir -p /etc/systemd/system/serial-getty@ttyS0.service.d\n"+
 		"COPY autologin.conf")
 	assert.Contains(t, df, " && (systemctl disable ssh.socket 2>/dev/null || true) && systemctl enable ssh \\\n && rm -f /etc/ssh/ssh_host_* \\\n")
-	assert.Contains(t, df, "COPY hvm.conf /etc/ssh/sshd_config.d/hvm.conf\nCOPY hvm-secrets.sh /etc/profile.d/hvm-secrets.sh\nCOPY ssh_host_ed25519_key /etc/ssh/ssh_host_ed25519_key\nCOPY ssh_host_ed25519_key.pub /etc/ssh/ssh_host_ed25519_key.pub\nCOPY authorized_key /etc/ssh/authorized_keys.d/root\nRUN chmod 0600 /etc/ssh/ssh_host_ed25519_key && chmod 0644 /etc/ssh/ssh_host_ed25519_key.pub /etc/ssh/authorized_keys.d/root\n")
+	assert.Contains(t, df, "COPY hvm.conf /etc/ssh/sshd_config.d/hvm.conf\nCOPY hvm-env.sh /etc/profile.d/hvm-env.sh\nCOPY hvm-secrets.sh /etc/profile.d/hvm-secrets.sh\nCOPY ssh_host_ed25519_key /etc/ssh/ssh_host_ed25519_key\nCOPY ssh_host_ed25519_key.pub /etc/ssh/ssh_host_ed25519_key.pub\nCOPY authorized_key /etc/ssh/authorized_keys.d/root\nRUN chmod 0600 /etc/ssh/ssh_host_ed25519_key && chmod 0644 /etc/ssh/ssh_host_ed25519_key.pub /etc/ssh/authorized_keys.d/root\n")
 	assert.True(t, strings.HasSuffix(df, "COPY hvm-agent /usr/local/sbin/hvm-agent\nCOPY hvm-agent.service /etc/systemd/system/hvm-agent.service\nRUN systemctl enable hvm-agent\n"))
 	assert.NotContains(t, df, "getent")
 	assert.Equal(t, df, image.ProvisionDockerfile(image.Debian(), "hvm-build/demo:user", "root"), "root needs no extra file")
@@ -40,7 +40,11 @@ func TestProvisionDockerfileInstallsSSHD(t *testing.T) {
 
 func TestProvisionDockerfileInstallsSecretsSnippet(t *testing.T) {
 	df := image.ProvisionDockerfile(image.Debian(), "hvm-build/demo:user", "")
-	assert.Contains(t, df, "COPY hvm.conf /etc/ssh/sshd_config.d/hvm.conf\nCOPY hvm-secrets.sh /etc/profile.d/hvm-secrets.sh\n")
+	assert.Contains(t, df, "COPY hvm.conf /etc/ssh/sshd_config.d/hvm.conf\nCOPY hvm-env.sh /etc/profile.d/hvm-env.sh\nCOPY hvm-secrets.sh /etc/profile.d/hvm-secrets.sh\n")
+}
+
+func TestEnvProfile(t *testing.T) {
+	assert.Equal(t, "# hvm: the image's ENV and the workspace's env, written by hvm-agent at every start\nif [ -r /etc/hvm/env ]; then\n  . /etc/hvm/env\nfi\n", string(image.EnvProfile))
 }
 
 func TestSecretsProfileSocketPrecedence(t *testing.T) {

@@ -20,6 +20,9 @@ var sshdConf []byte
 //go:embed assets/hvm-secrets.sh
 var secretsProfile []byte
 
+//go:embed assets/hvm-env.sh
+var envProfile []byte
+
 const provisionTemplate = `FROM {{baseRef}}
 USER root
 RUN {{install}} \
@@ -30,6 +33,7 @@ RUN {{install}} \
  && mkdir -p /etc/systemd/system/serial-getty@ttyS0.service.d{{extras}}
 COPY autologin.conf /etc/systemd/system/serial-getty@ttyS0.service.d/autologin.conf
 COPY hvm.conf /etc/ssh/sshd_config.d/hvm.conf
+COPY hvm-env.sh /etc/profile.d/hvm-env.sh
 COPY hvm-secrets.sh /etc/profile.d/hvm-secrets.sh
 COPY ssh_host_ed25519_key /etc/ssh/ssh_host_ed25519_key
 COPY ssh_host_ed25519_key.pub /etc/ssh/ssh_host_ed25519_key.pub
@@ -47,8 +51,9 @@ RUN systemctl enable hvm-agent
 // The provisioning steps run as root whatever USER the base image sets.
 // The first RUN is f's Install, the common steps with f's SSHUnit, then f's
 // Extras when set. The requirements are systemd, serial autologin, sshd with
-// the hvm.conf drop-in and the guest's host key, the profile.d snippet that
-// exports the secrets in /run/hvm/env to login shells, and the hvm-agent
+// the hvm.conf drop-in and the guest's host key, the profile.d snippets that
+// source the image's ENV and the workspace's env from /etc/hvm/env and
+// export the secrets in /run/hvm/env to login shells, and the hvm-agent
 // guest agent and its unit; the guest's address comes from the kernel
 // command line, so nothing configures the network. An sshd_config that does
 // not include /etc/ssh/sshd_config.d, where the drop-in goes, fails the

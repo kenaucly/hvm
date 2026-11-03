@@ -11,6 +11,9 @@ func RHEL() Family { return rhel }
 // SecretsProfile is the profile.d snippet the provisioning layer installs.
 var SecretsProfile = secretsProfile
 
+// EnvProfile is the profile.d snippet that sources /etc/hvm/env.
+var EnvProfile = envProfile
+
 // SetRemoveAll makes Build remove its secrets directory with fn until t
 // ends.
 func SetRemoveAll(t testing.TB, fn func(string) error) {

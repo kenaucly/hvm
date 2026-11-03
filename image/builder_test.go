@@ -2,6 +2,7 @@ package image_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -20,16 +21,26 @@ var ctx = context.Background()
 // says otherwise: an Ubuntu, so the debian family.
 const osRelease = "ID=ubuntu\nID_LIKE=debian\n"
 
+// plainConfig is the {{json .Config}} every fake image answers with unless a
+// test says otherwise: no user, docker's default PATH, no working directory.
+const plainConfig = `{"User":"","Env":["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"],"WorkingDir":""}` + "\n"
+
+// config returns plainConfig with its User set to user.
+func config(user string) string {
+	u, _ := json.Marshal(user)
+	return `{"User":` + string(u) + `,"Env":["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"],"WorkingDir":""}` + "\n"
+}
+
 func TestBuildRunsUserThenProvisionStage(t *testing.T) {
-	f := &run.Fake{Outputs: map[string]string{"docker run --rm --network none --entrypoint cat": osRelease}}
+	f := &run.Fake{Outputs: map[string]string{"docker image inspect": plainConfig, "docker run --rm --network none --entrypoint cat": osRelease}}
 	work := t.TempDir()
 	b := image.DockerBuildx{Run: f, WorkDir: work, Agent: agentFile(t)}
 	req := image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/Dockerfile.hvm", Tag: "hvm-build/demo", OutputTar: "/out/rootfs.tar"}
-	_, _, err := b.Build(ctx, keyed(req))
+	_, err := b.Build(ctx, keyed(req))
 	require.NoError(t, err)
 	assert.Equal(t, []string{
 		"docker buildx build --builder default --load -t hvm-build/demo:user -f /src/Dockerfile.hvm /src",
-		"docker image inspect --format {{.Config.User}} hvm-build/demo:user",
+		"docker image inspect --format {{json .Config}} hvm-build/demo:user",
 		"docker run --rm --network none --entrypoint cat hvm-build/demo:user /etc/os-release",
 		"docker buildx build --builder default --output type=tar,dest=/out/rootfs.tar " + filepath.Join(work, "provision"),
 	}, f.Calls)
@@ -38,31 +49,31 @@ func TestBuildRunsUserThenProvisionStage(t *testing.T) {
 }
 
 func TestBuildDetectsFamily(t *testing.T) {
-	f := &run.Fake{Outputs: map[string]string{"docker run --rm --network none --entrypoint cat": osRelease}}
+	f := &run.Fake{Outputs: map[string]string{"docker image inspect": plainConfig, "docker run --rm --network none --entrypoint cat": osRelease}}
 	work := t.TempDir()
-	_, family, err := image.DockerBuildx{Run: f, WorkDir: work, Agent: agentFile(t)}.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"}))
+	info, err := image.DockerBuildx{Run: f, WorkDir: work, Agent: agentFile(t)}.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"}))
 	require.NoError(t, err)
-	assert.Equal(t, "debian", family)
+	assert.Equal(t, "debian", info.Family)
 	require.Len(t, f.Calls, 4)
-	assert.Equal(t, "docker image inspect --format {{.Config.User}} t:user", f.Calls[1])
+	assert.Equal(t, "docker image inspect --format {{json .Config}} t:user", f.Calls[1])
 	assert.Equal(t, "docker run --rm --network none --entrypoint cat t:user /etc/os-release", f.Calls[2],
 		"read after the inspect and before the provisioning stage")
 	assert.Contains(t, f.Calls[3], "docker buildx build --builder default --output")
 
-	f = &run.Fake{Outputs: map[string]string{"docker run --rm --network none --entrypoint cat": "ID=\"almalinux\"\nID_LIKE=\"rhel centos fedora\"\n"}}
+	f = &run.Fake{Outputs: map[string]string{"docker image inspect": plainConfig, "docker run --rm --network none --entrypoint cat": "ID=\"almalinux\"\nID_LIKE=\"rhel centos fedora\"\n"}}
 	work = t.TempDir()
-	_, family, err = image.DockerBuildx{Run: f, WorkDir: work, Agent: agentFile(t)}.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"}))
+	info, err = image.DockerBuildx{Run: f, WorkDir: work, Agent: agentFile(t)}.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"}))
 	require.NoError(t, err)
-	assert.Equal(t, "rhel", family)
+	assert.Equal(t, "rhel", info.Family)
 	df, err := os.ReadFile(filepath.Join(work, "provision", "Dockerfile"))
 	require.NoError(t, err)
 	assert.Contains(t, string(df), "microdnf")
 }
 
 func TestBuildUnsupportedWritesNothing(t *testing.T) {
-	f := &run.Fake{Outputs: map[string]string{"docker run --rm --network none --entrypoint cat": "ID=alpine\n"}}
+	f := &run.Fake{Outputs: map[string]string{"docker image inspect": plainConfig, "docker run --rm --network none --entrypoint cat": "ID=alpine\n"}}
 	work := t.TempDir()
-	_, _, err := image.DockerBuildx{Run: f, WorkDir: work, Agent: agentFile(t)}.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"}))
+	_, err := image.DockerBuildx{Run: f, WorkDir: work, Agent: agentFile(t)}.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"}))
 	require.EqualError(t, err, "unsupported base image: alpine; supported families: debian, rhel")
 	assert.ErrorIs(t, err, image.ErrUnsupported)
 	assert.NoDirExists(t, filepath.Join(work, "provision"))
@@ -70,9 +81,9 @@ func TestBuildUnsupportedWritesNothing(t *testing.T) {
 }
 
 func TestBuildOSReleaseFailure(t *testing.T) {
-	f := &run.Fake{Fail: map[string]error{"docker run --rm --network none --entrypoint cat": errors.New("exit status 1")}}
+	f := &run.Fake{Outputs: map[string]string{"docker image inspect": plainConfig}, Fail: map[string]error{"docker run --rm --network none --entrypoint cat": errors.New("exit status 1")}}
 	work := t.TempDir()
-	_, _, err := image.DockerBuildx{Run: f, WorkDir: work, Agent: agentFile(t)}.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"}))
+	_, err := image.DockerBuildx{Run: f, WorkDir: work, Agent: agentFile(t)}.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"}))
 	require.EqualError(t, err, "read os-release: exit status 1")
 	assert.NoDirExists(t, filepath.Join(work, "provision"))
 	assert.Equal(t, 1, countPrefix(f.Calls, "docker buildx build"), "only the user stage was built")
@@ -91,8 +102,8 @@ func countPrefix(calls []string, prefix string) int {
 
 func TestBuildWritesProvisionContext(t *testing.T) {
 	work := t.TempDir()
-	b := image.DockerBuildx{Run: &run.Fake{Outputs: map[string]string{"docker run --rm --network none --entrypoint cat": osRelease}}, WorkDir: work, Agent: agentFile(t)}
-	_, _, err := b.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "hvm-build/demo", OutputTar: "/o.tar"}))
+	b := image.DockerBuildx{Run: &run.Fake{Outputs: map[string]string{"docker image inspect": plainConfig, "docker run --rm --network none --entrypoint cat": osRelease}}, WorkDir: work, Agent: agentFile(t)}
+	_, err := b.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "hvm-build/demo", OutputTar: "/o.tar"}))
 	require.NoError(t, err)
 	df, err := os.ReadFile(filepath.Join(work, "provision", "Dockerfile"))
 	require.NoError(t, err)
@@ -114,41 +125,125 @@ func TestBuildWritesProvisionContext(t *testing.T) {
 	assert.Equal(t, os.FileMode(0o644), info.Mode().Perm())
 }
 
+func TestBuildReadsEnvAndWorkDir(t *testing.T) {
+	f := &run.Fake{Outputs: map[string]string{
+		"docker image inspect":                            `{"User":"dev","Env":["PATH=/opt/bin:/usr/bin","PS1=\\$ "],"WorkingDir":"/srv/app"}` + "\n",
+		"docker run --rm --network none --entrypoint cat": osRelease,
+	}}
+	info, err := image.DockerBuildx{Run: f, WorkDir: t.TempDir(), Agent: agentFile(t)}.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"}))
+	require.NoError(t, err)
+	assert.Equal(t, image.BuildInfo{DefaultUser: "dev", Family: "debian", WorkDir: "/srv/app", Env: []string{"PATH=/opt/bin:/usr/bin", "PS1=\\$ "}}, info)
+	assert.Equal(t, 1, countPrefix(f.Calls, "docker image inspect"), "one inspect reads the user, the env and the working directory")
+}
+
+func TestBuildEmptyEnv(t *testing.T) {
+	f := &run.Fake{Outputs: map[string]string{
+		"docker image inspect":                            `{"User":"","Env":null,"WorkingDir":""}` + "\n",
+		"docker run --rm --network none --entrypoint cat": osRelease,
+	}}
+	info, err := image.DockerBuildx{Run: f, WorkDir: t.TempDir(), Agent: agentFile(t)}.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"}))
+	require.NoError(t, err)
+	assert.Nil(t, info.Env)
+	assert.Equal(t, "", info.WorkDir)
+	assert.Equal(t, "", info.DefaultUser)
+}
+
+// envConfig returns a {{json .Config}} whose Env holds entries.
+func envConfig(t *testing.T, entries ...string) string {
+	t.Helper()
+	b, err := json.Marshal(struct {
+		User       string
+		Env        []string
+		WorkingDir string
+	}{Env: entries})
+	require.NoError(t, err)
+	return string(b) + "\n"
+}
+
+func TestBuildRefusesHugeEnv(t *testing.T) {
+	huge := "A=" + strings.Repeat("x", image.MaxImageEnv-2)
+	f := &run.Fake{Outputs: map[string]string{
+		"docker image inspect":                            envConfig(t, huge),
+		"docker run --rm --network none --entrypoint cat": osRelease,
+	}}
+	work := t.TempDir()
+	_, err := image.DockerBuildx{Run: f, WorkDir: work, Agent: agentFile(t)}.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"}))
+	require.EqualError(t, err, "image env is over 64 KiB")
+	assert.Equal(t, 0, countPrefix(f.Calls, "docker run --rm --network none --entrypoint cat"), "refused before the os-release read")
+	assert.NoDirExists(t, filepath.Join(work, "provision"))
+
+	// Each entry counts one byte beyond its length: two entries whose
+	// lengths sum to 64 KiB less one are over, one byte shorter is not.
+	f = &run.Fake{Outputs: map[string]string{
+		"docker image inspect":                            envConfig(t, "A=a", "B="+strings.Repeat("x", image.MaxImageEnv-3-2-1)),
+		"docker run --rm --network none --entrypoint cat": osRelease,
+	}}
+	_, err = image.DockerBuildx{Run: f, WorkDir: t.TempDir(), Agent: agentFile(t)}.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"}))
+	require.EqualError(t, err, "image env is over 64 KiB")
+
+	f = &run.Fake{Outputs: map[string]string{
+		"docker image inspect":                            envConfig(t, "A=a", "B="+strings.Repeat("x", image.MaxImageEnv-3-2-2)),
+		"docker run --rm --network none --entrypoint cat": osRelease,
+	}}
+	info, err := image.DockerBuildx{Run: f, WorkDir: t.TempDir(), Agent: agentFile(t)}.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"}))
+	require.NoError(t, err, "exactly 64 KiB is allowed")
+	assert.Len(t, info.Env, 2)
+}
+
+func TestBuildInspectFailure(t *testing.T) {
+	f := &run.Fake{
+		Outputs: map[string]string{"docker run --rm --network none --entrypoint cat": osRelease},
+		Fail:    map[string]error{"docker image inspect": errors.New("exit status 1")},
+	}
+	work := t.TempDir()
+	_, err := image.DockerBuildx{Run: f, WorkDir: work, Agent: agentFile(t)}.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"}))
+	require.EqualError(t, err, "read image config: exit status 1")
+	assert.Equal(t, 0, countPrefix(f.Calls, "docker run --rm --network none --entrypoint cat"))
+	assert.NoDirExists(t, filepath.Join(work, "provision"))
+
+	f = &run.Fake{Outputs: map[string]string{"docker image inspect": "1001\n", "docker run --rm --network none --entrypoint cat": osRelease}}
+	_, err = image.DockerBuildx{Run: f, WorkDir: work, Agent: agentFile(t)}.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"}))
+	require.Error(t, err)
+	assert.True(t, strings.HasPrefix(err.Error(), "read image config: json: cannot unmarshal number"), err.Error())
+	assert.Equal(t, 0, countPrefix(f.Calls, "docker run --rm --network none --entrypoint cat"))
+	assert.NoDirExists(t, filepath.Join(work, "provision"))
+}
+
 func TestBuildStopsWhenUserStageFails(t *testing.T) {
-	f := &run.Fake{Fail: map[string]error{"docker buildx build --builder default --load": errors.New("boom")}, Outputs: map[string]string{"docker run --rm --network none --entrypoint cat": osRelease}}
-	_, _, err := image.DockerBuildx{Run: f, WorkDir: t.TempDir(), Agent: agentFile(t)}.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"}))
+	f := &run.Fake{Fail: map[string]error{"docker buildx build --builder default --load": errors.New("boom")}, Outputs: map[string]string{"docker image inspect": plainConfig, "docker run --rm --network none --entrypoint cat": osRelease}}
+	_, err := image.DockerBuildx{Run: f, WorkDir: t.TempDir(), Agent: agentFile(t)}.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"}))
 	require.ErrorContains(t, err, "boom")
 	assert.Len(t, f.Calls, 1)
 }
 
 func TestBuildRequiresAgent(t *testing.T) {
-	f := &run.Fake{Outputs: map[string]string{"docker run --rm --network none --entrypoint cat": osRelease}}
-	_, _, err := image.DockerBuildx{Run: f, WorkDir: t.TempDir()}.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"}))
+	f := &run.Fake{Outputs: map[string]string{"docker image inspect": plainConfig, "docker run --rm --network none --entrypoint cat": osRelease}}
+	_, err := image.DockerBuildx{Run: f, WorkDir: t.TempDir()}.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"}))
 	assert.ErrorIs(t, err, image.ErrNoAgent)
 	assert.Empty(t, f.Calls, "checked before docker runs")
 }
 
 func TestBuildFailsWhenAgentMissing(t *testing.T) {
-	f := &run.Fake{Outputs: map[string]string{"docker run --rm --network none --entrypoint cat": osRelease}}
-	_, _, err := image.DockerBuildx{Run: f, WorkDir: t.TempDir(), Agent: "/nonexistent/hvm-agent"}.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"}))
+	f := &run.Fake{Outputs: map[string]string{"docker image inspect": plainConfig, "docker run --rm --network none --entrypoint cat": osRelease}}
+	_, err := image.DockerBuildx{Run: f, WorkDir: t.TempDir(), Agent: "/nonexistent/hvm-agent"}.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"}))
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "hvm-agent")
 	assert.ErrorContains(t, err, "no such file")
-	assert.Equal(t, []string{"docker buildx build --builder default --load -t t:user -f /src/D /src", "docker image inspect --format {{.Config.User}} t:user", "docker run --rm --network none --entrypoint cat t:user /etc/os-release"}, f.Calls,
+	assert.Equal(t, []string{"docker buildx build --builder default --load -t t:user -f /src/D /src", "docker image inspect --format {{json .Config}} t:user", "docker run --rm --network none --entrypoint cat t:user /etc/os-release"}, f.Calls,
 		"the user stage ran, the provisioning stage did not")
 }
 
 func TestBuildReadsDefaultUser(t *testing.T) {
 	for in, want := range map[string]string{"": "", "root\n": "root", "vscode\n": "vscode", "vscode:vscode\n": "vscode", "1001:1001\n": "dev", "  1001 \n": "dev"} {
 		f := &run.Fake{Outputs: map[string]string{
-			"docker image inspect":                               in,
+			"docker image inspect":                               config(in),
 			"docker run --rm --network none --entrypoint getent": "dev:x:1001:1001::/home/dev:/bin/sh\n",
 			"docker run --rm --network none --entrypoint cat":    osRelease,
 		}}
 		work := t.TempDir()
-		got, _, err := image.DockerBuildx{Run: f, WorkDir: work, Agent: agentFile(t)}.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"}))
+		info, err := image.DockerBuildx{Run: f, WorkDir: work, Agent: agentFile(t)}.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"}))
 		require.NoError(t, err, in)
-		assert.Equal(t, want, got, "%q", in)
+		assert.Equal(t, want, info.DefaultUser, "%q", in)
 		df, _ := os.ReadFile(filepath.Join(work, "provision", "Dockerfile"))
 		assert.Equal(t, image.ProvisionDockerfile(image.Debian(), "t:user", want), string(df), "%q", in)
 	}
@@ -156,28 +251,28 @@ func TestBuildReadsDefaultUser(t *testing.T) {
 
 func TestBuildResolvesNumericUser(t *testing.T) {
 	f := &run.Fake{Outputs: map[string]string{
-		"docker image inspect":                               "1001\n",
+		"docker image inspect":                               config("1001\n"),
 		"docker run --rm --network none --entrypoint getent": "dev:x:1001:1001::/home/dev:/bin/sh\n",
 		"docker run --rm --network none --entrypoint cat":    osRelease,
 	}}
-	got, _, err := image.DockerBuildx{Run: f, WorkDir: t.TempDir(), Agent: agentFile(t)}.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"}))
+	info, err := image.DockerBuildx{Run: f, WorkDir: t.TempDir(), Agent: agentFile(t)}.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"}))
 	require.NoError(t, err)
-	assert.Equal(t, "dev", got)
+	assert.Equal(t, "dev", info.DefaultUser)
 	assert.Contains(t, f.Calls, "docker run --rm --network none --entrypoint getent t:user passwd 1001")
 }
 
 func TestBuildKeepsNumericUserWhenLookupFails(t *testing.T) {
 	for name, f := range map[string]*run.Fake{
 		"fails": {
-			Outputs: map[string]string{"docker image inspect": "1001\n", "docker run --rm --network none --entrypoint getent": "dev:x:1001:1001::/home/dev:/bin/sh\n", "docker run --rm --network none --entrypoint cat": osRelease},
+			Outputs: map[string]string{"docker image inspect": config("1001\n"), "docker run --rm --network none --entrypoint getent": "dev:x:1001:1001::/home/dev:/bin/sh\n", "docker run --rm --network none --entrypoint cat": osRelease},
 			Fail:    map[string]error{"docker run --rm --network none --entrypoint getent": errors.New("exit status 2")},
 		},
-		"empty": {Outputs: map[string]string{"docker image inspect": "1001\n", "docker run --rm --network none --entrypoint cat": osRelease}},
+		"empty": {Outputs: map[string]string{"docker image inspect": config("1001\n"), "docker run --rm --network none --entrypoint cat": osRelease}},
 	} {
 		work := t.TempDir()
-		got, _, err := image.DockerBuildx{Run: f, WorkDir: work, Agent: agentFile(t)}.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"}))
+		info, err := image.DockerBuildx{Run: f, WorkDir: work, Agent: agentFile(t)}.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"}))
 		require.NoError(t, err, name)
-		assert.Equal(t, "1001", got, name)
+		assert.Equal(t, "1001", info.DefaultUser, name)
 		df, _ := os.ReadFile(filepath.Join(work, "provision", "Dockerfile"))
 		assert.Contains(t, string(df), "getent passwd '1001'", "%s: the provisioning stage decides whether the uid exists", name)
 	}
@@ -185,8 +280,8 @@ func TestBuildKeepsNumericUserWhenLookupFails(t *testing.T) {
 
 func TestBuildLooksUpOnlyNumericUsers(t *testing.T) {
 	for _, in := range []string{"", "root\n", "vscode\n", "vscode:1000\n", "1001a\n"} {
-		f := &run.Fake{Outputs: map[string]string{"docker image inspect": in, "docker run --rm --network none --entrypoint cat": osRelease}}
-		_, _, err := image.DockerBuildx{Run: f, WorkDir: t.TempDir(), Agent: agentFile(t)}.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"}))
+		f := &run.Fake{Outputs: map[string]string{"docker image inspect": config(in), "docker run --rm --network none --entrypoint cat": osRelease}}
+		_, err := image.DockerBuildx{Run: f, WorkDir: t.TempDir(), Agent: agentFile(t)}.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"}))
 		require.NoError(t, err, in)
 		for _, c := range f.Calls {
 			assert.NotContains(t, c, "--entrypoint getent", "%q", in)
@@ -196,7 +291,7 @@ func TestBuildLooksUpOnlyNumericUsers(t *testing.T) {
 
 func TestBuildWritesKeyFiles(t *testing.T) {
 	work := t.TempDir()
-	_, _, err := image.DockerBuildx{Run: &run.Fake{Outputs: map[string]string{"docker run --rm --network none --entrypoint cat": osRelease}}, WorkDir: work, Agent: agentFile(t)}.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"}))
+	_, err := image.DockerBuildx{Run: &run.Fake{Outputs: map[string]string{"docker image inspect": plainConfig, "docker run --rm --network none --entrypoint cat": osRelease}}, WorkDir: work, Agent: agentFile(t)}.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"}))
 	require.NoError(t, err)
 	for name, want := range map[string]struct {
 		content string
@@ -207,6 +302,7 @@ func TestBuildWritesKeyFiles(t *testing.T) {
 		"ssh_host_ed25519_key.pub": {"ssh-ed25519 HOST\n", 0o644},
 		"authorized_key":           {"ssh-ed25519 OWNER\n", 0o644},
 		"hvm-secrets.sh":           {string(image.SecretsProfile), 0o644},
+		"hvm-env.sh":               {string(image.EnvProfile), 0o644},
 	} {
 		b, err := os.ReadFile(filepath.Join(work, "provision", name))
 		require.NoError(t, err, name)
@@ -217,8 +313,8 @@ func TestBuildWritesKeyFiles(t *testing.T) {
 }
 
 func TestBuildRequiresKeys(t *testing.T) {
-	f := &run.Fake{Outputs: map[string]string{"docker run --rm --network none --entrypoint cat": osRelease}}
-	_, _, err := image.DockerBuildx{Run: f, WorkDir: t.TempDir(), Agent: agentFile(t)}.Build(ctx, image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"})
+	f := &run.Fake{Outputs: map[string]string{"docker image inspect": plainConfig, "docker run --rm --network none --entrypoint cat": osRelease}}
+	_, err := image.DockerBuildx{Run: f, WorkDir: t.TempDir(), Agent: agentFile(t)}.Build(ctx, image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"})
 	assert.ErrorIs(t, err, image.ErrNoKeys)
 	assert.Empty(t, f.Calls, "checked before docker runs")
 }
@@ -255,15 +351,15 @@ func TestUserNameRejectsGarbage(t *testing.T) {
 		"1dev:x:1000:1000::/home/d:/bin/sh\n":    "1000",
 		"de$v:x:1000:1000::/home/d:/bin/sh\n":    "1000",
 	} {
-		f := &run.Fake{Outputs: map[string]string{"docker image inspect": "1000\n", "docker run --rm --network none --entrypoint getent": out, "docker run --rm --network none --entrypoint cat": osRelease}}
-		got, _, err := image.DockerBuildx{Run: f, WorkDir: t.TempDir(), Agent: agentFile(t)}.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"}))
+		f := &run.Fake{Outputs: map[string]string{"docker image inspect": config("1000\n"), "docker run --rm --network none --entrypoint getent": out, "docker run --rm --network none --entrypoint cat": osRelease}}
+		info, err := image.DockerBuildx{Run: f, WorkDir: t.TempDir(), Agent: agentFile(t)}.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"}))
 		require.NoError(t, err, out)
-		assert.Equal(t, want, got, "%q", out)
+		assert.Equal(t, want, info.DefaultUser, "%q", out)
 	}
-	f := &run.Fake{Outputs: map[string]string{"docker image inspect": "1000\n", "docker run --rm --network none --entrypoint getent": strings.Repeat("a", 32) + ":x:1000:1000::/:/bin/sh\n", "docker run --rm --network none --entrypoint cat": osRelease}}
-	got, _, err := image.DockerBuildx{Run: f, WorkDir: t.TempDir(), Agent: agentFile(t)}.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"}))
+	f := &run.Fake{Outputs: map[string]string{"docker image inspect": config("1000\n"), "docker run --rm --network none --entrypoint getent": strings.Repeat("a", 32) + ":x:1000:1000::/:/bin/sh\n", "docker run --rm --network none --entrypoint cat": osRelease}}
+	info, err := image.DockerBuildx{Run: f, WorkDir: t.TempDir(), Agent: agentFile(t)}.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"}))
 	require.NoError(t, err)
-	assert.Equal(t, strings.Repeat("a", 32), got, "32 bytes is the limit")
+	assert.Equal(t, strings.Repeat("a", 32), info.DefaultUser, "32 bytes is the limit")
 }
 
 // TestBuildProvisioningFailureNamesHVMLine pins that a failed provisioning
@@ -279,10 +375,10 @@ func TestBuildProvisioningFailureNamesHVMLine(t *testing.T) {
 		"#14 ERROR: process \"/bin/sh -c u=$(getent passwd '1001') || { echo 'hvm: default user \\\"1001\\\" does not exist in the image' >&2; exit 1; }\" did not complete successfully: exit code: 1\n" +
 		"------\n > [10/13] RUN u=$(getent passwd '1001') || { echo 'hvm: default user \"1001\" does not exist in the image' >&2; exit 1; }:\n0.215 hvm: default user \"1001\" does not exist in the image\n------")
 	f := &run.Fake{
-		Outputs: map[string]string{"docker run --rm --network none --entrypoint cat": osRelease},
+		Outputs: map[string]string{"docker image inspect": plainConfig, "docker run --rm --network none --entrypoint cat": osRelease},
 		Fail:    map[string]error{"docker buildx build --builder default --output": boom},
 	}
-	_, _, err := image.DockerBuildx{Run: f, WorkDir: t.TempDir(), Agent: agentFile(t)}.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"}))
+	_, err := image.DockerBuildx{Run: f, WorkDir: t.TempDir(), Agent: agentFile(t)}.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"}))
 	require.Error(t, err)
 	assert.Equal(t, `build provisioning layer: default user "1001" does not exist in the image`, err.Error())
 	assert.ErrorIs(t, err, boom)
@@ -295,10 +391,10 @@ func TestBuildProvisioningFailureSkipsEchoedSource(t *testing.T) {
 	boom := errors.New("exit status 1: sshd_config lacks Include /etc/ssh/sshd_config.d' >&2; exit 1; }; }  && systemctl enable ssh\n" +
 		"#14 0.215 hvm: default user \"1001\" does not exist in the image\n#14 ERROR: process did not complete successfully")
 	f := &run.Fake{
-		Outputs: map[string]string{"docker run --rm --network none --entrypoint cat": osRelease},
+		Outputs: map[string]string{"docker image inspect": plainConfig, "docker run --rm --network none --entrypoint cat": osRelease},
 		Fail:    map[string]error{"docker buildx build --builder default --output": boom},
 	}
-	_, _, err := image.DockerBuildx{Run: f, WorkDir: t.TempDir(), Agent: agentFile(t)}.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"}))
+	_, err := image.DockerBuildx{Run: f, WorkDir: t.TempDir(), Agent: agentFile(t)}.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"}))
 	require.Error(t, err)
 	assert.Equal(t, `build provisioning layer: default user "1001" does not exist in the image`, err.Error())
 }
@@ -308,10 +404,10 @@ func TestBuildProvisioningFailureSkipsEchoedSource(t *testing.T) {
 func TestBuildProvisioningFailureWithoutHVMLine(t *testing.T) {
 	boom := errors.New("exit status 1: #6 ERROR: apt-get failed")
 	f := &run.Fake{
-		Outputs: map[string]string{"docker run --rm --network none --entrypoint cat": osRelease},
+		Outputs: map[string]string{"docker image inspect": plainConfig, "docker run --rm --network none --entrypoint cat": osRelease},
 		Fail:    map[string]error{"docker buildx build --builder default --output": boom},
 	}
-	_, _, err := image.DockerBuildx{Run: f, WorkDir: t.TempDir(), Agent: agentFile(t)}.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"}))
+	_, err := image.DockerBuildx{Run: f, WorkDir: t.TempDir(), Agent: agentFile(t)}.Build(ctx, keyed(image.BuildRequest{ContextDir: "/src", Dockerfile: "/src/D", Tag: "t", OutputTar: "/o.tar"}))
 	require.Error(t, err)
 	assert.Equal(t, "build provisioning layer: exit status 1: #6 ERROR: apt-get failed", err.Error())
 	assert.ErrorIs(t, err, boom)
@@ -325,10 +421,10 @@ func secretsReq() image.BuildRequest {
 }
 
 func TestBuildPassesSecretsAndCacheFlags(t *testing.T) {
-	f := &run.Fake{Outputs: map[string]string{"docker run --rm --network none --entrypoint cat": osRelease}}
+	f := &run.Fake{Outputs: map[string]string{"docker image inspect": plainConfig, "docker run --rm --network none --entrypoint cat": osRelease}}
 	work := t.TempDir()
 	req := secretsReq()
-	_, _, err := image.DockerBuildx{Run: f, WorkDir: work, Agent: agentFile(t)}.Build(ctx, req)
+	_, err := image.DockerBuildx{Run: f, WorkDir: work, Agent: agentFile(t)}.Build(ctx, req)
 	require.NoError(t, err)
 	secrets := filepath.Join(work, "secrets")
 	require.Len(t, f.Calls, 4)
@@ -340,12 +436,12 @@ func TestBuildPassesSecretsAndCacheFlags(t *testing.T) {
 		"the provisioning build gets neither the secrets nor the cache flags")
 	assert.NoDirExists(t, secrets)
 
-	f = &run.Fake{Outputs: map[string]string{"docker run --rm --network none --entrypoint cat": osRelease}}
+	f = &run.Fake{Outputs: map[string]string{"docker image inspect": plainConfig, "docker run --rm --network none --entrypoint cat": osRelease}}
 	work = t.TempDir()
 	req = secretsReq()
 	req.Secrets = req.Secrets[:1]
 	req.NoCache = true
-	_, _, err = image.DockerBuildx{Run: f, WorkDir: work, Agent: agentFile(t)}.Build(ctx, req)
+	_, err = image.DockerBuildx{Run: f, WorkDir: work, Agent: agentFile(t)}.Build(ctx, req)
 	require.NoError(t, err)
 	require.Len(t, f.Calls, 4)
 	assert.Equal(t, "docker buildx build --builder default --load -t t:user -f /src/D"+
@@ -353,12 +449,12 @@ func TestBuildPassesSecretsAndCacheFlags(t *testing.T) {
 	assert.Equal(t, "docker buildx build --builder default --output type=tar,dest=/o.tar "+filepath.Join(work, "provision"), f.Calls[3])
 	assert.NoDirExists(t, filepath.Join(work, "secrets"))
 
-	f = &run.Fake{Outputs: map[string]string{"docker run --rm --network none --entrypoint cat": osRelease}}
+	f = &run.Fake{Outputs: map[string]string{"docker image inspect": plainConfig, "docker run --rm --network none --entrypoint cat": osRelease}}
 	work = t.TempDir()
 	req = secretsReq()
 	req.SSH = []string{"B", "default"}
 	req.NoCacheStages = []string{"tokens", "final"}
-	_, _, err = image.DockerBuildx{Run: f, WorkDir: work, Agent: agentFile(t)}.Build(ctx, req)
+	_, err = image.DockerBuildx{Run: f, WorkDir: work, Agent: agentFile(t)}.Build(ctx, req)
 	require.NoError(t, err)
 	secrets = filepath.Join(work, "secrets")
 	require.Len(t, f.Calls, 4)
@@ -371,10 +467,10 @@ func TestBuildPassesSecretsAndCacheFlags(t *testing.T) {
 	assert.Equal(t, "docker buildx build --builder default --output type=tar,dest=/o.tar "+filepath.Join(work, "provision"), f.Calls[3])
 	assert.NoDirExists(t, secrets)
 
-	f = &run.Fake{Outputs: map[string]string{"docker run --rm --network none --entrypoint cat": osRelease}}
+	f = &run.Fake{Outputs: map[string]string{"docker image inspect": plainConfig, "docker run --rm --network none --entrypoint cat": osRelease}}
 	work = t.TempDir()
 	req.NoCache = true
-	_, _, err = image.DockerBuildx{Run: f, WorkDir: work, Agent: agentFile(t)}.Build(ctx, req)
+	_, err = image.DockerBuildx{Run: f, WorkDir: work, Agent: agentFile(t)}.Build(ctx, req)
 	require.NoError(t, err)
 	secrets = filepath.Join(work, "secrets")
 	require.Len(t, f.Calls, 4)
@@ -390,20 +486,19 @@ func TestBuildPassesSecretsAndCacheFlags(t *testing.T) {
 func TestBuildReportsLeftoverSecrets(t *testing.T) {
 	image.SetRemoveAll(t, func(string) error { return errors.New("boom") })
 
-	f := &run.Fake{Outputs: map[string]string{"docker run --rm --network none --entrypoint cat": osRelease}}
-	user, family, err := image.DockerBuildx{Run: f, WorkDir: t.TempDir(), Agent: agentFile(t)}.Build(ctx, secretsReq())
+	f := &run.Fake{Outputs: map[string]string{"docker image inspect": plainConfig, "docker run --rm --network none --entrypoint cat": osRelease}}
+	info, err := image.DockerBuildx{Run: f, WorkDir: t.TempDir(), Agent: agentFile(t)}.Build(ctx, secretsReq())
 	require.EqualError(t, err, "build user image: remove build secrets: boom")
-	assert.Empty(t, user)
-	assert.Empty(t, family)
+	assert.Equal(t, image.BuildInfo{}, info)
 	require.Len(t, f.Calls, 4)
 	assert.True(t, strings.HasPrefix(f.Calls[3], "docker buildx build --builder default --output "),
 		"the provisioning build still ran")
 
 	f = &run.Fake{
-		Outputs: map[string]string{"docker run --rm --network none --entrypoint cat": osRelease},
+		Outputs: map[string]string{"docker image inspect": plainConfig, "docker run --rm --network none --entrypoint cat": osRelease},
 		Fail:    map[string]error{"docker buildx build --builder default --load": errors.New("bang")},
 	}
-	_, _, err = image.DockerBuildx{Run: f, WorkDir: t.TempDir(), Agent: agentFile(t)}.Build(ctx, secretsReq())
+	_, err = image.DockerBuildx{Run: f, WorkDir: t.TempDir(), Agent: agentFile(t)}.Build(ctx, secretsReq())
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "bang")
 	assert.ErrorContains(t, err, "remove build secrets: boom")
@@ -441,9 +536,9 @@ func (p *peekRunner) Run(ctx context.Context, name string, args ...string) error
 
 func TestBuildSecretFilesExistDuringTheBuild(t *testing.T) {
 	work := t.TempDir()
-	p := &peekRunner{Fake: &run.Fake{Outputs: map[string]string{"docker run --rm --network none --entrypoint cat": osRelease}},
+	p := &peekRunner{Fake: &run.Fake{Outputs: map[string]string{"docker image inspect": plainConfig, "docker run --rm --network none --entrypoint cat": osRelease}},
 		path: filepath.Join(work, "secrets", "A")}
-	_, _, err := image.DockerBuildx{Run: p, WorkDir: work, Agent: agentFile(t)}.Build(ctx, secretsReq())
+	_, err := image.DockerBuildx{Run: p, WorkDir: work, Agent: agentFile(t)}.Build(ctx, secretsReq())
 	require.NoError(t, err)
 	require.True(t, p.seen)
 	require.NoError(t, p.err)
@@ -459,11 +554,11 @@ func TestBuildRemovesSecretsAfterFailure(t *testing.T) {
 		"docker buildx build --builder default --output",
 	} {
 		f := &run.Fake{
-			Outputs: map[string]string{"docker run --rm --network none --entrypoint cat": osRelease},
+			Outputs: map[string]string{"docker image inspect": plainConfig, "docker run --rm --network none --entrypoint cat": osRelease},
 			Fail:    map[string]error{prefix: errors.New("boom")},
 		}
 		work := t.TempDir()
-		_, _, err := image.DockerBuildx{Run: f, WorkDir: work, Agent: agentFile(t)}.Build(ctx, secretsReq())
+		_, err := image.DockerBuildx{Run: f, WorkDir: work, Agent: agentFile(t)}.Build(ctx, secretsReq())
 		require.ErrorContains(t, err, "boom", prefix)
 		assert.NoDirExists(t, filepath.Join(work, "secrets"), prefix)
 	}
@@ -474,8 +569,8 @@ func TestBuildSecretWriteFailure(t *testing.T) {
 	// cannot be made, even as root.
 	work := filepath.Join(t.TempDir(), "work")
 	require.NoError(t, os.WriteFile(work, nil, 0o600))
-	f := &run.Fake{Outputs: map[string]string{"docker run --rm --network none --entrypoint cat": osRelease}}
-	_, _, err := image.DockerBuildx{Run: f, WorkDir: work, Agent: agentFile(t)}.Build(ctx, secretsReq())
+	f := &run.Fake{Outputs: map[string]string{"docker image inspect": plainConfig, "docker run --rm --network none --entrypoint cat": osRelease}}
+	_, err := image.DockerBuildx{Run: f, WorkDir: work, Agent: agentFile(t)}.Build(ctx, secretsReq())
 	require.ErrorContains(t, err, "write build secrets:")
 	assert.Empty(t, f.Calls, "no docker command runs")
 }

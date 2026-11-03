@@ -48,7 +48,7 @@ func TestSetSecretsDeliversWhenRunning(t *testing.T) {
 	f := newFixture(t)
 	f.withAgent(t, guesttest.Mounting(t, wire.Hello{Protocol: wire.Protocol}))
 	f.r.tree = tree
-	f.r.output("docker image inspect", "dev\n")
+	f.r.output("docker image inspect", imageConfig("dev\n"))
 	w := f.createWithData(t, 1000, "demo", "/home", 20)
 	_, _, err := f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "TOKEN", Export: true, Value: []byte("t")}}, io.Discard)
 	require.NoError(t, err)
@@ -218,7 +218,7 @@ func TestSetSecretsUnchangedDoesNothing(t *testing.T) {
 	f := newFixture(t)
 	a := newHookAgent(t, map[string]hookScript{"echo ran": {out: "ran\n"}})
 	f.withAgent(t, a.Server)
-	f.r.output("docker image inspect", "dev\n")
+	f.r.output("docker image inspect", imageConfig("dev\n"))
 	w, err := f.m.Create(ctx, 1000, api.CreateSpec{
 		Name:    "demo",
 		Hooks:   api.Hooks{OnSecrets: []string{"echo ran"}},

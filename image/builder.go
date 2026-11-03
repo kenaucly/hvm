@@ -2,6 +2,7 @@ package image
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -35,6 +36,25 @@ type BuildSecret struct {
 	Value []byte
 }
 
+// BuildInfo is what Build reads from the user image: its default user, its
+// family's Name, its {{.Config.WorkingDir}} and its {{.Config.Env}}, nil
+// when the image sets none.
+type BuildInfo struct {
+	DefaultUser, Family, WorkDir string
+	Env                          []string
+}
+
+// MaxImageEnv bounds an image's Env, counted as the length of each entry
+// plus one byte.
+const MaxImageEnv = 64 << 10
+
+// imageConfig is the part of an image's {{json .Config}} Build reads.
+type imageConfig struct {
+	User       string
+	Env        []string
+	WorkingDir string
+}
+
 // removeAll removes the build secrets directory after a build; tests swap
 // it to make the removal fail.
 var removeAll = os.RemoveAll
@@ -52,16 +72,21 @@ type DockerBuildx struct {
 	Agent   string // host path of the hvm-agent binary copied into the image; required
 }
 
-// Build builds <Tag>:user, reads its default user with docker image
-// inspect and its family from /etc/os-release, read with cat in a
-// throwaway container without network, builds the provisioning layer for
-// that family and user and returns both: the user is {{.Config.User}}
-// trimmed and cut at the first colon, "" when the image sets none, and the
-// family its Name. A numeric user is resolved to its name by running getent
-// in <Tag>:user, and kept as digits when that fails. A cat of
-// /etc/os-release that fails, as in an image without cat, returns
+// Build builds <Tag>:user, reads its config with one docker image inspect
+// of {{json .Config}} and its family from /etc/os-release, read with cat in
+// a throwaway container without network, builds the provisioning layer for
+// that family and user and returns a BuildInfo: the user is the config's
+// User trimmed and cut at the first colon, "" when the image sets none, the
+// family its Name, the working directory WorkingDir and the env Env as the
+// image sets them. A numeric user is resolved to its name by running getent
+// in <Tag>:user, and kept as digits when that fails. An inspect that fails
+// or does not decode returns "read image config: <error>", and an Env whose
+// entries take more than MaxImageEnv bytes, each counted with one byte
+// more, fails with "image env is over 64 KiB" before the user's lookup and
+// the os-release read.
+// A cat of /etc/os-release that fails, as in an image without cat, returns
 // "read os-release: <error>"; an os-release no family claims fails with
-// Detect's error, wrapping ErrUnsupported. Both fail before the
+// Detect's error, wrapping ErrUnsupported. All of these fail before the
 // provisioning context is written. The result is exported as a flat
 // tarball at OutputTar.
 // A provisioning stage that fails after printing an "hvm: " line, as the
@@ -82,12 +107,12 @@ type DockerBuildx struct {
 // "build user image: remove build secrets: <error>", since a value left on
 // disk is worse than a lost image, and after a build that failed is joined
 // to the build's error.
-func (b DockerBuildx) Build(ctx context.Context, req BuildRequest) (defaultUser, family string, err error) {
+func (b DockerBuildx) Build(ctx context.Context, req BuildRequest) (info BuildInfo, err error) {
 	if len(req.HostKey) == 0 || len(req.HostKeyPub) == 0 || len(req.AuthorizedKey) == 0 {
-		return "", "", ErrNoKeys
+		return BuildInfo{}, ErrNoKeys
 	}
 	if b.Agent == "" {
-		return "", "", ErrNoAgent
+		return BuildInfo{}, ErrNoAgent
 	}
 	secretsDir := filepath.Join(b.WorkDir, "secrets")
 	defer func() {
@@ -96,14 +121,14 @@ func (b DockerBuildx) Build(ctx context.Context, req BuildRequest) (defaultUser,
 			return
 		}
 		if err == nil {
-			defaultUser, family = "", ""
+			info = BuildInfo{}
 			err = fmt.Errorf("build user image: remove build secrets: %w", rerr)
 			return
 		}
 		err = errors.Join(err, fmt.Errorf("remove build secrets: %w", rerr))
 	}()
 	if err := writeBuildSecrets(secretsDir, req.Secrets); err != nil {
-		return "", "", err
+		return BuildInfo{}, err
 	}
 	userRef := req.Tag + ":user"
 	args := []string{"buildx", "build", "--builder", "default",
@@ -124,37 +149,48 @@ func (b DockerBuildx) Build(ctx context.Context, req BuildRequest) (defaultUser,
 		}
 	}
 	if err := b.Run.Run(ctx, "docker", append(args, req.ContextDir)...); err != nil {
-		return "", "", fmt.Errorf("build user image: %w", err)
+		return BuildInfo{}, fmt.Errorf("build user image: %w", err)
 	}
-	out, err := b.Run.Output(ctx, "docker", "image", "inspect", "--format", "{{.Config.User}}", userRef)
+	out, err := b.Run.Output(ctx, "docker", "image", "inspect", "--format", "{{json .Config}}", userRef)
 	if err != nil {
-		return "", "", fmt.Errorf("read default user: %w", err)
+		return BuildInfo{}, fmt.Errorf("read image config: %w", err)
 	}
-	defaultUser = parseDefaultUser(out)
+	var cfg imageConfig
+	if err := json.Unmarshal(out, &cfg); err != nil {
+		return BuildInfo{}, fmt.Errorf("read image config: %w", err)
+	}
+	size := 0
+	for _, e := range cfg.Env {
+		size += len(e) + 1
+	}
+	if size > MaxImageEnv {
+		return BuildInfo{}, errors.New("image env is over 64 KiB")
+	}
+	defaultUser := parseDefaultUser([]byte(cfg.User))
 	if isUID(defaultUser) {
 		defaultUser = b.userName(ctx, userRef, defaultUser)
 	}
 	out, err = b.Run.Output(ctx, "docker", "run", "--rm", "--network", "none",
 		"--entrypoint", "cat", userRef, "/etc/os-release")
 	if err != nil {
-		return "", "", fmt.Errorf("read os-release: %w", err)
+		return BuildInfo{}, fmt.Errorf("read os-release: %w", err)
 	}
 	f, err := Detect(out)
 	if err != nil {
-		return "", "", err
+		return BuildInfo{}, err
 	}
 	provisionDir := filepath.Join(b.WorkDir, "provision")
 	if err := writeProvisionContext(provisionDir, userRef, b.Agent, defaultUser, f, req); err != nil {
-		return "", "", err
+		return BuildInfo{}, err
 	}
 	if err := b.Run.Run(ctx, "docker", "buildx", "build", "--builder", "default",
 		"--output", "type=tar,dest="+req.OutputTar, provisionDir); err != nil {
 		if msg, ok := hvmLine(err); ok {
-			return "", "", &stageError{msg: msg, err: err}
+			return BuildInfo{}, &stageError{msg: msg, err: err}
 		}
-		return "", "", fmt.Errorf("build provisioning layer: %w", err)
+		return BuildInfo{}, fmt.Errorf("build provisioning layer: %w", err)
 	}
-	return defaultUser, f.Name, nil
+	return BuildInfo{DefaultUser: defaultUser, Family: f.Name, WorkDir: cfg.WorkingDir, Env: cfg.Env}, nil
 }
 
 // hasSecret reports whether secrets holds one named name.
@@ -212,7 +248,7 @@ func hvmLine(err error) (string, bool) {
 	return strings.TrimSpace(strings.TrimRight(m[1], "\r")), true
 }
 
-// parseDefaultUser returns the user part of an image's {{.Config.User}},
+// parseDefaultUser returns the user part of an image's Config.User,
 // which may be "user", "uid", "user:group" or "uid:gid": out trimmed and cut
 // at the first colon.
 func parseDefaultUser(out []byte) string {
@@ -258,8 +294,8 @@ var userNameRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9._-]*\$?$`)
 
 // writeProvisionContext writes the provisioning build context into dir: the
 // Dockerfile layering on baseRef for the family f and defaultUser,
-// autologin.conf, hvm.conf, hvm-secrets.sh, req's host keypair as
-// ssh_host_ed25519_key (0600) and .pub and its owner key as authorized_key,
+// autologin.conf, hvm.conf, hvm-env.sh, hvm-secrets.sh, req's host keypair
+// as ssh_host_ed25519_key (0600) and .pub and its owner key as authorized_key,
 // a 0755 copy of the agent binary at agentPath as hvm-agent, and
 // hvm-agent.service. Files are 0644 unless noted.
 func writeProvisionContext(dir, baseRef, agentPath, defaultUser string, f Family, req BuildRequest) error {
@@ -274,6 +310,7 @@ func writeProvisionContext(dir, baseRef, agentPath, defaultUser string, f Family
 		{"Dockerfile", []byte(ProvisionDockerfile(f, baseRef, defaultUser)), 0o644},
 		{"autologin.conf", autologinConf, 0o644},
 		{"hvm.conf", sshdConf, 0o644},
+		{"hvm-env.sh", envProfile, 0o644},
 		{"hvm-secrets.sh", secretsProfile, 0o644},
 		{"ssh_host_ed25519_key", req.HostKey, 0o600},
 		{"ssh_host_ed25519_key.pub", req.HostKeyPub, 0o644},

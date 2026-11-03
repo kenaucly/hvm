@@ -165,7 +165,7 @@ func hooksOf(reqs []wire.ExecRequest) []string {
 // createWithHooks is create with hooks, its image's default user dev.
 func (f *fixture) createWithHooks(t *testing.T, owner int, name string, hooks api.Hooks) api.Workspace {
 	t.Helper()
-	f.r.output("docker image inspect", "dev\n")
+	f.r.output("docker image inspect", imageConfig("dev\n"))
 	w, err := f.m.Create(ctx, owner, api.CreateSpec{Name: name, Hooks: hooks}, contextTar(t), io.Discard)
 	require.NoError(t, err)
 	return w

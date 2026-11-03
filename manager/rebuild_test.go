@@ -175,7 +175,7 @@ func TestRebuildCommitOutlivesCancelledRequest(t *testing.T) {
 func TestRebuildAppliesDNSAndDefaultUser(t *testing.T) {
 	f := newFixture(t)
 	w := f.create(t, 1000, "demo")
-	f.r.output("docker image inspect", "dev\n")
+	f.r.output("docker image inspect", imageConfig("dev\n"))
 	got, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Network: api.Network{DNS: []string{"8.8.8.8"}}}, contextTar(t), io.Discard, false)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"8.8.8.8"}, got.DNS)
@@ -486,7 +486,7 @@ func TestRebuildKeepingDataNeedsNoUser(t *testing.T) {
 	f := newFixture(t)
 	w := f.createWithData(t, 1000, "demo", "/srv/data", 10)
 	f.r.tree = passwdWithoutDev(t)
-	f.r.output("docker image inspect", "dev\n")
+	f.r.output("docker image inspect", imageConfig("dev\n"))
 	n := len(f.r.calls())
 	got, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Data: &api.DataSpec{Mount: "/srv/data", SizeGiB: api.Int(10)}}, contextTar(t), io.Discard, false)
 	require.NoError(t, err, "the data disk is kept, so the absent mount path's owner is never looked up")
