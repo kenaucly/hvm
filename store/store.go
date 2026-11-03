@@ -113,11 +113,13 @@ type SpecUpdate struct {
 	Hooks                     api.Hooks
 	ContextDigest             string // "" clears the recorded digest
 	BuildSecretsDigest        string // "" clears the recorded digest
-	AgentProtocol             int    // 0 clears the recorded protocol
 	ImageEnv                  []string
 	ImageWorkdir              string
 	Env                       map[string]string
 	Workdir                   string
+	// AgentProtocol, when not nil, is written to agent_protocol, a pointer
+	// to 0 clearing it; nil leaves the column as it is.
+	AgentProtocol *int
 	// CreatePending, when not nil, is written to create_pending; nil
 	// leaves the column as it is.
 	CreatePending *bool
@@ -461,11 +463,11 @@ func (s *Store) SetAgentProtocol(ctx context.Context, id string, protocol int) e
 }
 
 // UpdateSpec writes u to workspace id, its context and build-secrets
-// digests, its agent protocol, the image's env and workdir and the
-// spec's env and workdir included, and bumps its updated_at, or returns
-// ErrNotFound. It writes create_pending and data_create_pending when
-// u.CreatePending and u.DataCreatePending are not nil and leaves each alone
-// otherwise.
+// digests, the image's env and workdir and the spec's env and workdir
+// included, and bumps its updated_at, or returns ErrNotFound. It writes
+// agent_protocol, create_pending and data_create_pending when
+// u.AgentProtocol, u.CreatePending and u.DataCreatePending are not nil and
+// leaves each alone otherwise.
 func (s *Store) UpdateSpec(ctx context.Context, id string, u SpecUpdate) error {
 	dns, err := json.Marshal(u.DNS)
 	if err != nil {
@@ -485,7 +487,7 @@ func (s *Store) UpdateSpec(ctx context.Context, id string, u SpecUpdate) error {
 	}
 	return s.exec(ctx, `UPDATE workspaces SET vcpus = ?, memory_mib = ?, disk_gib = ?, dns = ?,
 		data_mount = ?, data_gib = ?, default_user = ?, hooks = ?, context_digest = ?, build_secrets_digest = ?,
-		agent_protocol = ?, image_env = ?, image_workdir = ?, env = ?, workdir = ?,
+		agent_protocol = COALESCE(?, agent_protocol), image_env = ?, image_workdir = ?, env = ?, workdir = ?,
 		create_pending = COALESCE(?, create_pending), data_create_pending = COALESCE(?, data_create_pending),
 		updated_at = ? WHERE id = ?`,
 		u.VCPUs, u.MemoryMiB, u.DiskGiB, string(dns), u.DataMount, u.DataGiB, u.DefaultUser, hooks, u.ContextDigest, u.BuildSecretsDigest,

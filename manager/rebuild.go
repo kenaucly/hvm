@@ -87,6 +87,11 @@ func (m *Manager) Rebuild(ctx context.Context, ownerUID int, name string, cs api
 	if err != nil {
 		return api.Workspace{}, err
 	}
+	if drop {
+		// The dropped data disk takes its pending on_data_create with it.
+		f := false
+		u.DataCreatePending = &f
+	}
 	dir := m.dir(w.ID)
 	data := filepath.Join(dir, "data.ext4")
 	if !hasData(w) {
@@ -133,7 +138,7 @@ func (m *Manager) Rebuild(ctx context.Context, ownerUID int, name string, cs api
 	// resize2fs halfway through the data disk.
 	bg := context.WithoutCancel(ctx)
 	u.DefaultUser, u.ContextDigest = res.DefaultUser, res.ContextDigest
-	u.BuildSecretsDigest, u.AgentProtocol = res.BuildSecretsDigest, wire.Protocol
+	u.BuildSecretsDigest, u.AgentProtocol = res.BuildSecretsDigest, intPtr(wire.Protocol)
 	u.ImageEnv, u.ImageWorkdir = res.ImageEnv, res.ImageWorkdir
 	// The new root disk has yet to run on_create.
 	pending := true
@@ -205,7 +210,7 @@ func planUpdate(w store.Workspace, sp spec.Workspace, dropData bool) (u store.Sp
 		Hooks:              sp.Hooks,
 		ContextDigest:      w.ContextDigest,
 		BuildSecretsDigest: w.BuildSecretsDigest,
-		AgentProtocol:      w.AgentProtocol,
+		AgentProtocol:      intPtr(w.AgentProtocol),
 		ImageEnv:           w.ImageEnv,
 		ImageWorkdir:       w.ImageWorkdir,
 		Env:                sp.Env,
@@ -238,13 +243,16 @@ func needsGrow(path string, gib int, key string) (bool, error) {
 	return need, err
 }
 
+// intPtr returns a pointer to n.
+func intPtr(n int) *int { return &n }
+
 // specUpdateOf is the SpecUpdate that writes w's own spec back, its image
 // ENV and WORKDIR and its env and workdir included.
 func specUpdateOf(w store.Workspace) store.SpecUpdate {
 	return store.SpecUpdate{VCPUs: w.VCPUs, MemoryMiB: w.MemoryMiB, DiskGiB: w.DiskGiB, DNS: w.DNS,
 		DataMount: w.DataMount, DataGiB: w.DataGiB, DefaultUser: w.DefaultUser, Hooks: w.Hooks,
 		ContextDigest: w.ContextDigest, BuildSecretsDigest: w.BuildSecretsDigest,
-		AgentProtocol: w.AgentProtocol, ImageEnv: w.ImageEnv, ImageWorkdir: w.ImageWorkdir,
+		AgentProtocol: intPtr(w.AgentProtocol), ImageEnv: w.ImageEnv, ImageWorkdir: w.ImageWorkdir,
 		Env: w.Env, Workdir: w.Workdir}
 }
 

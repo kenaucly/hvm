@@ -273,8 +273,9 @@ func TestRestoreCopyFailureWritesSpecBack(t *testing.T) {
 			w := f.createWithData(t, 1000, "demo", "/home", 3)
 			f.snapshotOf(t, w, "clean")
 			before := storeRow(t, f, w.ID)
+			seven := 7
 			u := store.SpecUpdate{VCPUs: before.VCPUs, MemoryMiB: before.MemoryMiB, DiskGiB: 12, DNS: before.DNS,
-				DataMount: "/home", DataGiB: 4, DefaultUser: "other", AgentProtocol: 7, CreatePending: new(bool),
+				DataMount: "/home", DataGiB: 4, DefaultUser: "other", AgentProtocol: &seven, CreatePending: new(bool),
 				DataCreatePending: new(bool), ImageEnv: []string{"PATH=/usr/bin"}, ImageWorkdir: "/work",
 				Env: map[string]string{"B": "2"}, Workdir: "/x"}
 			require.NoError(t, f.st.UpdateSpec(ctx, w.ID, u))

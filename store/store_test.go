@@ -901,15 +901,11 @@ func TestAgentProtocolRoundTrip(t *testing.T) {
 	assert.Equal(t, w, got)
 	assert.Equal(t, 8, got.AgentProtocol)
 
-	require.NoError(t, s.UpdateSpec(ctx, w.ID, SpecUpdate{VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10, AgentProtocol: 9}))
+	nine := 9
+	require.NoError(t, s.UpdateSpec(ctx, w.ID, SpecUpdate{VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10, AgentProtocol: &nine}))
 	got, err = s.GetByID(ctx, w.ID)
 	require.NoError(t, err)
 	assert.Equal(t, 9, got.AgentProtocol)
-
-	require.NoError(t, s.UpdateSpec(ctx, w.ID, SpecUpdate{VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10}))
-	got, err = s.GetByID(ctx, w.ID)
-	require.NoError(t, err)
-	assert.Equal(t, 0, got.AgentProtocol, "UpdateSpec writes a zero protocol")
 
 	before := got.UpdatedAt
 	require.NoError(t, s.SetAgentProtocol(ctx, w.ID, 7))
@@ -932,6 +928,30 @@ func TestAgentProtocolRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, list, 1)
 	assert.Equal(t, 8, list[0].AgentProtocol)
+}
+
+func TestUpdateSpecAgentProtocolPointer(t *testing.T) {
+	s := open(t)
+	w, err := s.Create(ctx, demo("demo", 1000), nil)
+	require.NoError(t, err)
+	nine := 9
+	require.NoError(t, s.UpdateSpec(ctx, w.ID, SpecUpdate{VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10, AgentProtocol: &nine}))
+	require.NoError(t, s.UpdateSpec(ctx, w.ID, SpecUpdate{VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10}))
+	got, err := s.GetByID(ctx, w.ID)
+	require.NoError(t, err)
+	assert.Equal(t, 9, got.AgentProtocol, "nil leaves the recorded protocol")
+
+	zero := 0
+	require.NoError(t, s.UpdateSpec(ctx, w.ID, SpecUpdate{VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10, AgentProtocol: &zero}))
+	got, err = s.GetByID(ctx, w.ID)
+	require.NoError(t, err)
+	assert.Equal(t, 0, got.AgentProtocol, "a pointer to 0 clears it")
+
+	eleven := 11
+	require.NoError(t, s.UpdateSpec(ctx, w.ID, SpecUpdate{VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10, AgentProtocol: &eleven}))
+	got, err = s.GetByID(ctx, w.ID)
+	require.NoError(t, err)
+	assert.Equal(t, 11, got.AgentProtocol, "a pointer to 11 writes it")
 }
 
 func TestUpdateSpecCreatePending(t *testing.T) {

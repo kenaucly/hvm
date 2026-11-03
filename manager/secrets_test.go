@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"database/sql"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -14,8 +15,11 @@ import (
 	"github.com/kenaucly/hvm/agent/wire"
 	"github.com/kenaucly/hvm/api"
 	"github.com/kenaucly/hvm/guest/guesttest"
+	"github.com/kenaucly/hvm/image"
 	"github.com/kenaucly/hvm/internal/sshkey/sshkeytest"
 	. "github.com/kenaucly/hvm/manager"
+	"github.com/kenaucly/hvm/secrets"
+	"github.com/kenaucly/hvm/spec"
 	"github.com/kenaucly/hvm/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -157,6 +161,48 @@ func TestSetupFromRows(t *testing.T) {
 	assert.Equal(t, []wire.Secret{{Name: "K", Value: key, SSHKey: true, Path: "~/.ssh/id"}},
 		SetupFromRows(w, []store.Secret{{Name: "K", Value: key, SSHKey: true, Path: "~/.ssh/id"}}).Secrets,
 		"the ssh_key flag")
+}
+
+// TestSetupFitsTheFrame pins that the largest Setup the limits allow, every
+// env entry, image env byte, workdir byte and secret byte at its bound and
+// every secret copied to a path of 4096 bytes, encodes under one frame.
+func TestSetupFitsTheFrame(t *testing.T) {
+	const maxPath = 4096
+	name := func(prefix string, i int) string {
+		n := fmt.Sprintf("%s%d_", prefix, i)
+		return n + strings.Repeat("X", 64-len(n))
+	}
+	w := store.Workspace{Name: "demo", DefaultUser: "dev", DataGiB: 20,
+		DataMount: "/" + strings.Repeat("d", maxPath-1),
+		Workdir:   "/" + strings.Repeat("w", spec.MaxWorkdir-1),
+		Env:       map[string]string{}}
+	for i := range spec.MaxEnvEntries {
+		w.Env[name("E", i)] = strings.Repeat("v", spec.MaxEnvValue)
+	}
+	imageEnv := 0
+	for i := 0; imageEnv < image.MaxImageEnv; i++ {
+		e := name("I", i) + "="
+		e += strings.Repeat("v", min(4096, image.MaxImageEnv-imageEnv)-len(e))
+		w.ImageEnv = append(w.ImageEnv, e)
+		imageEnv += len(e)
+	}
+	var rows []store.Secret
+	values := 0
+	for i := 0; values < secrets.MaxTotal; i++ {
+		v := make([]byte, min(secrets.MaxValue, secrets.MaxTotal-values))
+		rows = append(rows, store.Secret{Name: name("S", i)[:spec.MaxSecretName], Value: v,
+			Path: "/" + strings.Repeat("p", maxPath-1), Owner: "dev", Mode: "0600"})
+		values += len(v)
+	}
+	require.Equal(t, image.MaxImageEnv, imageEnv)
+	require.Equal(t, secrets.MaxTotal, values)
+
+	var buf bytes.Buffer
+	sum := fmt.Sprintf("env %d entries of %d bytes, image env %d bytes, workdir %d bytes, %d secrets of %d bytes in all with %d byte paths",
+		len(w.Env), spec.MaxEnvValue, imageEnv, len(w.Workdir), len(rows), values, maxPath)
+	require.NoError(t, wire.NewEncoder(&buf).WriteJSON(wire.TypeSetup, SetupFromRows(w, rows)), sum)
+	assert.Less(t, buf.Len(), wire.MaxPayload, "%s: %d bytes", sum, buf.Len())
+	t.Logf("%s: %d bytes of %d", sum, buf.Len(), wire.MaxPayload)
 }
 
 func TestSetupCarriesTargets(t *testing.T) {

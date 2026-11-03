@@ -29,7 +29,7 @@ func TestPlanUpdate(t *testing.T) {
 	sp := specWith(t, "demo", 4, 4096, 12, "/home", 30)
 	u, seed, drop, err := PlanUpdate(w, sp, false)
 	require.NoError(t, err)
-	assert.Equal(t, store.SpecUpdate{VCPUs: 4, MemoryMiB: 4096, DiskGiB: 12, DNS: []string{"1.1.1.1"}, DataMount: "/home", DataGiB: 30, DefaultUser: "dev"}, u)
+	assert.Equal(t, store.SpecUpdate{VCPUs: 4, MemoryMiB: 4096, DiskGiB: 12, DNS: []string{"1.1.1.1"}, DataMount: "/home", DataGiB: 30, DefaultUser: "dev", AgentProtocol: new(int)}, u)
 	assert.False(t, seed)
 	assert.False(t, drop)
 
@@ -46,7 +46,7 @@ func TestPlanUpdate(t *testing.T) {
 
 	u, seed, drop, err = PlanUpdate(w, specWith(t, "demo", 2, 2048, 10, "", 0), true)
 	require.NoError(t, err)
-	assert.Equal(t, store.SpecUpdate{VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10, DNS: []string{"1.1.1.1"}, DefaultUser: "dev"}, u, "no mount and no size")
+	assert.Equal(t, store.SpecUpdate{VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10, DNS: []string{"1.1.1.1"}, DefaultUser: "dev", AgentProtocol: new(int)}, u, "no mount and no size")
 	assert.False(t, seed)
 	assert.True(t, drop)
 
@@ -869,6 +869,19 @@ func TestRebuildDropDataRemovalFailureLogsAndSucceeds(t *testing.T) {
 	assert.DirExists(t, data, "the stray directory is left")
 }
 
+func TestRebuildDropDataClearsDataCreatePending(t *testing.T) {
+	f := newFixture(t)
+	w := f.createWithData(t, 1000, "demo", "/home", 20)
+	require.NoError(t, f.st.SetDataCreatePending(ctx, w.ID, true))
+	require.True(t, storeRow(t, f, w.ID).DataCreatePending)
+	got, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo"}, contextTar(t), io.Discard, true)
+	require.NoError(t, err)
+	row := storeRow(t, f, w.ID)
+	assert.Empty(t, row.DataMount)
+	assert.False(t, row.DataCreatePending, "no data disk, no on_data_create pending")
+	assert.False(t, got.DataCreatePending)
+}
+
 // setAgentProtocol writes p as the agent protocol of the workspace with id
 // through the SpecUpdate of its own row.
 func setAgentProtocol(t *testing.T, f *fixture, id string, p int) {
@@ -1028,6 +1041,6 @@ func TestPlanUpdateCarriesEnvironment(t *testing.T) {
 
 	w.DefaultUser = "dev"
 	assert.Equal(t, store.SpecUpdate{VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10, DefaultUser: "dev",
-		ImageEnv: []string{"PATH=/opt/bin"}, ImageWorkdir: "/srv", Env: map[string]string{"A": "1"}, Workdir: "~/old"},
+		ImageEnv: []string{"PATH=/opt/bin"}, ImageWorkdir: "/srv", Env: map[string]string{"A": "1"}, Workdir: "~/old", AgentProtocol: new(int)},
 		SpecUpdateOf(w), "the row's own four")
 }

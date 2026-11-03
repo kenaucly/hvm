@@ -68,7 +68,7 @@ func (m *Manager) Restore(ctx context.Context, ownerUID int, name, label string)
 		VCPUs: w.VCPUs, MemoryMiB: w.MemoryMiB, DNS: w.DNS,
 		DiskGiB: sn.DiskGiB, DataMount: sn.DataMount, DataGiB: sn.DataGiB,
 		DefaultUser: sn.DefaultUser, Hooks: sn.Hooks, ContextDigest: sn.ContextDigest,
-		BuildSecretsDigest: sn.BuildSecretsDigest, AgentProtocol: sn.AgentProtocol,
+		BuildSecretsDigest: sn.BuildSecretsDigest, AgentProtocol: intPtr(sn.AgentProtocol),
 		ImageEnv: sn.ImageEnv, ImageWorkdir: sn.ImageWorkdir, Env: sn.Env, Workdir: sn.Workdir,
 		CreatePending: &pending, DataCreatePending: &dataPending,
 	}
