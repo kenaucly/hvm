@@ -32,7 +32,8 @@ import (
 // next start to deliver, and fails with ErrGuest as "secrets stored;
 // delivery failed: <message>; they apply at the next start", or, for an
 // agent of another protocol, as "secrets stored; the guest agent is too old
-// to take them; stop the workspace and run hvm rebuild".
+// to take them; stop the workspace and run hvm rebuild", the protocol the
+// agent announced recorded on the row first, as a start records it.
 //
 // After a delivery to a running workspace, still under its lock, the
 // workspace's on_secrets hook runs as runHook runs it, taking ctx, its marker
@@ -49,8 +50,9 @@ import (
 // replaced and cleared once the delivery and the on_secrets hook both
 // succeeded, so a failed write of the rows, a failed delivery, a failed
 // hook or an interruption leaves it set. A
-// stopped or suspended workspace keeps the flag as it is; a start delivers
-// the rows but runs no on_secrets and leaves it set too.
+// stopped or suspended workspace keeps the flag as it is; the next start
+// delivers the rows and, once its other hooks succeeded, runs on_secrets
+// and clears the flag when that succeeds too.
 //
 // The bool reports an unchanged set: when the flag is clear and the rows of
 // list, in name order, equal the stored ones by secretsEqual, whatever the
@@ -101,7 +103,16 @@ func (m *Manager) SetSecrets(ctx context.Context, ownerUID int, name string, lis
 			if errors.As(err, &se) {
 				msg = se.Message
 			}
-			return api.Workspace{}, false, &deliveryError{msg: msg, old: errors.Is(err, guest.ErrProtocol)}
+			derr := error(&deliveryError{msg: msg, old: errors.Is(err, guest.ErrProtocol)})
+			// An agent too old to talk to records its protocol, as a
+			// start's does, so hvm apply plans the rebuild that fixes it.
+			var pe *guest.ProtocolError
+			if errors.As(err, &pe) {
+				if rerr := m.st.SetAgentProtocol(bg, w.ID, pe.Protocol); rerr != nil {
+					derr = errors.Join(derr, rerr)
+				}
+			}
+			return api.Workspace{}, false, derr
 		}
 	}
 	var herr error

@@ -641,15 +641,15 @@ func TestSetSecretsPendingSurvivesStopAndStart(t *testing.T) {
 	got := a.Setups()
 	require.Len(t, got, setups+1, "the start delivered")
 	assert.Equal(t, []wire.Secret{{Name: "TOKEN", Value: []byte("t1")}}, got[len(got)-1].Secrets)
-	assert.True(t, storeRow(t, f, w.ID).SecretsPending, "a start runs no on_secrets")
+	assert.Equal(t, []string{"on_secrets"}, hooksOf(a.Execs()[execs:]), "the start ran the pending on_secrets")
+	assert.False(t, storeRow(t, f, w.ID).SecretsPending)
 
 	setups, execs = len(a.Setups()), len(a.Execs())
 	_, unchanged, err = f.m.SetSecrets(ctx, 1000, "demo", list, io.Discard)
 	require.NoError(t, err)
-	assert.False(t, unchanged)
-	assert.Len(t, a.Setups(), setups+1, "delivered again")
-	assert.Equal(t, []string{"on_secrets"}, hooksOf(a.Execs()[execs:]))
-	assert.False(t, storeRow(t, f, w.ID).SecretsPending)
+	assert.True(t, unchanged, "nothing is pending any more")
+	assert.Len(t, a.Setups(), setups)
+	assert.Len(t, a.Execs(), execs)
 }
 
 func TestSetSecretsHookTimesOut(t *testing.T) {
@@ -772,4 +772,86 @@ func TestStartEmptiedDataHookClears(t *testing.T) {
 	assert.Equal(t, "hvm: on_start 1/1: s\n", log)
 	assert.Equal(t, []string{"on_start"}, hooksOf(a.Execs()))
 	assert.False(t, storeRow(t, f, w.ID).DataCreatePending, "an empty on_data_create still ends the pending state")
+}
+
+// createWithSecretsHook is createWithHooks with on_start echo start and
+// on_secrets echo sec, its agent a answering both with exit 0.
+func (f *fixture) createWithSecretsHook(t *testing.T) (*hookAgent, api.Workspace) {
+	t.Helper()
+	a := newHookAgent(t, map[string]hookScript{"echo start": {}, "echo sec": {}})
+	f.withAgent(t, a.Server)
+	w := f.createWithHooks(t, 1000, "demo", api.Hooks{OnStart: []string{"echo start"}, OnSecrets: []string{"echo sec"}})
+	return a, w
+}
+
+func TestStartRunsPendingOnSecrets(t *testing.T) {
+	f := newFixture(t)
+	a, w := f.createWithSecretsHook(t)
+	require.NoError(t, f.st.SetSecretsPending(ctx, w.ID, true))
+
+	got, log, err := f.startLogged(t, 1000, "demo")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"on_start", "on_secrets"}, hooksOf(a.Execs()))
+	assert.Contains(t, log, "hvm: on_secrets 1/1: echo sec")
+	assert.False(t, storeRow(t, f, w.ID).SecretsPending)
+	assert.Equal(t, "running", got.State)
+}
+
+func TestStartKeepsPendingOnSecretsOnFailure(t *testing.T) {
+	f := newFixture(t)
+	a, w := f.createWithSecretsHook(t)
+	a.script("echo sec", hookScript{code: 1})
+	require.NoError(t, f.st.SetSecretsPending(ctx, w.ID, true))
+
+	got, _, err := f.startLogged(t, 1000, "demo")
+	require.EqualError(t, err, "on_secrets 1/1 failed: exit status 1; workspace is running")
+	assert.NotContains(t, err.Error(), "; secrets delivered")
+	assert.ErrorIs(t, err, ErrHook)
+	assert.Equal(t, "running", got.State)
+	row := storeRow(t, f, w.ID)
+	assert.True(t, row.SecretsPending)
+	assert.Equal(t, store.StateRunning, row.State)
+	assert.Empty(t, row.LastError, "the boot itself succeeded")
+}
+
+func TestStartSkipsOnSecretsWhenOnStartFails(t *testing.T) {
+	f := newFixture(t)
+	a, w := f.createWithSecretsHook(t)
+	a.script("echo start", hookScript{code: 1})
+	require.NoError(t, f.st.SetSecretsPending(ctx, w.ID, true))
+
+	_, _, err := f.startLogged(t, 1000, "demo")
+	require.EqualError(t, err, "on_start 1/1 failed: exit status 1; workspace is running")
+	assert.Equal(t, []string{"on_start"}, hooksOf(a.Execs()), "on_secrets does not run")
+	assert.True(t, storeRow(t, f, w.ID).SecretsPending)
+}
+
+func TestStartWithoutFlagSkipsOnSecrets(t *testing.T) {
+	f := newFixture(t)
+	a, w := f.createWithSecretsHook(t)
+
+	_, log, err := f.startLogged(t, 1000, "demo")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"on_start"}, hooksOf(a.Execs()))
+	assert.NotContains(t, log, "on_secrets")
+	assert.False(t, storeRow(t, f, w.ID).SecretsPending)
+}
+
+func TestResumeRunsPendingOnSecrets(t *testing.T) {
+	clocksource(t, "tsc\n")
+	f := newFixture(t)
+	a, w := f.createWithSecretsHook(t)
+	_, _, err := f.startLogged(t, 1000, "demo")
+	require.NoError(t, err)
+	running, err := f.m.Get(ctx, 1000, "demo")
+	require.NoError(t, err)
+
+	f.suspend(t, running)
+	require.NoError(t, f.st.SetSecretsPending(ctx, w.ID, true))
+	n := len(a.Execs())
+	_, log, err := f.startLogged(t, 1000, "demo")
+	require.NoError(t, err)
+	assert.Equal(t, "hvm: on_secrets 1/1: echo sec\n", log, "a resume runs no on_start")
+	assert.Equal(t, []string{"on_secrets"}, hooksOf(a.Execs()[n:]))
+	assert.False(t, storeRow(t, f, w.ID).SecretsPending)
 }

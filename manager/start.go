@@ -73,11 +73,16 @@ var agentReadyTimeout = 30 * time.Second
 // Once the workspace is running, still under its lock, the hooks run as
 // runHooks runs them, their marker lines and output going to log: a pending
 // on_create, a pending on_data_create, then on_start unless the start
-// resumed. The hooks take ctx: a client that goes away terminates the
-// command that runs. Start returns the
-// workspace as it is after the hooks. A hook error leaves it running with no
-// last error: a *HookError is returned as "<error>; workspace is running",
-// an interrupted or unreachable hook's error as runHook words it.
+// resumed. When they all succeeded and the row's SecretsPending flag is set,
+// a delivery whose on_secrets hook has still to succeed, on_secrets runs
+// next, on a boot and on a resume alike, with the same log, and the flag is
+// cleared once every command exited 0; a failed or interrupted on_secrets
+// leaves it set, and a failed earlier hook runs no on_secrets. The hooks
+// take ctx: a client that goes away terminates the command that runs.
+// Start returns the workspace as it is after the hooks. A hook error leaves
+// it running with no last error: a *HookError is returned as
+// "<error>; workspace is running", on_secrets' too, an interrupted or
+// unreachable hook's error as runHook words it.
 func (m *Manager) Start(ctx context.Context, ownerUID int, name string, log io.Writer) (api.Workspace, error) {
 	unlock, err := m.lock(ownerUID, name)
 	if err != nil {
@@ -153,9 +158,24 @@ func (m *Manager) Start(ctx context.Context, ownerUID int, name string, log io.W
 	if err != nil {
 		return api.Workspace{}, err
 	}
+	// One writer for every hook, so on_secrets' first marker knows where
+	// the previous hook's output ended.
+	log = trackLines(log)
 	herr := m.runHooks(ctx, w, log, resuming)
 	if w, err = m.st.GetByID(bg, w.ID); err != nil {
 		return api.Workspace{}, errors.Join(herr, err)
+	}
+	if herr == nil && w.SecretsPending {
+		// The Setup above delivered the stored rows; the hook of a
+		// delivery that has still to succeed runs now.
+		if herr = m.runHook(ctx, w, hookOnSecrets, w.Hooks.OnSecrets, log); herr == nil {
+			if err := m.st.SetSecretsPending(bg, w.ID, false); err != nil {
+				return api.Workspace{}, err
+			}
+		}
+		if w, err = m.st.GetByID(bg, w.ID); err != nil {
+			return api.Workspace{}, errors.Join(herr, err)
+		}
 	}
 	var he *HookError
 	switch {

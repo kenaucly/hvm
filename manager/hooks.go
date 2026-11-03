@@ -62,7 +62,9 @@ func (e *hookInterrupted) Unwrap() error { return e.err }
 // when the row says it is pending, then, once every on_data_create command
 // exited 0, the row's data_create_pending cleared; then on_start unless the
 // start resumed w from a snapshot. A failed or interrupted hook ends the
-// sequence with runHook's error, its pending flag left as it was.
+// sequence with runHook's error, its pending flag left as it was. A pending
+// on_secrets is not among them: Start runs it after them, once they all
+// succeeded.
 func (m *Manager) runHooks(ctx context.Context, w store.Workspace, log io.Writer, resumed bool) error {
 	// One writer for every hook, so each first marker knows where the
 	// previous hook's output ended.

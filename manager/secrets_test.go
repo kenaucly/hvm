@@ -128,6 +128,19 @@ func TestSetSecretsOldAgentSaysRebuild(t *testing.T) {
 	assert.Equal(t, []store.Secret{{Name: "TOKEN", Value: []byte("t2")}}, secretRows(t, f, w.ID))
 }
 
+func TestSetSecretsOldAgentRecordsProtocol(t *testing.T) {
+	f := newFixture(t)
+	f.withAgent(t, guesttest.Mounting(t, wire.Hello{Protocol: wire.Protocol}))
+	w := f.createWithSecrets(t, 1000, "demo", []api.Secret{{Name: "TOKEN", Value: []byte("t")}})
+	f.r.show = []string{showActive}
+	_, err := f.m.Start(ctx, 1000, "demo", io.Discard)
+	require.NoError(t, err)
+	f.withAgent(t, guesttest.Listen(t, guesttest.Agent(wire.Hello{Protocol: 3}, nil)))
+	_, _, err = f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "TOKEN", Value: []byte("t2")}}, io.Discard)
+	assert.EqualError(t, err, "secrets stored; the guest agent is too old to take them; stop the workspace and run hvm rebuild")
+	assert.Equal(t, 3, storeRow(t, f, w.ID).AgentProtocol, "the refusal records the agent's protocol")
+}
+
 func TestSetupFromRows(t *testing.T) {
 	w := store.Workspace{DefaultUser: "dev", DataMount: "/home", DataGiB: 20}
 	rows := []store.Secret{{Name: "NPMRC", Value: []byte("n")}, {Name: "TOKEN", Export: true, Value: []byte("t")}}
