@@ -260,7 +260,7 @@ func (c *Client) Resize(ctx context.Context, name string, cs api.CreateSpec) (ap
 	}
 	defer resp.Body.Close()
 	var w api.Workspace
-	if err := json.NewDecoder(resp.Body).Decode(&w); err != nil {
+	if err := decodeBody(resp, &w); err != nil {
 		return api.Workspace{}, fmt.Errorf("%s %s: decode response: %w", http.MethodPost, path, err)
 	}
 	return w, nil
@@ -376,7 +376,7 @@ func (c *Client) call(ctx context.Context, method, path string, q url.Values, ou
 	if out == nil {
 		return nil
 	}
-	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+	if err := decodeBody(resp, out); err != nil {
 		return fmt.Errorf("%s %s: decode response: %w", method, path, err)
 	}
 	return nil
@@ -394,9 +394,21 @@ func (c *Client) post(ctx context.Context, path string, in, out any) error {
 		return err
 	}
 	defer resp.Body.Close()
-	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+	if err := decodeBody(resp, out); err != nil {
 		return fmt.Errorf("%s %s: decode response: %w", http.MethodPost, path, err)
 	}
+	return nil
+}
+
+// decodeBody decodes resp's JSON body into out and reads the rest of it,
+// the encoder's trailing newline, so that closing the body leaves the
+// connection for the next request: a body closed unread drops it, and
+// through a context the next request would dial a second ssh session.
+func decodeBody(resp *http.Response, out any) error {
+	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+		return err
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
 	return nil
 }
 

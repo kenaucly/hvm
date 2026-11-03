@@ -742,3 +742,31 @@ func TestRestorePostsAndDecodes(t *testing.T) {
 	assert.Equal(t, "demo", gotName)
 	assert.Equal(t, "1000", gotOwner)
 }
+
+// A JSON answer that json.Decoder finishes before reading its trailing
+// newline, 512 bytes and the newline, is still read to its end, so the
+// connection is reused rather than a second one dialed.
+func TestDecodedAnswerKeepsTheConnection(t *testing.T) {
+	body := `{"hvmd":"` + strings.Repeat("x", 512-len(`{"hvmd":""}`)) + `"}` + "\n"
+	require.Len(t, body, 513)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/version", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(body)) })
+	mux.HandleFunc("POST /v1/workspaces/demo/resize", func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"name":"demo","hvmd":"` + strings.Repeat("x", 512-len(`{"name":"demo","hvmd":""}`)) + `"}` + "\n"))
+	})
+	path := serve(t, mux)
+	var dials atomic.Int64
+	c := NewDialer(func(ctx context.Context) (net.Conn, error) {
+		dials.Add(1)
+		var d net.Dialer
+		return d.DialContext(ctx, "unix", path)
+	})
+	defer c.Close()
+	for range 2 {
+		_, err := c.Version(ctx)
+		require.NoError(t, err)
+		_, err = c.Resize(ctx, "demo", api.CreateSpec{})
+		require.NoError(t, err)
+	}
+	assert.Equal(t, int64(1), dials.Load(), "every call reuses the connection")
+}
