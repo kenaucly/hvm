@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"time"
 
 	"github.com/kenaucly/hvm/agent/wire"
 	"github.com/kenaucly/hvm/api"
@@ -21,14 +22,21 @@ const (
 )
 
 // HookError reports that command Index of the Count commands of Hook exited
-// with Code, not 0: "on_create 2/2 failed: exit status 1". It wraps ErrHook.
+// with Code, not 0: "on_create 2/2 failed: exit status 1", or, with
+// TimedOut, ran longer than Timeout, the hooks' declared limit, and was
+// ended: "on_create 2/2: timed out after 10m". It wraps ErrHook.
 type HookError struct {
 	Hook         string
 	Index, Count int
 	Code         int
+	TimedOut     bool
+	Timeout      string
 }
 
 func (e *HookError) Error() string {
+	if e.TimedOut {
+		return fmt.Sprintf("%s %d/%d: timed out after %s", e.Hook, e.Index, e.Count, e.Timeout)
+	}
 	return fmt.Sprintf("%s %d/%d failed: exit status %d", e.Hook, e.Index, e.Count, e.Code)
 }
 
@@ -74,10 +82,14 @@ func (m *Manager) runHooks(ctx context.Context, w store.Workspace, log io.Writer
 // the marker line "hvm: <hook> <i>/<n>: <cmd>" to log, on a line of its own
 // even after output without a final newline, and the command's stdout and
 // stderr go to log as they arrive; a nil log discards it all. The first
-// command that exits other than 0 ends the hook with a *HookError. When ctx
-// ends during a command, its connection is closed, which terminates it in
-// the guest, and the error is "<hook> <i>/<n> interrupted" wrapping ctx's
-// error; any other failure to run it is "<hook> <i>/<n>: guest unreachable:
+// command that exits other than 0 ends the hook with a *HookError. When w's
+// hooks declare a timeout, each command runs under it, an empty or
+// unparsable one meaning no limit, and a command still running when it
+// expires has its connection closed, which terminates it in the guest, and
+// ends the hook with a *HookError that has TimedOut set. When ctx ends during
+// a command, its connection is closed the same way and the error is
+// "<hook> <i>/<n> interrupted" wrapping ctx's error, even under a timeout;
+// any other failure to run it is "<hook> <i>/<n>: guest unreachable:
 // <message>" wrapping ErrGuest.
 func (m *Manager) runHook(ctx context.Context, w store.Workspace, hook string, cmds []string, log io.Writer) error {
 	if len(cmds) == 0 {
@@ -90,6 +102,11 @@ func (m *Manager) runHook(ctx context.Context, w store.Workspace, hook string, c
 		return fmt.Errorf("%s 1/%d: %w: %w", hook, len(cmds), ErrGuest, err)
 	}
 	path, owner := m.cfg.VsockSocket(jail, jc.UID)
+	// spec validated the timeout; an unparsable one is no limit.
+	limit, err := time.ParseDuration(w.Hooks.Timeout)
+	if err != nil {
+		limit = 0
+	}
 	for i, cmd := range cmds {
 		step := fmt.Sprintf("%s %d/%d", hook, i+1, len(cmds))
 		if !out.atStart {
@@ -101,10 +118,17 @@ func (m *Manager) runHook(ctx context.Context, w store.Workspace, hook string, c
 			return fmt.Errorf("%s: %w", step, err)
 		}
 		req := wire.ExecRequest{Argv: []string{"/bin/sh", "-c", cmd}, User: w.DefaultUser, Hook: hook}
-		code, err := guest.Exec(ctx, path, owner, req, out, out)
+		cctx, cancel := ctx, context.CancelFunc(func() {})
+		if limit > 0 {
+			cctx, cancel = context.WithTimeout(ctx, limit)
+		}
+		code, err := guest.Exec(cctx, path, owner, req, out, out)
+		cancel()
 		switch {
 		case err != nil && ctx.Err() != nil:
 			return &hookInterrupted{step: step, err: ctx.Err()}
+		case err != nil && cctx.Err() != nil:
+			return &HookError{Hook: hook, Index: i + 1, Count: len(cmds), TimedOut: true, Timeout: w.Hooks.Timeout}
 		case err != nil:
 			return fmt.Errorf("%s: %w: %w", step, ErrGuest, err)
 		case code != 0:
@@ -141,9 +165,9 @@ func (l *lineEnd) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// hooksEqual reports whether a and b hold the same commands, an empty list
-// being the same as none.
+// hooksEqual reports whether a and b hold the same timeout and the same
+// commands, an empty list being the same as none.
 func hooksEqual(a, b api.Hooks) bool {
-	return slices.Equal(a.OnCreate, b.OnCreate) && slices.Equal(a.OnStart, b.OnStart) &&
+	return a.Timeout == b.Timeout && slices.Equal(a.OnCreate, b.OnCreate) && slices.Equal(a.OnStart, b.OnStart) &&
 		slices.Equal(a.OnSecrets, b.OnSecrets)
 }

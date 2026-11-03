@@ -54,7 +54,7 @@ var (
 	// ErrPort reports a Connect for a port other than 22: "port 22 only".
 	ErrPort = errors.New("port 22 only")
 	// ErrHook reports that a hook command exited with a status other than
-	// 0; a *HookError wraps it.
+	// 0 or ran past the hooks' timeout; a *HookError wraps it.
 	ErrHook = errors.New("hook failed")
 )
 

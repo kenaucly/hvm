@@ -196,6 +196,73 @@ func TestHookErrorText(t *testing.T) {
 	err := error(&HookError{Hook: "on_create", Index: 2, Count: 2, Code: 1})
 	assert.EqualError(t, err, "on_create 2/2 failed: exit status 1")
 	assert.ErrorIs(t, err, ErrHook)
+
+	err = &HookError{Hook: "on_create", Index: 1, Count: 1, TimedOut: true, Timeout: "10m"}
+	assert.EqualError(t, err, "on_create 1/1: timed out after 10m")
+	assert.ErrorIs(t, err, ErrHook)
+}
+
+func TestStartHookTimesOut(t *testing.T) {
+	f := newFixture(t)
+	a := newHookAgent(t, map[string]hookScript{"echo one": {out: "one\n"}, "sleep 300": {hang: true}})
+	f.withAgent(t, a.Server)
+	w := f.createWithHooks(t, 1000, "demo", api.Hooks{Timeout: "200ms",
+		OnCreate: []string{"echo one", "sleep 300"}, OnStart: []string{"echo two"}})
+	_, log, err := f.startLogged(t, 1000, "demo")
+	require.EqualError(t, err, "on_create 2/2: timed out after 200ms; workspace is running")
+	var he *HookError
+	require.ErrorAs(t, err, &he)
+	assert.True(t, he.TimedOut)
+	assert.Zero(t, he.Code)
+	assert.ErrorIs(t, err, ErrHook)
+	assert.NotErrorIs(t, err, context.DeadlineExceeded)
+	assert.Equal(t, "hvm: on_create 1/2: echo one\none\nhvm: on_create 2/2: sleep 300\n", log)
+	select {
+	case cmd := <-a.hung:
+		assert.Equal(t, "sleep 300", cmd, "the exec connection was closed")
+	case <-time.After(10 * time.Second):
+		t.Fatal("the exec connection was not closed")
+	}
+	row := storeRow(t, f, w.ID)
+	assert.Equal(t, store.StateRunning, row.State)
+	assert.True(t, row.CreatePending, "the next start reruns on_create")
+	assert.Empty(t, row.LastError)
+	assert.Equal(t, []string{"on_create", "on_create"}, hooksOf(a.Execs()), "no on_start")
+}
+
+// A start cancelled while a command runs under a timeout is interrupted,
+// not timed out.
+func TestStartHookTimeoutUnderCancel(t *testing.T) {
+	f := newFixture(t)
+	a := newHookAgent(t, map[string]hookScript{"sleep 300": {hang: true}})
+	f.withAgent(t, a.Server)
+	f.createWithHooks(t, 1000, "demo", api.Hooks{Timeout: "10s", OnCreate: []string{"sleep 300"}})
+	f.r.show = []string{showActive}
+	cctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := f.m.Start(cctx, 1000, "demo", io.Discard)
+		done <- err
+	}()
+	require.Eventually(t, func() bool { return len(a.Execs()) == 1 }, 10*time.Second, 10*time.Millisecond)
+	time.Sleep(100 * time.Millisecond)
+	cancel()
+	var err error
+	select {
+	case err = <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("start did not return after its context was cancelled")
+	}
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "on_create 1/1 interrupted")
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.NotErrorIs(t, err, ErrHook)
+	select {
+	case <-a.hung:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the exec connection was not closed")
+	}
 }
 
 func TestStartRunsCreateThenStartHooks(t *testing.T) {
@@ -541,4 +608,23 @@ func TestSetSecretsPendingSurvivesStopAndStart(t *testing.T) {
 	assert.Len(t, a.Setups(), setups+1, "delivered again")
 	assert.Equal(t, []string{"on_secrets"}, hooksOf(a.Execs()[execs:]))
 	assert.False(t, storeRow(t, f, w.ID).SecretsPending)
+}
+
+func TestSetSecretsHookTimesOut(t *testing.T) {
+	f := newFixture(t)
+	a := newHookAgent(t, map[string]hookScript{"sleep 300": {hang: true}})
+	f.withAgent(t, a.Server)
+	w := f.createWithHooks(t, 1000, "demo", api.Hooks{Timeout: "200ms", OnSecrets: []string{"sleep 300"}})
+	_, _, err := f.startLogged(t, 1000, "demo")
+	require.NoError(t, err)
+	_, _, err = f.m.SetSecrets(ctx, 1000, "demo", []api.Secret{{Name: "TOKEN", Value: []byte("t1")}}, io.Discard)
+	require.EqualError(t, err, "on_secrets 1/1: timed out after 200ms; secrets delivered")
+	assert.ErrorIs(t, err, ErrHook)
+	assert.True(t, storeRow(t, f, w.ID).SecretsPending)
+	select {
+	case cmd := <-a.hung:
+		assert.Equal(t, "sleep 300", cmd, "the exec connection was closed")
+	case <-time.After(10 * time.Second):
+		t.Fatal("the exec connection was not closed")
+	}
 }

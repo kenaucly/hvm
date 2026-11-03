@@ -347,3 +347,22 @@ func TestResizeStoresHooks(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, before, storeRow(t, f, w.ID), "the row was not written")
 }
+
+func TestResizeTimeoutIsAHooksChange(t *testing.T) {
+	f := newFixture(t)
+	hooks := api.Hooks{OnStart: []string{"serve"}}
+	w, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo", Hooks: hooks}, contextTar(t), io.Discard)
+	require.NoError(t, err)
+	row := storeRow(t, f, w.ID)
+	hooks.Timeout = "10m"
+	cs := api.CreateSpec{Name: "demo", Hooks: hooks}
+	plan, err := f.m.Plan(ctx, 1000, "demo", api.PlanRequest{Spec: cs, ContextDigest: row.ContextDigest,
+		BuildSecretsDigest: row.BuildSecretsDigest, NoStart: true})
+	require.NoError(t, err)
+	assert.Equal(t, []api.PlanStep{{Op: "resize", Reason: "hooks"}}, plan.Steps)
+
+	got, err := f.m.Resize(ctx, 1000, "demo", cs)
+	require.NoError(t, err)
+	assert.Equal(t, hooks, got.Hooks, "a new timeout alone is a change")
+	assert.Equal(t, hooks, storeRow(t, f, w.ID).Hooks)
+}
