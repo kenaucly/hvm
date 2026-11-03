@@ -25,8 +25,12 @@ import (
 // create interrupted after its row was written leaves it, has the disk
 // created and seeded too. The host key is kept, or generated when the
 // workspace has none. The hooks are cs's, and on_create is pending again for
-// the new root disk. The row records the digest of buildCtx with cs's
-// Dockerfile; a failed build keeps the old one.
+// the new root disk, written in the same UpdateSpec as the spec. The row
+// records the digest of buildCtx with cs's Dockerfile; a failed build keeps
+// the old one. A workspace that has no data disk after the rebuild loses a
+// data.ext4 left in its directory before the build, an orphan the row does
+// not name; the removal is logged, and a failed one fails the rebuild as
+// "remove orphan data disk: <error>" before anything is built.
 //
 // A suspended workspace fails with ErrState as "workspace is suspended; run
 // hvm stop first", a workspace in any other state with ErrState; one whose
@@ -81,6 +85,14 @@ func (m *Manager) Rebuild(ctx context.Context, ownerUID int, name string, cs api
 	}
 	dir := m.dir(w.ID)
 	data := filepath.Join(dir, "data.ext4")
+	if !hasData(w) {
+		switch err := os.Remove(data); {
+		case err == nil:
+			slog.Info("removed orphan data disk", "workspace", w.ID)
+		case !errors.Is(err, fs.ErrNotExist):
+			return api.Workspace{}, fmt.Errorf("remove orphan data disk: %w", err)
+		}
+	}
 	growData := false
 	if hasData(w) && !seed && !drop {
 		_, err := os.Stat(data)
@@ -113,6 +125,9 @@ func (m *Manager) Rebuild(ctx context.Context, ownerUID int, name string, cs api
 	bg := context.WithoutCancel(ctx)
 	u.DefaultUser, u.ContextDigest = res.DefaultUser, res.ContextDigest
 	u.BuildSecretsDigest = res.BuildSecretsDigest
+	// The new root disk has yet to run on_create.
+	pending := true
+	u.CreatePending = &pending
 	err = func() error {
 		m.createMu.Lock()
 		defer m.createMu.Unlock()
@@ -122,11 +137,7 @@ func (m *Manager) Rebuild(ctx context.Context, ownerUID int, name string, cs api
 		if err := m.commit(dir, res); err != nil {
 			return err
 		}
-		if err := m.st.UpdateSpec(bg, w.ID, u); err != nil {
-			return err
-		}
-		// The new root disk has yet to run on_create.
-		return m.st.SetCreatePending(bg, w.ID, true)
+		return m.st.UpdateSpec(bg, w.ID, u)
 	}()
 	if err != nil {
 		return api.Workspace{}, err

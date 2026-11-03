@@ -78,6 +78,7 @@ func TestPlanUpdate(t *testing.T) {
 func TestRebuildReplacesRootKeepsDataAndGrowsIt(t *testing.T) {
 	f := newFixture(t)
 	w := f.createWithData(t, 1000, "demo", "/home", 20)
+	logs := captureLog(t)
 	dir := filepath.Join(f.data, "vms", w.ID)
 	before, err := os.Stat(filepath.Join(dir, "data.ext4"))
 	require.NoError(t, err)
@@ -110,6 +111,42 @@ func TestRebuildReplacesRootKeepsDataAndGrowsIt(t *testing.T) {
 	row := storeRow(t, f, w.ID)
 	assert.Equal(t, [4]int{4, 4096, 12, 30}, [4]int{row.VCPUs, row.MemoryMiB, row.DiskGiB, row.DataGiB})
 	assert.Equal(t, "/home", row.DataMount)
+	assert.NotContains(t, logs.String(), "removed orphan data disk")
+}
+
+func TestRebuildRemovesOrphanDataDisk(t *testing.T) {
+	f := newFixture(t)
+	w := f.create(t, 1000, "demo")
+	orphan := filepath.Join(f.data, "vms", w.ID, "data.ext4")
+	require.NoError(t, os.WriteFile(orphan, []byte("stray"), 0o600))
+	logs := captureLog(t)
+	_, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo"}, contextTar(t), io.Discard, false)
+	require.NoError(t, err)
+	assert.NoFileExists(t, orphan)
+	assert.Contains(t, logs.String(), `msg="removed orphan data disk" workspace=`+w.ID)
+}
+
+func TestRebuildWithoutOrphanLogsNothing(t *testing.T) {
+	f := newFixture(t)
+	w := f.create(t, 1000, "demo")
+	logs := captureLog(t)
+	_, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo"}, contextTar(t), io.Discard, false)
+	require.NoError(t, err)
+	assert.NoFileExists(t, filepath.Join(f.data, "vms", w.ID, "data.ext4"))
+	assert.NotContains(t, logs.String(), "removed orphan data disk")
+}
+
+func TestRebuildOrphanRemovalFailure(t *testing.T) {
+	f := newFixture(t)
+	w := f.create(t, 1000, "demo")
+	orphan := filepath.Join(f.data, "vms", w.ID, "data.ext4")
+	require.NoError(t, os.MkdirAll(filepath.Join(orphan, "keep"), 0o700))
+	n := len(f.r.calls())
+	_, err := f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo"}, contextTar(t), io.Discard, false)
+	require.Error(t, err)
+	assert.True(t, strings.HasPrefix(err.Error(), "remove orphan data disk: "), err)
+	assert.DirExists(t, orphan)
+	assert.Equal(t, -1, indexOf(f.r.calls()[n:], "docker buildx build"), "the build never ran")
 }
 
 func TestRebuildCommitOutlivesCancelledRequest(t *testing.T) {

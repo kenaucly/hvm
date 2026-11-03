@@ -17,9 +17,10 @@ import (
 // owner's snapshot labelled label: the root disk, the data disk when the
 // snapshot has one, a data disk the snapshot lacks being removed. The row takes
 // the snapshot's disk sizes, data mount, default user, hooks, context digest
-// and whether on_create is pending, and keeps its own vCPUs, memory, DNS and
-// secrets. The ssh host key pair is replaced with the snapshot's like the
-// disks, so the key hvm ssh expects is the one the restored root disk carries.
+// and whether on_create is pending, all in the one UpdateSpec that reserves
+// the sizes, and keeps its own vCPUs, memory, DNS and secrets. The ssh host
+// key pair is replaced with the snapshot's like the disks, so the key hvm ssh
+// expects is the one the restored root disk carries.
 //
 // A workspace in any state but stopped fails with ErrState as "workspace is
 // <state>; run hvm stop first"; one whose previous unit outlived its kill
@@ -34,8 +35,8 @@ import (
 // renamed over them, the host key pair and the data disk first, the root
 // disk last; temporaries a crashed restore left are removed first. A failed
 // copy removes the copies, leaves the old files in place, writes the
-// workspace's spec back and fails as "copy: <error>". The restore runs to
-// the end even if ctx is cancelled.
+// workspace's spec and its on_create flag back and fails as
+// "copy: <error>". The restore runs to the end even if ctx is cancelled.
 func (m *Manager) Restore(ctx context.Context, ownerUID int, name, label string) (api.Workspace, error) {
 	unlock, err := m.lock(ownerUID, name)
 	if err != nil {
@@ -59,22 +60,22 @@ func (m *Manager) Restore(ctx context.Context, ownerUID int, name, label string)
 	// Detach from the request: a client that goes away must not leave the
 	// reservation without the disks it stands for.
 	bg := context.WithoutCancel(ctx)
+	// Whether on_create is pending goes with the root disk.
+	pending := sn.CreatePending
 	u := store.SpecUpdate{
 		VCPUs: w.VCPUs, MemoryMiB: w.MemoryMiB, DNS: w.DNS,
 		DiskGiB: sn.DiskGiB, DataMount: sn.DataMount, DataGiB: sn.DataGiB,
 		DefaultUser: sn.DefaultUser, Hooks: sn.Hooks, ContextDigest: sn.ContextDigest,
-		BuildSecretsDigest: sn.BuildSecretsDigest,
+		BuildSecretsDigest: sn.BuildSecretsDigest, CreatePending: &pending,
 	}
 	if err := m.reserve(ctx, bg, w, u); err != nil {
 		return api.Workspace{}, err
 	}
 	dir := m.dir(w.ID)
 	if err := replaceDisks(m.snapshotDir(sn.ID), dir, sn.DataMount != ""); err != nil {
-		return api.Workspace{}, m.writeBack(bg, w.ID, specUpdateOf(w), err)
-	}
-	// Whether on_create is pending goes with the root disk.
-	if err := m.st.SetCreatePending(bg, w.ID, sn.CreatePending); err != nil {
-		return api.Workspace{}, err
+		back := specUpdateOf(w)
+		back.CreatePending = &w.CreatePending
+		return api.Workspace{}, m.writeBack(bg, w.ID, back, err)
 	}
 	if sn.DataMount == "" {
 		if err := os.Remove(filepath.Join(dir, "data.ext4")); err != nil && !errors.Is(err, fs.ErrNotExist) {

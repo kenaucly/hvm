@@ -238,7 +238,7 @@ func TestRestoreCopyFailureWritesSpecBack(t *testing.T) {
 			f.snapshotOf(t, w, "clean")
 			before := storeRow(t, f, w.ID)
 			u := store.SpecUpdate{VCPUs: before.VCPUs, MemoryMiB: before.MemoryMiB, DiskGiB: 12, DNS: before.DNS,
-				DataMount: "/home", DataGiB: 4, DefaultUser: "other"}
+				DataMount: "/home", DataGiB: 4, DefaultUser: "other", CreatePending: new(bool)}
 			require.NoError(t, f.st.UpdateSpec(ctx, w.ID, u))
 			dir := filepath.Join(f.data, "vms", w.ID)
 			root, data := filepath.Join(dir, "rootfs.ext4"), filepath.Join(dir, "data.ext4")
@@ -254,6 +254,7 @@ func TestRestoreCopyFailureWritesSpecBack(t *testing.T) {
 			assert.Equal(t, 4, row.DataGiB)
 			assert.Equal(t, "/home", row.DataMount)
 			assert.Equal(t, "other", row.DefaultUser)
+			assert.False(t, row.CreatePending, "the snapshot's pending on_create stays with its disks")
 			assert.Equal(t, store.StateStopped, row.State)
 			assertScribbled(t, root, "old root")
 			assertScribbled(t, data, "old data")
