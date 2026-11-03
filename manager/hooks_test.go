@@ -206,10 +206,10 @@ func TestStartHookTimesOut(t *testing.T) {
 	f := newFixture(t)
 	a := newHookAgent(t, map[string]hookScript{"echo one": {out: "one\n"}, "sleep 300": {hang: true}})
 	f.withAgent(t, a.Server)
-	w := f.createWithHooks(t, 1000, "demo", api.Hooks{Timeout: "200ms",
+	w := f.createWithHooks(t, 1000, "demo", api.Hooks{Timeout: "1s",
 		OnCreate: []string{"echo one", "sleep 300"}, OnStart: []string{"echo two"}})
 	_, log, err := f.startLogged(t, 1000, "demo")
-	require.EqualError(t, err, "on_create 2/2: timed out after 200ms; workspace is running")
+	require.EqualError(t, err, "on_create 2/2: timed out after 1s; workspace is running")
 	var he *HookError
 	require.ErrorAs(t, err, &he)
 	assert.True(t, he.TimedOut)
@@ -423,6 +423,21 @@ func TestStartHookUnreachable(t *testing.T) {
 	assert.Equal(t, store.StateRunning, row.State)
 	assert.Empty(t, row.LastError)
 	assert.False(t, row.CreatePending, "an empty on_create still ends the pending state")
+}
+
+// A guest failure under a timeout is still a guest failure, not a timeout.
+func TestStartHookUnreachableUnderTimeout(t *testing.T) {
+	f := newFixture(t)
+	a := newHookAgent(t, nil)
+	f.withAgent(t, a.Server)
+	f.createWithHooks(t, 1000, "demo", api.Hooks{Timeout: "10m", OnStart: []string{"echo two"}})
+	a.refuseAfterProbes()
+	_, _, err := f.startLogged(t, 1000, "demo")
+	require.Error(t, err)
+	assert.True(t, strings.HasPrefix(err.Error(), "on_start 1/1: guest unreachable: "), err.Error())
+	assert.NotContains(t, err.Error(), "timed out")
+	assert.ErrorIs(t, err, ErrGuest)
+	assert.NotErrorIs(t, err, ErrHook)
 }
 
 func TestStartNilLogIsDiscarded(t *testing.T) {

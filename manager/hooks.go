@@ -2,6 +2,7 @@ package manager
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -127,7 +128,7 @@ func (m *Manager) runHook(ctx context.Context, w store.Workspace, hook string, c
 		switch {
 		case err != nil && ctx.Err() != nil:
 			return &hookInterrupted{step: step, err: ctx.Err()}
-		case err != nil && cctx.Err() != nil:
+		case err != nil && errors.Is(cctx.Err(), context.DeadlineExceeded):
 			return &HookError{Hook: hook, Index: i + 1, Count: len(cmds), TimedOut: true, Timeout: w.Hooks.Timeout}
 		case err != nil:
 			return fmt.Errorf("%s: %w: %w", step, ErrGuest, err)
