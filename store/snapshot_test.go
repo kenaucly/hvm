@@ -33,6 +33,11 @@ func TestSnapshotRoundTrip(t *testing.T) {
 	in.Hooks = api.Hooks{OnCreate: []string{"make setup"}, OnStart: []string{"make serve"}}
 	in.CreatePending = true
 	in.AgentProtocol = 9
+	in.DataCreatePending = true
+	in.ImageEnv = []string{"PATH=/usr/bin", "PS1=\\$ "}
+	in.ImageWorkdir = "/srv"
+	in.Env = map[string]string{"PATH": "/x", "A": "it's"}
+	in.Workdir = "~/app"
 	sn, err := s.CreateSnapshot(ctx, in, secrets)
 	require.NoError(t, err)
 	assert.Equal(t, SnapshotStateCreating, sn.State)
@@ -51,6 +56,11 @@ func TestSnapshotRoundTrip(t *testing.T) {
 	assert.Equal(t, in.Hooks, got.Hooks)
 	assert.True(t, got.CreatePending)
 	assert.Equal(t, 9, got.AgentProtocol)
+	assert.True(t, got.DataCreatePending)
+	assert.Equal(t, []string{"PATH=/usr/bin", "PS1=\\$ "}, got.ImageEnv)
+	assert.Equal(t, "/srv", got.ImageWorkdir)
+	assert.Equal(t, map[string]string{"PATH": "/x", "A": "it's"}, got.Env)
+	assert.Equal(t, "~/app", got.Workdir)
 
 	sec, err := s.SnapshotSecrets(ctx, sn.ID)
 	require.NoError(t, err)
@@ -72,6 +82,11 @@ func TestSnapshotRoundTrip(t *testing.T) {
 	assert.True(t, list[0].Hooks.IsZero())
 	assert.False(t, list[0].CreatePending)
 	assert.Equal(t, 0, list[0].AgentProtocol)
+	assert.False(t, list[0].DataCreatePending)
+	assert.Nil(t, list[0].ImageEnv)
+	assert.Equal(t, "", list[0].ImageWorkdir)
+	assert.Nil(t, list[0].Env)
+	assert.Equal(t, "", list[0].Workdir)
 
 	require.NoError(t, s.DeleteSnapshot(ctx, sn.ID))
 	_, err = s.GetSnapshot(ctx, 1000, "clean")

@@ -53,6 +53,16 @@ ALTER TABLE snapshot_secrets ADD COLUMN ssh_key INTEGER NOT NULL DEFAULT 0;`,
 	`ALTER TABLE workspaces ADD COLUMN secrets_pending INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE workspaces ADD COLUMN agent_protocol INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE snapshots ADD COLUMN agent_protocol INTEGER NOT NULL DEFAULT 0;`,
+	`ALTER TABLE workspaces ADD COLUMN data_create_pending INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE workspaces ADD COLUMN image_env TEXT NOT NULL DEFAULT '';
+ALTER TABLE workspaces ADD COLUMN image_workdir TEXT NOT NULL DEFAULT '';
+ALTER TABLE workspaces ADD COLUMN env TEXT NOT NULL DEFAULT '';
+ALTER TABLE workspaces ADD COLUMN workdir TEXT NOT NULL DEFAULT '';
+ALTER TABLE snapshots ADD COLUMN data_create_pending INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE snapshots ADD COLUMN image_env TEXT NOT NULL DEFAULT '';
+ALTER TABLE snapshots ADD COLUMN image_workdir TEXT NOT NULL DEFAULT '';
+ALTER TABLE snapshots ADD COLUMN env TEXT NOT NULL DEFAULT '';
+ALTER TABLE snapshots ADD COLUMN workdir TEXT NOT NULL DEFAULT '';`,
 }
 
 // migrate applies every migration newer than the database's schema version,

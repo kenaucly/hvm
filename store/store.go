@@ -90,6 +90,17 @@ type Workspace struct {
 	// AgentProtocol is the wire protocol of the agent baked into the root
 	// disk, 0 when not recorded.
 	AgentProtocol int
+	// DataCreatePending says the on_data_create hook still has to run for
+	// this data disk.
+	DataCreatePending bool
+	// ImageEnv is the image's ENV as KEY=VALUE entries and ImageWorkdir its
+	// WORKDIR, recorded at build time; nil and "" when not recorded.
+	ImageEnv     []string // stored as a JSON array, "" when empty
+	ImageWorkdir string
+	// Env and Workdir are the env and workdir keys of hvm.yaml, nil and ""
+	// when not set.
+	Env     map[string]string // stored as a JSON object, "" when empty
+	Workdir string
 }
 
 // SpecUpdate is what a rebuild, resize or restore writes back.
@@ -103,9 +114,16 @@ type SpecUpdate struct {
 	ContextDigest             string // "" clears the recorded digest
 	BuildSecretsDigest        string // "" clears the recorded digest
 	AgentProtocol             int    // 0 clears the recorded protocol
+	ImageEnv                  []string
+	ImageWorkdir              string
+	Env                       map[string]string
+	Workdir                   string
 	// CreatePending, when not nil, is written to create_pending; nil
 	// leaves the column as it is.
 	CreatePending *bool
+	// DataCreatePending, when not nil, is written to data_create_pending;
+	// nil leaves the column as it is.
+	DataCreatePending *bool
 }
 
 // Secret is one stored secret of a workspace. An empty value is stored as
@@ -133,7 +151,7 @@ type Store struct {
 const columns = `id, name, owner_uid, idx, state, last_error, vcpus, memory_mib, disk_gib,
 	dns, image_tag, firecracker_version, kernel_path, created_at, updated_at, default_user, data_mount, data_gib,
 	snapshot_firecracker, snapshot_kernel, hooks, create_pending, context_digest, build_secrets_digest,
-	secrets_pending, agent_protocol`
+	secrets_pending, agent_protocol, data_create_pending, image_env, image_workdir, env, workdir`
 
 // Open opens the database at path, creating it with mode 0600 if needed,
 // and migrates it to the current schema.
@@ -266,11 +284,19 @@ func insert(ctx context.Context, tx *sql.Tx, w Workspace) error {
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, "INSERT INTO workspaces ("+columns+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+	imageEnv, err := listJSON(w.ImageEnv)
+	if err != nil {
+		return err
+	}
+	env, err := mapJSON(w.Env)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, "INSERT INTO workspaces ("+columns+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
 		w.ID, w.Name, w.OwnerUID, w.Idx, w.State, w.LastError, w.VCPUs, w.MemoryMiB, w.DiskGiB,
 		string(dns), w.ImageTag, w.FirecrackerVersion, w.KernelPath, stamp(w.CreatedAt), stamp(w.UpdatedAt), w.DefaultUser,
 		w.DataMount, w.DataGiB, w.SnapshotFirecracker, w.SnapshotKernel, hooks, w.CreatePending, w.ContextDigest, w.BuildSecretsDigest,
-		w.SecretsPending, w.AgentProtocol)
+		w.SecretsPending, w.AgentProtocol, w.DataCreatePending, imageEnv, w.ImageWorkdir, env, w.Workdir)
 	return err
 }
 
@@ -411,6 +437,14 @@ func (s *Store) SetCreatePending(ctx context.Context, id string, pending bool) e
 		pending, stamp(time.Now()), id)
 }
 
+// SetDataCreatePending records whether the on_data_create hook still has to
+// run for the workspace's data disk and bumps its updated_at, or returns
+// ErrNotFound.
+func (s *Store) SetDataCreatePending(ctx context.Context, id string, pending bool) error {
+	return s.exec(ctx, "UPDATE workspaces SET data_create_pending = ?, updated_at = ? WHERE id = ?",
+		pending, stamp(time.Now()), id)
+}
+
 // SetSecretsPending records whether a delivery of the workspace's secrets,
 // or the on_secrets hook after it, has still to succeed and bumps its
 // updated_at, or returns ErrNotFound.
@@ -427,9 +461,11 @@ func (s *Store) SetAgentProtocol(ctx context.Context, id string, protocol int) e
 }
 
 // UpdateSpec writes u to workspace id, its context and build-secrets
-// digests and its agent protocol included, and bumps its updated_at, or
-// returns ErrNotFound. It writes create_pending when u.CreatePending is
-// not nil and leaves it alone otherwise.
+// digests, its agent protocol, the image's env and workdir and the
+// spec's env and workdir included, and bumps its updated_at, or returns
+// ErrNotFound. It writes create_pending and data_create_pending when
+// u.CreatePending and u.DataCreatePending are not nil and leaves each alone
+// otherwise.
 func (s *Store) UpdateSpec(ctx context.Context, id string, u SpecUpdate) error {
 	dns, err := json.Marshal(u.DNS)
 	if err != nil {
@@ -439,11 +475,22 @@ func (s *Store) UpdateSpec(ctx context.Context, id string, u SpecUpdate) error {
 	if err != nil {
 		return err
 	}
+	imageEnv, err := listJSON(u.ImageEnv)
+	if err != nil {
+		return err
+	}
+	env, err := mapJSON(u.Env)
+	if err != nil {
+		return err
+	}
 	return s.exec(ctx, `UPDATE workspaces SET vcpus = ?, memory_mib = ?, disk_gib = ?, dns = ?,
 		data_mount = ?, data_gib = ?, default_user = ?, hooks = ?, context_digest = ?, build_secrets_digest = ?,
-		agent_protocol = ?, create_pending = COALESCE(?, create_pending), updated_at = ? WHERE id = ?`,
+		agent_protocol = ?, image_env = ?, image_workdir = ?, env = ?, workdir = ?,
+		create_pending = COALESCE(?, create_pending), data_create_pending = COALESCE(?, data_create_pending),
+		updated_at = ? WHERE id = ?`,
 		u.VCPUs, u.MemoryMiB, u.DiskGiB, string(dns), u.DataMount, u.DataGiB, u.DefaultUser, hooks, u.ContextDigest, u.BuildSecretsDigest,
-		u.AgentProtocol, u.CreatePending, stamp(time.Now()), id)
+		u.AgentProtocol, imageEnv, u.ImageWorkdir, env, u.Workdir,
+		u.CreatePending, u.DataCreatePending, stamp(time.Now()), id)
 }
 
 // Delete removes the workspace with id, or returns ErrNotFound.
@@ -492,11 +539,11 @@ type scanner interface{ Scan(dest ...any) error }
 func scan(r scanner) (Workspace, error) {
 	var w Workspace
 	var dns sql.NullString
-	var created, updated, hooks string
+	var created, updated, hooks, imageEnv, env string
 	err := r.Scan(&w.ID, &w.Name, &w.OwnerUID, &w.Idx, &w.State, &w.LastError, &w.VCPUs, &w.MemoryMiB, &w.DiskGiB,
 		&dns, &w.ImageTag, &w.FirecrackerVersion, &w.KernelPath, &created, &updated, &w.DefaultUser,
 		&w.DataMount, &w.DataGiB, &w.SnapshotFirecracker, &w.SnapshotKernel, &hooks, &w.CreatePending, &w.ContextDigest, &w.BuildSecretsDigest,
-		&w.SecretsPending, &w.AgentProtocol)
+		&w.SecretsPending, &w.AgentProtocol, &w.DataCreatePending, &imageEnv, &w.ImageWorkdir, &env, &w.Workdir)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Workspace{}, ErrNotFound
 	}
@@ -510,6 +557,12 @@ func scan(r scanner) (Workspace, error) {
 	}
 	if w.Hooks, err = parseHooks(hooks); err != nil {
 		return Workspace{}, fmt.Errorf("workspace %s hooks: %w", w.ID, err)
+	}
+	if w.ImageEnv, err = parseList(imageEnv); err != nil {
+		return Workspace{}, fmt.Errorf("workspace %s image env: %w", w.ID, err)
+	}
+	if w.Env, err = parseMap(env); err != nil {
+		return Workspace{}, fmt.Errorf("workspace %s env: %w", w.ID, err)
 	}
 	if w.CreatedAt, err = time.Parse(time.RFC3339Nano, created); err != nil {
 		return Workspace{}, err
@@ -538,4 +591,42 @@ func parseHooks(s string) (api.Hooks, error) {
 	}
 	err := json.Unmarshal([]byte(s), &h)
 	return h, err
+}
+
+// listJSON returns the stored form of l: its JSON, or "" when l is empty.
+func listJSON(l []string) (string, error) {
+	if len(l) == 0 {
+		return "", nil
+	}
+	b, err := json.Marshal(l)
+	return string(b), err
+}
+
+// parseList reads the stored form of a list back, nil for "".
+func parseList(s string) ([]string, error) {
+	if s == "" {
+		return nil, nil
+	}
+	var l []string
+	err := json.Unmarshal([]byte(s), &l)
+	return l, err
+}
+
+// mapJSON returns the stored form of m: its JSON, or "" when m is empty.
+func mapJSON(m map[string]string) (string, error) {
+	if len(m) == 0 {
+		return "", nil
+	}
+	b, err := json.Marshal(m)
+	return string(b), err
+}
+
+// parseMap reads the stored form of a map back, nil for "".
+func parseMap(s string) (map[string]string, error) {
+	if s == "" {
+		return nil, nil
+	}
+	var m map[string]string
+	err := json.Unmarshal([]byte(s), &m)
+	return m, err
 }

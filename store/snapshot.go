@@ -37,16 +37,27 @@ type Snapshot struct {
 	// AgentProtocol carries the workspace's agent protocol, 0 when it had
 	// none recorded.
 	AgentProtocol int
+	// DataCreatePending carries the workspace's flag that the
+	// on_data_create hook still has to run for the data disk.
+	DataCreatePending bool
+	// ImageEnv and ImageWorkdir carry the image's ENV and WORKDIR the
+	// workspace recorded, Env and Workdir its env and workdir keys.
+	ImageEnv     []string // stored as a JSON array, "" when empty
+	ImageWorkdir string
+	Env          map[string]string // stored as a JSON object, "" when empty
+	Workdir      string
 }
 
 // snapshotColumns lists the snapshots columns in the order scanSnapshot
 // reads them.
 const snapshotColumns = `id, owner_uid, label, source, state, vcpus, memory_mib, disk_gib,
-	dns, data_mount, data_gib, default_user, created_at, hooks, create_pending, context_digest, build_secrets_digest, agent_protocol`
+	dns, data_mount, data_gib, default_user, created_at, hooks, create_pending, context_digest, build_secrets_digest, agent_protocol,
+	data_create_pending, image_env, image_workdir, env, workdir`
 
 // CreateSnapshot inserts sn in state "creating" with a fresh id and its
 // secrets in one transaction, writing its Hooks, CreatePending,
-// ContextDigest, BuildSecretsDigest and AgentProtocol as given, or returns
+// ContextDigest, BuildSecretsDigest, AgentProtocol, DataCreatePending,
+// ImageEnv, ImageWorkdir, Env and Workdir as given, or returns
 // ErrSnapshotExists when the owner has the label, and returns the stored
 // record.
 func (s *Store) CreateSnapshot(ctx context.Context, sn Snapshot, secrets []Secret) (Snapshot, error) {
@@ -59,6 +70,14 @@ func (s *Store) CreateSnapshot(ctx context.Context, sn Snapshot, secrets []Secre
 		return Snapshot{}, err
 	}
 	hooks, err := hooksJSON(sn.Hooks)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	imageEnv, err := listJSON(sn.ImageEnv)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	env, err := mapJSON(sn.Env)
 	if err != nil {
 		return Snapshot{}, err
 	}
@@ -76,10 +95,10 @@ func (s *Store) CreateSnapshot(ctx context.Context, sn Snapshot, secrets []Secre
 		return Snapshot{}, ErrSnapshotExists
 	}
 	sn.ID, sn.State, sn.CreatedAt = id, SnapshotStateCreating, time.Now().UTC().Round(0)
-	if _, err := tx.ExecContext(ctx, "INSERT INTO snapshots ("+snapshotColumns+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+	if _, err := tx.ExecContext(ctx, "INSERT INTO snapshots ("+snapshotColumns+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
 		sn.ID, sn.OwnerUID, sn.Label, sn.Source, sn.State, sn.VCPUs, sn.MemoryMiB, sn.DiskGiB,
 		string(dns), sn.DataMount, sn.DataGiB, sn.DefaultUser, stamp(sn.CreatedAt), hooks, sn.CreatePending, sn.ContextDigest, sn.BuildSecretsDigest,
-		sn.AgentProtocol); err != nil {
+		sn.AgentProtocol, sn.DataCreatePending, imageEnv, sn.ImageWorkdir, env, sn.Workdir); err != nil {
 		return Snapshot{}, err
 	}
 	if err := insertSecrets(ctx, tx, "snapshot_secrets", "snapshot_id", sn.ID, secrets); err != nil {
@@ -152,9 +171,10 @@ func snapshotNotFound(err error) error {
 // ErrSnapshotNotFound.
 func scanSnapshot(r scanner) (Snapshot, error) {
 	var sn Snapshot
-	var dns, created, hooks string
+	var dns, created, hooks, imageEnv, env string
 	err := r.Scan(&sn.ID, &sn.OwnerUID, &sn.Label, &sn.Source, &sn.State, &sn.VCPUs, &sn.MemoryMiB, &sn.DiskGiB,
-		&dns, &sn.DataMount, &sn.DataGiB, &sn.DefaultUser, &created, &hooks, &sn.CreatePending, &sn.ContextDigest, &sn.BuildSecretsDigest, &sn.AgentProtocol)
+		&dns, &sn.DataMount, &sn.DataGiB, &sn.DefaultUser, &created, &hooks, &sn.CreatePending, &sn.ContextDigest, &sn.BuildSecretsDigest, &sn.AgentProtocol,
+		&sn.DataCreatePending, &imageEnv, &sn.ImageWorkdir, &env, &sn.Workdir)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Snapshot{}, ErrSnapshotNotFound
 	}
@@ -168,6 +188,12 @@ func scanSnapshot(r scanner) (Snapshot, error) {
 	}
 	if sn.Hooks, err = parseHooks(hooks); err != nil {
 		return Snapshot{}, fmt.Errorf("snapshot %s hooks: %w", sn.ID, err)
+	}
+	if sn.ImageEnv, err = parseList(imageEnv); err != nil {
+		return Snapshot{}, fmt.Errorf("snapshot %s image env: %w", sn.ID, err)
+	}
+	if sn.Env, err = parseMap(env); err != nil {
+		return Snapshot{}, fmt.Errorf("snapshot %s env: %w", sn.ID, err)
 	}
 	sn.CreatedAt, err = time.Parse(time.RFC3339Nano, created)
 	return sn, err

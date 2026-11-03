@@ -852,7 +852,6 @@ func TestMigrationAddsSecretsPendingAndAgentProtocol(t *testing.T) {
 	v, err := s.schemaVersion(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, len(migrations), v)
-	assert.Equal(t, 11, v)
 	w, err := s.GetByID(ctx, "abc")
 	require.NoError(t, err)
 	assert.False(t, w.SecretsPending)
@@ -957,4 +956,157 @@ func TestUpdateSpecCreatePending(t *testing.T) {
 	got, err = s.GetByID(ctx, w.ID)
 	require.NoError(t, err)
 	assert.True(t, got.CreatePending)
+}
+
+func TestMigrationAddsDataHookAndEnv(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hvm.db")
+	db, err := sql.Open("sqlite", path)
+	require.NoError(t, err)
+	for _, m := range migrations[:11] {
+		_, err = db.ExecContext(ctx, m)
+		require.NoError(t, err)
+	}
+	for _, stmt := range []string{
+		"INSERT INTO schema_version (version) VALUES (11)",
+		`INSERT INTO workspaces (id, name, owner_uid, idx, state, last_error, vcpus, memory_mib, disk_gib,
+		dns, image_tag, firecracker_version, kernel_path, created_at, updated_at, default_user, data_mount, data_gib,
+		snapshot_firecracker, snapshot_kernel, hooks, create_pending, context_digest, build_secrets_digest,
+		secrets_pending, agent_protocol)
+		VALUES ('abc', 'old', 1000, 0, 'stopped', '', 2, 2048, 10, '["1.1.1.1"]', 'hvm/1000/old', 'v', '/k', '2026-11-03T00:00:00Z', '2026-11-03T00:00:00Z', 'dev', '/home', 20, '', '', '', 1, 'sha256:aa', '', 0, 9)`,
+		`INSERT INTO snapshots (id, owner_uid, label, source, state, vcpus, memory_mib, disk_gib,
+		dns, data_mount, data_gib, default_user, created_at, hooks, create_pending, context_digest, build_secrets_digest, agent_protocol)
+		VALUES ('def', 1000, 'clean', 'old', 'ready', 2, 2048, 10, '["1.1.1.1"]', '/home', 20, 'dev', '2026-11-03T00:00:00Z', '', 1, 'sha256:aa', '', 9)`,
+	} {
+		_, err = db.ExecContext(ctx, stmt)
+		require.NoError(t, err)
+	}
+	require.NoError(t, db.Close())
+
+	s, err := Open(path)
+	require.NoError(t, err)
+	defer s.Close()
+	v, err := s.schemaVersion(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, len(migrations), v)
+	assert.Equal(t, 12, v)
+	want := map[string]string{
+		"data_create_pending": "0", "image_env": "''", "image_workdir": "''", "env": "''", "workdir": "''",
+	}
+	for _, table := range []string{"workspaces", "snapshots"} {
+		rows, err := s.db.QueryContext(ctx, "SELECT name, dflt_value FROM pragma_table_info('"+table+"')")
+		require.NoError(t, err)
+		got := map[string]string{}
+		for rows.Next() {
+			var name string
+			var dflt sql.NullString
+			require.NoError(t, rows.Scan(&name, &dflt))
+			if _, ok := want[name]; ok {
+				got[name] = dflt.String
+			}
+		}
+		require.NoError(t, rows.Err())
+		require.NoError(t, rows.Close())
+		assert.Equal(t, want, got, table)
+	}
+	w, err := s.GetByID(ctx, "abc")
+	require.NoError(t, err)
+	assert.False(t, w.DataCreatePending)
+	assert.Nil(t, w.ImageEnv)
+	assert.Equal(t, "", w.ImageWorkdir)
+	assert.Nil(t, w.Env)
+	assert.Equal(t, "", w.Workdir)
+	assert.True(t, w.CreatePending)
+	assert.Equal(t, 9, w.AgentProtocol)
+	sn, err := s.GetSnapshot(ctx, 1000, "clean")
+	require.NoError(t, err)
+	assert.False(t, sn.DataCreatePending)
+	assert.Nil(t, sn.ImageEnv)
+	assert.Equal(t, "", sn.ImageWorkdir)
+	assert.Nil(t, sn.Env)
+	assert.Equal(t, "", sn.Workdir)
+	assert.True(t, sn.CreatePending)
+	assert.Equal(t, 9, sn.AgentProtocol)
+}
+
+func TestDataCreatePendingRoundTrip(t *testing.T) {
+	s := open(t)
+	d := demo("demo", 1000)
+	d.DataCreatePending = true
+	w, err := s.Create(ctx, d, nil)
+	require.NoError(t, err)
+	assert.True(t, w.DataCreatePending)
+	got, err := s.GetByID(ctx, w.ID)
+	require.NoError(t, err)
+	assert.Equal(t, w, got)
+	assert.True(t, got.DataCreatePending)
+
+	before := got.UpdatedAt
+	require.NoError(t, s.SetDataCreatePending(ctx, w.ID, false))
+	got, err = s.GetByID(ctx, w.ID)
+	require.NoError(t, err)
+	assert.False(t, got.DataCreatePending)
+	assert.True(t, got.UpdatedAt.After(before))
+	assert.ErrorIs(t, s.SetDataCreatePending(ctx, "nope", true), ErrNotFound)
+
+	require.NoError(t, s.SetDataCreatePending(ctx, w.ID, true))
+	require.NoError(t, s.UpdateSpec(ctx, w.ID, SpecUpdate{VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10}))
+	got, err = s.GetByID(ctx, w.ID)
+	require.NoError(t, err)
+	assert.True(t, got.DataCreatePending, "a nil DataCreatePending leaves the column")
+
+	no, yes := false, true
+	require.NoError(t, s.UpdateSpec(ctx, w.ID, SpecUpdate{VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10, DataCreatePending: &no}))
+	got, err = s.GetByID(ctx, w.ID)
+	require.NoError(t, err)
+	assert.False(t, got.DataCreatePending)
+
+	require.NoError(t, s.UpdateSpec(ctx, w.ID, SpecUpdate{VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10, DataCreatePending: &yes}))
+	got, err = s.GetByID(ctx, w.ID)
+	require.NoError(t, err)
+	assert.True(t, got.DataCreatePending)
+}
+
+func TestEnvRoundTrip(t *testing.T) {
+	s := open(t)
+	d := demo("demo", 1000)
+	d.Env = map[string]string{"PATH": "/x", "A": "it's"}
+	d.Workdir = "~/app"
+	w, err := s.Create(ctx, d, nil)
+	require.NoError(t, err)
+	got, err := s.GetByID(ctx, w.ID)
+	require.NoError(t, err)
+	assert.Equal(t, w, got)
+	assert.Equal(t, map[string]string{"PATH": "/x", "A": "it's"}, got.Env)
+	assert.Equal(t, "~/app", got.Workdir)
+	assert.Nil(t, got.ImageEnv)
+	assert.Equal(t, "", got.ImageWorkdir)
+
+	require.NoError(t, s.UpdateSpec(ctx, w.ID, SpecUpdate{VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10,
+		ImageEnv: []string{"PATH=/usr/bin", "PS1=\\$ "}, ImageWorkdir: "/srv",
+		Env: map[string]string{"B": "2"}, Workdir: "/work"}))
+	got, err = s.GetByID(ctx, w.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"PATH=/usr/bin", "PS1=\\$ "}, got.ImageEnv)
+	assert.Equal(t, "/srv", got.ImageWorkdir)
+	assert.Equal(t, map[string]string{"B": "2"}, got.Env)
+	assert.Equal(t, "/work", got.Workdir)
+
+	require.NoError(t, s.UpdateSpec(ctx, w.ID, SpecUpdate{VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10,
+		ImageEnv: []string{}, Env: map[string]string{}}))
+	got, err = s.GetByID(ctx, w.ID)
+	require.NoError(t, err)
+	assert.Nil(t, got.ImageEnv, "an empty list reads back nil")
+	assert.Nil(t, got.Env, "an empty map reads back nil")
+	assert.Equal(t, "", got.ImageWorkdir)
+	assert.Equal(t, "", got.Workdir)
+	var imageEnv, env string
+	require.NoError(t, s.db.QueryRowContext(ctx, "SELECT image_env, env FROM workspaces WHERE id = ?", w.ID).Scan(&imageEnv, &env))
+	assert.Equal(t, "", imageEnv)
+	assert.Equal(t, "", env)
+
+	e, err := s.Create(ctx, Workspace{Name: "empty", OwnerUID: 1000, Env: map[string]string{}}, nil)
+	require.NoError(t, err)
+	got, err = s.GetByID(ctx, e.ID)
+	require.NoError(t, err)
+	assert.Nil(t, got.Env)
 }
