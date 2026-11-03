@@ -29,10 +29,10 @@ resources:
 
 # The resolvers written into the guest, IP addresses only. The guest reaches
 # the internet through NAT from its own /30 in 172.16.0.0/16.
-network:
-  dns:              # default 1.1.1.1
-    - 1.1.1.1
-    # - 9.9.9.9
+# network:
+#   dns:            # default: the host's, 1.1.1.1 unless hvmd runs with --default-dns
+#     - 1.1.1.1
+#     - 9.9.9.9
 
 # A persistent data disk, off without this key; data: {} takes both defaults.
 # It is seeded once, when it is made, from what the image has at mount, and

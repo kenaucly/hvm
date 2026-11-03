@@ -75,7 +75,7 @@ func (m *Manager) Rebuild(ctx context.Context, ownerUID int, name string, cs api
 	if w, err = m.releaseStuck(ctx, w); err != nil {
 		return api.Workspace{}, fmt.Errorf("rebuild: %w", err)
 	}
-	sp, err := specFromCreate(cs)
+	sp, err := specFromCreate(cs, m.cfg.DefaultDNS)
 	if err != nil {
 		return api.Workspace{}, err
 	}

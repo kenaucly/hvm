@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -23,6 +24,7 @@ func TestParseFlagsDefaults(t *testing.T) {
 	assert.Equal(t, manager.Quota{Sessions: 32}, c.quota, "only the session cap by default")
 	assert.Equal(t, 0, c.quota.SnapshotGiB, "no snapshot limit by default")
 	assert.Equal(t, "/opt/hvm/bin/hvm-agent", c.agent)
+	assert.Equal(t, []string{"1.1.1.1"}, c.defaultDNS)
 	c, err = parseFlags([]string{"--poll-interval", "500ms", "--max-context", "1024",
 		"--max-workspaces", "3", "--max-vcpus", "8", "--max-memory-mib", "8192", "--max-disk-gib", "100",
 		"--max-sessions", "4", "--agent", "/x"})
@@ -62,6 +64,19 @@ func TestParseFlagsJailerDir(t *testing.T) {
 	for _, dir := range []string{"srv/jailer", "./jail", "", "/", "//", "/./"} {
 		_, err := parseFlags([]string{"--jailer-dir", dir})
 		assert.EqualError(t, err, "--jailer-dir must be an absolute path other than /", "%q", dir)
+	}
+}
+
+func TestParseFlagsDefaultDNS(t *testing.T) {
+	c, err := parseFlags([]string{"--default-dns", "10.0.0.2,10.0.0.3"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"10.0.0.2", "10.0.0.3"}, c.defaultDNS)
+	c, err = parseFlags([]string{"--default-dns", "fd00::53"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"fd00::53"}, c.defaultDNS)
+	for _, v := range []string{"x", "10.0.0.2,", "", "10.0.0.2,,10.0.0.3", "dns.google"} {
+		_, err := parseFlags([]string{"--default-dns", v})
+		assert.EqualError(t, err, fmt.Sprintf("--default-dns: must be a comma-separated list of IP addresses, got %q", v), "%q", v)
 	}
 }
 

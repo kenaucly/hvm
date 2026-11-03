@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 
 	"github.com/kenaucly/hvm/agent/wire"
@@ -38,7 +39,7 @@ import (
 // store.ErrExists. A failure after the workspace is registered removes it and
 // its directory again.
 func (m *Manager) Create(ctx context.Context, ownerUID int, cs api.CreateSpec, buildCtx io.Reader, log io.Writer) (api.Workspace, error) {
-	sp, err := specFromCreate(cs)
+	sp, err := specFromCreate(cs, m.cfg.DefaultDNS)
 	if err != nil {
 		return api.Workspace{}, err
 	}
@@ -108,8 +109,9 @@ func (m *Manager) Create(ctx context.Context, ownerUID int, cs api.CreateSpec, b
 }
 
 // specFromCreate validates cs as Create always has and returns the spec with
-// defaults applied, data, env and workdir included; errors wrap ErrInvalid.
-func specFromCreate(cs api.CreateSpec) (spec.Workspace, error) {
+// defaults applied, data, env and workdir included; an empty dns list gets
+// a copy of defaultDNS. Errors wrap ErrInvalid.
+func specFromCreate(cs api.CreateSpec, defaultDNS []string) (spec.Workspace, error) {
 	sp := spec.Workspace{
 		Name:    cs.Name,
 		Build:   spec.Build{Dockerfile: cs.Dockerfile},
@@ -122,6 +124,9 @@ func specFromCreate(cs api.CreateSpec) (spec.Workspace, error) {
 		sp.Data = &spec.Data{Mount: cs.Data.Mount}
 	}
 	sp.ApplyDefaults()
+	if len(sp.Network.DNS) == 0 {
+		sp.Network.DNS = slices.Clone(defaultDNS)
+	}
 	// Sizes given in the request replace the defaults, a 0 included, so
 	// that Validate sees exactly what the caller asked for.
 	type size struct{ given, dst *int }

@@ -50,7 +50,7 @@ func (m *Manager) Plan(ctx context.Context, ownerUID int, name string, req api.P
 		return api.Plan{}, err
 	}
 	defer unlock()
-	sp, err := specFromCreate(req.Spec)
+	sp, err := specFromCreate(req.Spec, m.cfg.DefaultDNS)
 	if err != nil {
 		return api.Plan{}, err
 	}

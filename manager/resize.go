@@ -60,7 +60,7 @@ func (m *Manager) Resize(ctx context.Context, ownerUID int, name string, cs api.
 			return api.Workspace{}, fmt.Errorf("resize: %w", err)
 		}
 	}
-	sp, err := specFromCreate(cs)
+	sp, err := specFromCreate(cs, m.cfg.DefaultDNS)
 	if err != nil {
 		return api.Workspace{}, err
 	}

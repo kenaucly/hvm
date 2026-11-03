@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/netip"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -22,6 +23,7 @@ import (
 	"github.com/kenaucly/hvm/daemon"
 	"github.com/kenaucly/hvm/internal/run"
 	"github.com/kenaucly/hvm/manager"
+	"github.com/kenaucly/hvm/spec"
 	"github.com/kenaucly/hvm/store"
 	"github.com/kenaucly/hvm/vmm"
 )
@@ -45,6 +47,7 @@ type config struct {
 	pollInterval time.Duration
 	maxContext   int64
 	quota        manager.Quota
+	defaultDNS   []string
 	showVersion  bool
 }
 
@@ -53,7 +56,8 @@ type config struct {
 // absolute path other than /, a poll interval that is not positive, a
 // context limit below one byte or above 1 TiB and a negative quota,
 // --max-snapshot-gib excepted, whose -1 default stands for the value of
-// --max-disk-gib and which only rejects values below -1. With --version it
+// --max-disk-gib and which only rejects values below -1, and a --default-dns
+// that is not a comma-separated list of IP addresses. With --version it
 // skips those checks, since hvmd only prints its version and exits.
 func parseFlags(args []string) (config, error) {
 	var c config
@@ -73,6 +77,8 @@ func parseFlags(args []string) (config, error) {
 	fs.IntVar(&c.quota.DiskGiB, "max-disk-gib", 0, "GiB of disk one user's workspaces may add up to (0: unlimited)")
 	fs.IntVar(&c.quota.SnapshotGiB, "max-snapshot-gib", -1, "GiB of snapshots one user may hold, labelled ones at their disk sizes and suspended workspaces at their memory (unset: the value of --max-disk-gib; 0: unlimited)")
 	fs.IntVar(&c.quota.Sessions, "max-sessions", 32, "exec and connect sessions one user may have open (0: unlimited)")
+	var dns string
+	fs.StringVar(&dns, "default-dns", strings.Join(spec.DefaultDNS, ","), "resolvers of a workspace whose hvm.yaml names none, comma-separated")
 	fs.BoolVar(&c.showVersion, "version", false, "print hvmd's version and exit")
 	if err := fs.Parse(args); err != nil {
 		return config{}, err
@@ -81,6 +87,8 @@ func parseFlags(args []string) (config, error) {
 		return c, nil
 	}
 	var err error
+	var dnsErr error
+	c.defaultDNS, dnsErr = parseDNS(dns)
 	switch {
 	case fs.NArg() > 0:
 		err = fmt.Errorf("unexpected argument %q", fs.Arg(0))
@@ -94,6 +102,8 @@ func parseFlags(args []string) (config, error) {
 		err = fmt.Errorf("--max-context must be at most %d (1 TiB), got %d", int64(maxContextLimit), c.maxContext)
 	case c.quota.Workspaces < 0 || c.quota.VCPUs < 0 || c.quota.MemoryMiB < 0 || c.quota.DiskGiB < 0 || c.quota.Sessions < 0:
 		err = errors.New("--max-workspaces, --max-vcpus, --max-memory-mib, --max-disk-gib and --max-sessions must not be negative")
+	case dnsErr != nil:
+		err = dnsErr
 	case c.quota.SnapshotGiB < -1:
 		err = errors.New("--max-snapshot-gib must be at least -1")
 	case c.quota.SnapshotGiB == -1:
@@ -105,6 +115,18 @@ func parseFlags(args []string) (config, error) {
 		return config{}, err
 	}
 	return c, nil
+}
+
+// parseDNS splits s, --default-dns, on commas and checks that each item is
+// an IP address.
+func parseDNS(s string) ([]string, error) {
+	items := strings.Split(s, ",")
+	for _, item := range items {
+		if _, err := netip.ParseAddr(item); err != nil {
+			return nil, fmt.Errorf("--default-dns: must be a comma-separated list of IP addresses, got %q", s)
+		}
+	}
+	return items, nil
 }
 
 func main() {
@@ -177,6 +199,7 @@ func serve(ctx context.Context, c config) error {
 		PollInterval:       c.pollInterval,
 		Quota:              c.quota,
 		Agent:              c.agent,
+		DefaultDNS:         c.defaultDNS,
 		NewRunner:          func(w io.Writer) run.Runner { return run.Exec{Stdout: w, Stderr: w} },
 		APISocket:          func(j *vmm.Jail) string { return j.SocketPath },
 	}, st)

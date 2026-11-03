@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,6 +20,7 @@ import (
 	"github.com/kenaucly/hvm/api"
 	"github.com/kenaucly/hvm/internal/run"
 	"github.com/kenaucly/hvm/network"
+	"github.com/kenaucly/hvm/spec"
 	"github.com/kenaucly/hvm/store"
 	"github.com/kenaucly/hvm/vmm"
 	"github.com/kenaucly/hvm/vmunit"
@@ -92,6 +94,7 @@ type Config struct {
 	PollInterval       time.Duration // how often a VM's unit is polled
 	Quota              Quota         // per-owner limits checked by Create, Sessions by Exec and Connect, SnapshotGiB by Suspend and TakeSnapshot
 	Agent              string        // host path of hvm-agent, handed to image.DockerBuildx
+	DefaultDNS         []string      // resolvers of a spec that names none; New defaults it to spec.DefaultDNS
 	// NewRunner returns the runner for host commands, sending their output
 	// to stdout. Production uses run.Exec{Stdout: w, Stderr: w}. It is called
 	// with nil for commands whose output nobody reads.
@@ -129,10 +132,14 @@ type Manager struct {
 }
 
 // New returns a Manager over st, defaulting cfg.ChrootBase to
-// vmm.DefaultChrootBase and cfg.VsockSocket to the jail's VsockPath.
+// vmm.DefaultChrootBase, cfg.DefaultDNS to spec.DefaultDNS and
+// cfg.VsockSocket to the jail's VsockPath.
 func New(cfg Config, st *store.Store) *Manager {
 	if cfg.ChrootBase == "" {
 		cfg.ChrootBase = vmm.DefaultChrootBase
+	}
+	if len(cfg.DefaultDNS) == 0 {
+		cfg.DefaultDNS = slices.Clone(spec.DefaultDNS)
 	}
 	if cfg.VsockSocket == nil {
 		cfg.VsockSocket = func(j *vmm.Jail, uid int) (string, int) { return j.VsockPath, uid }

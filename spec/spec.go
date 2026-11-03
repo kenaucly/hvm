@@ -142,7 +142,10 @@ const (
 )
 
 var (
-	defaultDNS = []string{"1.1.1.1"}
+	// DefaultDNS is hvmd's --default-dns default: the resolvers of a
+	// workspace whose hvm.yaml names none. hvmd fills them, not
+	// ApplyDefaults, so that the flag reaches every such workspace.
+	DefaultDNS = []string{"1.1.1.1"}
 	// NamePattern bounds workspace names and snapshot labels: a DNS label of
 	// at most 31 characters.
 	NamePattern = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,29}[a-z0-9])?$`)
@@ -190,9 +193,10 @@ func Load(path string) (*Workspace, error) {
 }
 
 // ApplyDefaults fills every unset field with its default: build context ".",
-// Dockerfile "Dockerfile.hvm", 2 vCPUs, 2048 MiB of memory, a 10 GiB disk and
-// DNS 1.1.1.1. A data key, when present, gets mount /home and a 10 GiB size;
-// without the key the workspace has no data disk.
+// Dockerfile "Dockerfile.hvm", 2 vCPUs, 2048 MiB of memory and a 10 GiB
+// disk. It leaves an empty dns list empty, for hvmd to fill from its
+// --default-dns. A data key, when present, gets mount /home and a 10 GiB
+// size; without the key the workspace has no data disk.
 func (w *Workspace) ApplyDefaults() {
 	if w.Build.Context == "" {
 		w.Build.Context = defaultContext
@@ -208,9 +212,6 @@ func (w *Workspace) ApplyDefaults() {
 	}
 	if w.Resources.DiskGiB == 0 {
 		w.Resources.DiskGiB = defaultDiskGiB
-	}
-	if len(w.Network.DNS) == 0 {
-		w.Network.DNS = append([]string(nil), defaultDNS...)
 	}
 	if w.Data != nil {
 		if w.Data.Mount == "" {

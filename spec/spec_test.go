@@ -20,7 +20,7 @@ func TestLoadDefaults(t *testing.T) {
 	assert.Equal(t, dir, w.Build.Context)
 	assert.Equal(t, filepath.Join(dir, "Dockerfile.hvm"), w.Build.Dockerfile)
 	assert.Equal(t, Resources{VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10}, w.Resources)
-	assert.Equal(t, []string{"1.1.1.1"}, w.Network.DNS)
+	assert.Empty(t, w.Network.DNS, "hvmd fills the resolvers")
 }
 
 func TestLoadRejectsUnknownKey(t *testing.T) {
@@ -88,8 +88,23 @@ func TestApplyDefaults(t *testing.T) {
 	w := Workspace{Name: "demo"}
 	w.ApplyDefaults()
 	assert.Equal(t, Resources{VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10}, w.Resources)
-	assert.Equal(t, []string{"1.1.1.1"}, w.Network.DNS)
+	assert.Empty(t, w.Network.DNS)
 	assert.Equal(t, "Dockerfile.hvm", w.Build.Dockerfile)
+}
+
+// TestApplyDefaultsLeavesDNSEmpty keeps an absent dns list absent, for hvmd
+// to fill from its --default-dns, and such a spec valid.
+func TestApplyDefaultsLeavesDNSEmpty(t *testing.T) {
+	w := Workspace{Name: "demo"}
+	w.ApplyDefaults()
+	assert.Nil(t, w.Network.DNS)
+	require.NoError(t, w.Validate())
+	w.Network.DNS = []string{"10.0.0.2", "dns.google"}
+	assert.EqualError(t, w.Validate(), `network.dns[1]: must be an IP address, got "dns.google"`)
+}
+
+func TestDefaultDNS(t *testing.T) {
+	assert.Equal(t, []string{"1.1.1.1"}, DefaultDNS)
 }
 
 // loadErr writes body to a temp hvm.yaml and loads it.

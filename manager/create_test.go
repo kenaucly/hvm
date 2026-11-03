@@ -805,3 +805,33 @@ func TestCreateStoresEnvAndWorkdir(t *testing.T) {
 		assert.ErrorIs(t, err, store.ErrNotFound)
 	}
 }
+
+func TestCreateFillsDefaultDNS(t *testing.T) {
+	f := newFixture(t)
+	f.m = New(f.cfgWith(func(c *Config) { c.DefaultDNS = []string{"10.0.0.2", "10.0.0.3"} }), f.st)
+	w := f.create(t, 1000, "demo")
+	assert.Equal(t, []string{"10.0.0.2", "10.0.0.3"}, w.DNS)
+	assert.Equal(t, []string{"10.0.0.2", "10.0.0.3"}, storeRow(t, f, w.ID).DNS)
+	named, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "named", Network: api.Network{DNS: []string{"1.1.1.1"}}}, contextTar(t), io.Discard)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"1.1.1.1"}, storeRow(t, f, named.ID).DNS, "an explicit list is kept")
+
+	plain := newFixture(t)
+	w = plain.create(t, 1000, "demo")
+	assert.Equal(t, []string{"1.1.1.1"}, storeRow(t, plain, w.ID).DNS, "a Config without DefaultDNS has 1.1.1.1")
+}
+
+func TestRebuildAndResizeFillDefaultDNS(t *testing.T) {
+	f := newFixture(t)
+	w := f.create(t, 1000, "demo")
+	require.Equal(t, []string{"1.1.1.1"}, storeRow(t, f, w.ID).DNS)
+	f.m = New(f.cfgWith(func(c *Config) { c.DefaultDNS = []string{"10.0.0.2"} }), f.st)
+	_, err := f.m.Resize(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Network: api.Network{DNS: []string{}}})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"10.0.0.2"}, storeRow(t, f, w.ID).DNS)
+
+	f.m = New(f.cfgWith(func(c *Config) { c.DefaultDNS = []string{"10.0.0.3"} }), f.st)
+	_, err = f.m.Rebuild(ctx, 1000, "demo", api.CreateSpec{Name: "demo"}, contextTar(t), io.Discard, false)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"10.0.0.3"}, storeRow(t, f, w.ID).DNS)
+}

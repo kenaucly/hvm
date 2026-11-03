@@ -333,8 +333,9 @@ func TestRebuildGeneratesMissingHostKey(t *testing.T) {
 	assert.Equal(t, "running", started.State)
 }
 
-// specWith returns a defaulted spec named name with the given sizes and,
-// unless mount is "", a data disk of gib GiB mounted there.
+// specWith returns a spec named name, defaulted as hvmd defaults one, with
+// the given sizes and, unless mount is "", a data disk of gib GiB mounted
+// there.
 func specWith(t *testing.T, name string, vcpus, memoryMiB, diskGiB int, mount string, gib int) spec.Workspace {
 	t.Helper()
 	sp := spec.Workspace{Name: name, Resources: spec.Resources{VCPUs: vcpus, MemoryMiB: memoryMiB, DiskGiB: diskGiB}}
@@ -342,6 +343,7 @@ func specWith(t *testing.T, name string, vcpus, memoryMiB, diskGiB int, mount st
 		sp.Data = &spec.Data{Mount: mount, SizeGiB: gib}
 	}
 	sp.ApplyDefaults()
+	sp.Network.DNS = slices.Clone(spec.DefaultDNS) // as specFromCreate fills it
 	require.NoError(t, sp.Validate())
 	return sp
 }

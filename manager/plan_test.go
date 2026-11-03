@@ -34,6 +34,11 @@ func TestPlan(t *testing.T) {
 			require.NoError(t, f.st.UpdateSpec(ctx, row.ID, SpecUpdateOf(row)))
 		}
 	}
+	// defaultDNS points the manager at an hvmd run with --default-dns
+	// 10.0.0.2, demo's row keeping the 1.1.1.1 it was created with.
+	defaultDNS := func(t *testing.T, f *fixture, _ store.Workspace) {
+		f.m = New(f.cfgWith(func(c *Config) { c.DefaultDNS = []string{"10.0.0.2"} }), f.st)
+	}
 	for _, c := range []struct {
 		name string
 		// state, pending and dataPending, the create_pending and
@@ -143,6 +148,11 @@ func TestPlan(t *testing.T) {
 				return cs
 			},
 			want: []api.PlanStep{{Op: "resize", Reason: "dns, hooks"}, start}},
+		{name: "changed default dns", setup: defaultDNS,
+			want: []api.PlanStep{{Op: "resize", Reason: "dns"}, start}},
+		{name: "explicit dns under a changed default", setup: defaultDNS,
+			spec: func() api.CreateSpec { cs := demoSpec(); cs.Network = api.Network{DNS: []string{"1.1.1.1"}}; return cs },
+			want: []api.PlanStep{start}},
 		{name: "resize data hook",
 			spec: func() api.CreateSpec {
 				cs := demoSpec()

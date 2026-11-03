@@ -148,7 +148,7 @@ func TestCreatePacksContextAndStreamsLog(t *testing.T) {
 		p, _ := mr.NextPart()
 		var cs api.CreateSpec
 		json.NewDecoder(p).Decode(&cs)
-		assert.Equal(t, api.CreateSpec{Name: "demo", Dockerfile: "Dockerfile.hvm", Resources: api.Resources{VCPUs: api.Int(2), MemoryMiB: api.Int(2048), DiskGiB: api.Int(10)}, Network: api.Network{DNS: []string{"1.1.1.1"}}}, cs)
+		assert.Equal(t, api.CreateSpec{Name: "demo", Dockerfile: "Dockerfile.hvm", Resources: api.Resources{VCPUs: api.Int(2), MemoryMiB: api.Int(2048), DiskGiB: api.Int(10)}}, cs, "no dns: hvmd fills its default")
 		p, _ = mr.NextPart()
 		assert.ElementsMatch(t, []string{"Dockerfile.hvm", ".dockerignore"}, tarNames(t, p))
 		io.WriteString(w, "{\"log\":\"#1 FROM ubuntu:24.04\"}\n{\"workspace\":{\"name\":\"demo\",\"id\":\"1a2b3c4d5e6f\"}}\n")
@@ -180,7 +180,6 @@ var dataSpec = api.CreateSpec{
 	Name:       "demo",
 	Dockerfile: "Dockerfile.hvm",
 	Resources:  api.Resources{VCPUs: api.Int(2), MemoryMiB: api.Int(2048), DiskGiB: api.Int(20)},
-	Network:    api.Network{DNS: []string{"1.1.1.1"}},
 	Data:       &api.DataSpec{Mount: "/home", SizeGiB: api.Int(40)},
 }
 
