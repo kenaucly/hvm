@@ -294,6 +294,31 @@ func TestStartRunsCreateThenStartHooks(t *testing.T) {
 	assert.Equal(t, []string{"on_create", "on_start", "on_start"}, hooksOf(a.Execs()))
 }
 
+func TestHooksCarryEnvAndWorkdir(t *testing.T) {
+	f := newFixture(t)
+	a := newHookAgent(t, map[string]hookScript{"echo one": {out: "one\n"}})
+	f.withAgent(t, a.Server)
+	f.createWithHooks(t, 1000, "demo", api.Hooks{Workdir: "~/app", Env: map[string]string{"B": "2", "A": "1"},
+		OnCreate: []string{"echo one"}})
+	_, _, err := f.startLogged(t, 1000, "demo")
+	require.NoError(t, err)
+	assert.Equal(t, []wire.ExecRequest{{Argv: []string{"/bin/sh", "-c", "echo one"}, User: "dev",
+		Dir: "~/app", Env: []string{"A=1", "B=2"}, Hook: "on_create"}}, a.Execs())
+}
+
+func TestHooksWithoutEnvSendNone(t *testing.T) {
+	f := newFixture(t)
+	a := newHookAgent(t, map[string]hookScript{"echo one": {out: "one\n"}})
+	f.withAgent(t, a.Server)
+	f.createWithHooks(t, 1000, "demo", api.Hooks{OnCreate: []string{"echo one"}})
+	_, _, err := f.startLogged(t, 1000, "demo")
+	require.NoError(t, err)
+	execs := a.Execs()
+	require.Len(t, execs, 1)
+	assert.Empty(t, execs[0].Dir)
+	assert.Nil(t, execs[0].Env)
+}
+
 func TestStartWithoutHooksClearsCreatePending(t *testing.T) {
 	f := newFixture(t)
 	w := f.create(t, 1000, "demo")

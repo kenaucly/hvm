@@ -367,6 +367,33 @@ func TestResizeTimeoutIsAHooksChange(t *testing.T) {
 	assert.Equal(t, hooks, storeRow(t, f, w.ID).Hooks)
 }
 
+func TestResizeAppliesHookEnv(t *testing.T) {
+	f := newFixture(t)
+	hooks := api.Hooks{Env: map[string]string{"A": "1"}, Workdir: "~/app", OnStart: []string{"serve"}}
+	w, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo", Hooks: hooks}, contextTar(t), io.Discard)
+	require.NoError(t, err)
+	row := storeRow(t, f, w.ID)
+	plan := func(hooks api.Hooks) []api.PlanStep {
+		t.Helper()
+		p, err := f.m.Plan(ctx, 1000, "demo", api.PlanRequest{Spec: api.CreateSpec{Name: "demo", Hooks: hooks},
+			ContextDigest: row.ContextDigest, BuildSecretsDigest: row.BuildSecretsDigest, NoStart: true})
+		require.NoError(t, err)
+		return p.Steps
+	}
+	assert.Empty(t, plan(api.Hooks{Env: map[string]string{"A": "1"}, Workdir: "~/app", OnStart: []string{"serve"}}),
+		"equal hooks plan nothing")
+	assert.Equal(t, []api.PlanStep{{Op: "resize", Reason: "hooks"}},
+		plan(api.Hooks{Env: map[string]string{"A": "1"}, Workdir: "/work", OnStart: []string{"serve"}}),
+		"a new hooks.workdir alone is a change")
+
+	hooks.Env = map[string]string{"A": "2", "B": "3"}
+	assert.Equal(t, []api.PlanStep{{Op: "resize", Reason: "hooks"}}, plan(hooks), "a new hooks.env alone is a change")
+	got, err := f.m.Resize(ctx, 1000, "demo", api.CreateSpec{Name: "demo", Hooks: hooks})
+	require.NoError(t, err)
+	assert.Equal(t, hooks, got.Hooks)
+	assert.Equal(t, map[string]string{"A": "2", "B": "3"}, storeRow(t, f, w.ID).Hooks.Env)
+}
+
 func TestResizeAppliesEnvAndWorkdir(t *testing.T) {
 	f := newFixture(t)
 	w := f.createWithEnv(t, 1000, "demo", envConfig, map[string]string{"A": "1"}, "~/app")

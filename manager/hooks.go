@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"time"
 
@@ -90,8 +91,10 @@ func (m *Manager) runHooks(ctx context.Context, w store.Workspace, log io.Writer
 
 // runHook runs cmds, the commands of hook, on_create, on_data_create,
 // on_start or on_secrets, in running workspace w's guest one after the
-// other, each as /bin/sh -c CMD as w's default user in its home directory,
-// with HVM_HOOK set to hook. Before each command it writes
+// other, each as /bin/sh -c CMD as w's default user in hooks.workdir, or
+// the workspace's working directory, else its home, when that is empty,
+// with hooks.env in name order on top of the workspace's environment and
+// HVM_HOOK set to hook. Before each command it writes
 // the marker line "hvm: <hook> <i>/<n>: <cmd>" to log, on a line of its own
 // even after output without a final newline, and the command's stdout and
 // stderr go to log as they arrive; a nil log discards it all. The first
@@ -130,7 +133,8 @@ func (m *Manager) runHook(ctx context.Context, w store.Workspace, hook string, c
 		if _, err := fmt.Fprintf(out, "hvm: %s: %s\n", step, cmd); err != nil {
 			return fmt.Errorf("%s: %w", step, err)
 		}
-		req := wire.ExecRequest{Argv: []string{"/bin/sh", "-c", cmd}, User: w.DefaultUser, Hook: hook}
+		req := wire.ExecRequest{Argv: []string{"/bin/sh", "-c", cmd}, User: w.DefaultUser,
+			Dir: w.Hooks.Workdir, Env: envEntries(w.Hooks.Env), Hook: hook}
 		cctx, cancel := ctx, context.CancelFunc(func() {})
 		if limit > 0 {
 			cctx, cancel = context.WithTimeout(ctx, limit)
@@ -178,10 +182,11 @@ func (l *lineEnd) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// hooksEqual reports whether a and b hold the same timeout and the same
-// commands in each of the four lists, an empty list being the same as none.
+// hooksEqual reports whether a and b hold the same timeout, the same
+// commands in each of the four lists, the same environment and the same
+// working directory, an empty list or map being the same as none.
 func hooksEqual(a, b api.Hooks) bool {
 	return a.Timeout == b.Timeout && slices.Equal(a.OnCreate, b.OnCreate) &&
 		slices.Equal(a.OnDataCreate, b.OnDataCreate) && slices.Equal(a.OnStart, b.OnStart) &&
-		slices.Equal(a.OnSecrets, b.OnSecrets)
+		slices.Equal(a.OnSecrets, b.OnSecrets) && maps.Equal(a.Env, b.Env) && a.Workdir == b.Workdir
 }

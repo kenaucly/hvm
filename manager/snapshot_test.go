@@ -458,7 +458,8 @@ func TestRemoveWorkspaceKeepsSnapshots(t *testing.T) {
 
 func TestTakeSnapshotRecordsHooksAndCreatePending(t *testing.T) {
 	f := newFixture(t)
-	hooks := api.Hooks{OnCreate: []string{"make setup"}, OnDataCreate: []string{"make seed"}, OnSecrets: []string{"reload"}}
+	hooks := api.Hooks{OnCreate: []string{"make setup"}, OnDataCreate: []string{"make seed"}, OnSecrets: []string{"reload"},
+		Env: map[string]string{"A": "1"}, Workdir: "~/app"}
 	w, err := f.m.Create(ctx, 1000, api.CreateSpec{Name: "demo", Hooks: hooks, Data: &api.DataSpec{Mount: "/home", SizeGiB: api.Int(3)}}, contextTar(t), io.Discard)
 	require.NoError(t, err)
 	f.snapshotOf(t, w, "pending")
