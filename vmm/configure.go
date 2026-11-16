@@ -43,9 +43,16 @@ func BootArgs(goarch string, addr netip.Prefix, gw netip.Addr) string {
 	return args
 }
 
+// Balloon is the balloon device every VM boots with: inflated to nothing,
+// deflating when the guest runs out of memory, its statistics polled every
+// second, and free page reporting on so the guest hands freed pages back to
+// the host.
+var Balloon = fcapi.Balloon{AmountMiB: 0, DeflateOnOOM: true, StatsPollingIntervalS: 1, FreePageReporting: true}
+
 // Configure sets up the machine, boot source, root drive, when cfg.DataDisk is
-// set the data drive, the network interface (eth0) and, when cfg.VsockPath is
-// set, the vsock device, then starts the VM. The API must be ready.
+// set the data drive, the network interface (eth0), when cfg.VsockPath is set
+// the vsock device, and always the Balloon device, then starts the VM. The API
+// must be ready.
 func Configure(ctx context.Context, api *fcapi.Client, cfg MachineConfig) error {
 	if err := api.PutMachineConfig(ctx, fcapi.MachineConfig{VCPUCount: cfg.VCPUs, MemSizeMiB: cfg.MemoryMiB}); err != nil {
 		return err
@@ -68,6 +75,9 @@ func Configure(ctx context.Context, api *fcapi.Client, cfg MachineConfig) error 
 		if err := api.PutVsock(ctx, fcapi.Vsock{GuestCID: GuestCID, UDSPath: cfg.VsockPath}); err != nil {
 			return err
 		}
+	}
+	if err := api.PutBalloon(ctx, Balloon); err != nil {
+		return err
 	}
 	return api.Start(ctx)
 }

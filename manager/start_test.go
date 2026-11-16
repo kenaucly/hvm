@@ -59,13 +59,37 @@ func TestStartHappyPath(t *testing.T) {
 	assert.Contains(t, calls[:i], `nft add element ip hvm owners { "hvm0" . 1000 }`)
 	assert.Contains(t, calls[:i], "iptables -n -L DOCKER-USER")
 	lines := f.rec.Lines()
-	assert.Equal(t, []string{"PUT /machine-config", "PUT /boot-source", "PUT /drives/rootfs", "PUT /network-interfaces/eth0", "PUT /vsock", "PUT /actions"}, lines[len(lines)-6:])
+	assert.Equal(t, []string{"PUT /machine-config", "PUT /boot-source", "PUT /drives/rootfs", "PUT /network-interfaces/eth0",
+		"PUT /vsock", "PUT /balloon", "PUT /actions"}, lines[len(lines)-7:])
 	assert.Contains(t, f.rec.At(len(lines)-1).Body, "InstanceStart")
-	assert.JSONEq(t, `{"guest_cid":3,"uds_path":"/run/vsock.socket"}`, f.rec.At(len(lines)-2).Body)
-	assert.Contains(t, f.rec.At(len(lines)-3).Body, `"guest_mac":"06:00:AC:10:00:02"`)
-	assert.Contains(t, f.rec.At(len(lines)-3).Body, `"host_dev_name":"hvm0"`)
-	assert.Contains(t, f.rec.At(len(lines)-5).Body, `"boot_args":"console=ttyS0 reboot=k panic=1 selinux=0 ip=172.16.0.2::172.16.0.1:255.255.255.252::eth0:off"`)
+	assert.JSONEq(t, `{"amount_mib":0,"deflate_on_oom":true,"stats_polling_interval_s":1,"free_page_reporting":true}`, f.rec.At(len(lines)-2).Body)
+	assert.JSONEq(t, `{"guest_cid":3,"uds_path":"/run/vsock.socket"}`, f.rec.At(len(lines)-3).Body)
+	assert.Contains(t, f.rec.At(len(lines)-4).Body, `"guest_mac":"06:00:AC:10:00:02"`)
+	assert.Contains(t, f.rec.At(len(lines)-4).Body, `"host_dev_name":"hvm0"`)
+	assert.Contains(t, f.rec.At(len(lines)-6).Body, `"boot_args":"console=ttyS0 reboot=k panic=1 selinux=0 ip=172.16.0.2::172.16.0.1:255.255.255.252::eth0:off"`)
 	assert.GreaterOrEqual(t, f.agent.Connections(), 1, "the agent was probed")
+}
+
+// TestStartRecordsBalloon checks a boot records the balloon device on the
+// row and a created workspace that never booted has none.
+func TestStartRecordsBalloon(t *testing.T) {
+	f := newFixture(t)
+	w := f.create(t, 1000, "demo")
+	assert.False(t, storeRow(t, f, w.ID).Balloon)
+	w = f.running(t, 1000, "demo2")
+	assert.True(t, storeRow(t, f, w.ID).Balloon)
+}
+
+// TestResumeLeavesBalloonColumn checks a resume keeps the column as the
+// boot that took the snapshot left it.
+func TestResumeLeavesBalloonColumn(t *testing.T) {
+	f := newFixture(t)
+	w := f.suspended(t, 1000, "demo")
+	require.NoError(t, f.st.SetBalloon(ctx, w.ID, false)) // as a row suspended before 8a
+	f.r.show = []string{showActive}
+	_, err := f.m.Start(ctx, 1000, "demo", io.Discard)
+	require.NoError(t, err)
+	assert.False(t, storeRow(t, f, w.ID).Balloon)
 }
 
 func TestStartWaitsForLateAgent(t *testing.T) {

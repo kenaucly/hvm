@@ -101,6 +101,10 @@ type Workspace struct {
 	// when not set.
 	Env     map[string]string // stored as a JSON object, "" when empty
 	Workdir string
+	// Balloon says the VM was booted with a balloon device, so it can be
+	// squeezed; a row that never booted, or last booted before the device
+	// existed, has none. Only SetBalloon writes it.
+	Balloon bool
 }
 
 // SpecUpdate is what a rebuild, resize or restore writes back.
@@ -149,11 +153,15 @@ type Store struct {
 	maxIndex int // largest allocatable network index
 }
 
-// columns lists the workspaces columns in the order scan reads them.
-const columns = `id, name, owner_uid, idx, state, last_error, vcpus, memory_mib, disk_gib,
+// insertColumns lists the workspaces columns insert writes, in its order;
+// balloon is left to its default, since only a boot records the device.
+const insertColumns = `id, name, owner_uid, idx, state, last_error, vcpus, memory_mib, disk_gib,
 	dns, image_tag, firecracker_version, kernel_path, created_at, updated_at, default_user, data_mount, data_gib,
 	snapshot_firecracker, snapshot_kernel, hooks, create_pending, context_digest, build_secrets_digest,
 	secrets_pending, agent_protocol, data_create_pending, image_env, image_workdir, env, workdir`
+
+// columns lists the workspaces columns in the order scan reads them.
+const columns = insertColumns + `, balloon`
 
 // Open opens the database at path, creating it with mode 0600 if needed,
 // and migrates it to the current schema.
@@ -214,6 +222,7 @@ func (s *Store) Create(ctx context.Context, w Workspace, secrets []Secret) (Work
 	}
 	now := time.Now().UTC().Round(0)
 	w.ID, w.Idx, w.State, w.LastError, w.CreatedAt, w.UpdatedAt = id, idx, StateStopped, "", now, now
+	w.Balloon = false // a new row has not booted
 	if err := insert(ctx, tx, w); err != nil {
 		return Workspace{}, err
 	}
@@ -294,7 +303,7 @@ func insert(ctx context.Context, tx *sql.Tx, w Workspace) error {
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, "INSERT INTO workspaces ("+columns+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+	_, err = tx.ExecContext(ctx, "INSERT INTO workspaces ("+insertColumns+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
 		w.ID, w.Name, w.OwnerUID, w.Idx, w.State, w.LastError, w.VCPUs, w.MemoryMiB, w.DiskGiB,
 		string(dns), w.ImageTag, w.FirecrackerVersion, w.KernelPath, stamp(w.CreatedAt), stamp(w.UpdatedAt), w.DefaultUser,
 		w.DataMount, w.DataGiB, w.SnapshotFirecracker, w.SnapshotKernel, hooks, w.CreatePending, w.ContextDigest, w.BuildSecretsDigest,
@@ -447,6 +456,13 @@ func (s *Store) SetDataCreatePending(ctx context.Context, id string, pending boo
 		pending, stamp(time.Now()), id)
 }
 
+// SetBalloon records whether the workspace's VM was booted with a balloon
+// device and bumps its updated_at, or returns ErrNotFound.
+func (s *Store) SetBalloon(ctx context.Context, id string, balloon bool) error {
+	return s.exec(ctx, "UPDATE workspaces SET balloon = ?, updated_at = ? WHERE id = ?",
+		balloon, stamp(time.Now()), id)
+}
+
 // SetSecretsPending records whether a delivery of the workspace's secrets,
 // or the on_secrets hook after it, has still to succeed and bumps its
 // updated_at, or returns ErrNotFound.
@@ -545,7 +561,7 @@ func scan(r scanner) (Workspace, error) {
 	err := r.Scan(&w.ID, &w.Name, &w.OwnerUID, &w.Idx, &w.State, &w.LastError, &w.VCPUs, &w.MemoryMiB, &w.DiskGiB,
 		&dns, &w.ImageTag, &w.FirecrackerVersion, &w.KernelPath, &created, &updated, &w.DefaultUser,
 		&w.DataMount, &w.DataGiB, &w.SnapshotFirecracker, &w.SnapshotKernel, &hooks, &w.CreatePending, &w.ContextDigest, &w.BuildSecretsDigest,
-		&w.SecretsPending, &w.AgentProtocol, &w.DataCreatePending, &imageEnv, &w.ImageWorkdir, &env, &w.Workdir)
+		&w.SecretsPending, &w.AgentProtocol, &w.DataCreatePending, &imageEnv, &w.ImageWorkdir, &env, &w.Workdir, &w.Balloon)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Workspace{}, ErrNotFound
 	}

@@ -1129,3 +1129,62 @@ func TestEnvRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, got.Env)
 }
+
+// TestMigrationAddsBalloon checks migration 13 adds the balloon column and
+// reads a row written before it as having no balloon device.
+func TestMigrationAddsBalloon(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hvm.db")
+	db, err := sql.Open("sqlite", path)
+	require.NoError(t, err)
+	for _, m := range migrations[:12] {
+		_, err = db.ExecContext(ctx, m)
+		require.NoError(t, err)
+	}
+	for _, stmt := range []string{
+		"INSERT INTO schema_version (version) VALUES (12)",
+		`INSERT INTO workspaces (id, name, owner_uid, idx, state, last_error, vcpus, memory_mib, disk_gib,
+		dns, image_tag, firecracker_version, kernel_path, created_at, updated_at, default_user, data_mount, data_gib)
+		VALUES ('abc', 'old', 1000, 0, 'suspended', '', 2, 2048, 10, '["1.1.1.1"]', 'hvm/1000/old', 'v', '/k', '2026-11-16T00:00:00Z', '2026-11-16T00:00:00Z', 'dev', '', 0)`,
+	} {
+		_, err = db.ExecContext(ctx, stmt)
+		require.NoError(t, err)
+	}
+	require.NoError(t, db.Close())
+
+	s, err := Open(path)
+	require.NoError(t, err)
+	defer s.Close()
+	v, err := s.schemaVersion(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, len(migrations), v)
+	assert.Equal(t, 13, v)
+	w, err := s.GetByID(ctx, "abc")
+	require.NoError(t, err)
+	assert.Equal(t, "old", w.Name)
+	assert.False(t, w.Balloon)
+}
+
+// TestSetBalloon checks a created row has no balloon, SetBalloon records
+// one and UpdateSpec leaves the column alone.
+func TestSetBalloon(t *testing.T) {
+	s := open(t)
+	w, err := s.Create(ctx, demo("demo", 1000), nil)
+	require.NoError(t, err)
+	assert.False(t, w.Balloon)
+	got, err := s.GetByID(ctx, w.ID)
+	require.NoError(t, err)
+	assert.False(t, got.Balloon)
+
+	before := got.UpdatedAt
+	require.NoError(t, s.SetBalloon(ctx, w.ID, true))
+	got, err = s.GetByID(ctx, w.ID)
+	require.NoError(t, err)
+	assert.True(t, got.Balloon)
+	assert.True(t, got.UpdatedAt.After(before))
+	assert.ErrorIs(t, s.SetBalloon(ctx, "nope", true), ErrNotFound)
+
+	require.NoError(t, s.UpdateSpec(ctx, w.ID, SpecUpdate{VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10}))
+	got, err = s.GetByID(ctx, w.ID)
+	require.NoError(t, err)
+	assert.True(t, got.Balloon, "UpdateSpec leaves the column")
+}

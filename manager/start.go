@@ -334,6 +334,9 @@ func (m *Manager) boot(ctx context.Context, r run.Runner, w store.Workspace) (la
 	}); err != nil {
 		return true, fmt.Errorf("configure: %w", err)
 	}
+	if err := m.st.SetBalloon(ctx, w.ID, true); err != nil {
+		return true, fmt.Errorf("configure: %w", err)
+	}
 	req, err := m.setupRequest(ctx, w)
 	if err != nil {
 		return true, fmt.Errorf("agent: %w", err)
