@@ -204,12 +204,52 @@ const (
 	showKilled  = "LoadState=loaded\nActiveState=failed\nSubState=failed\nMainPID=0\nExecMainStatus=9\nResult=signal\n"
 )
 
+// fakeMem scripts the host's memory for a fixture. avail and anon are
+// sequences whose last entry repeats; an empty one answers 1 << 20 and 0.
+type fakeMem struct {
+	mu    sync.Mutex
+	total int
+	avail []int // successive HostMemory answers, MiB
+	anon  []int // successive ProcessMemory answers, MiB
+	pids  []int // every pid ProcessMemory was asked about
+}
+
+// host answers Config.HostMemory with total and the next avail entry.
+func (m *fakeMem) host() (int, int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.total, nextAnswer(&m.avail, 1<<20), nil
+}
+
+// process answers Config.ProcessMemory with the next anon entry, recording
+// pid.
+func (m *fakeMem) process(pid int) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.pids = append(m.pids, pid)
+	return nextAnswer(&m.anon, 0), nil
+}
+
+// nextAnswer takes the first entry of *seq, leaving the last one in place
+// so that it repeats, and returns empty when *seq has none.
+func nextAnswer(seq *[]int, empty int) int {
+	if len(*seq) == 0 {
+		return empty
+	}
+	v := (*seq)[0]
+	if len(*seq) > 1 {
+		*seq = (*seq)[1:]
+	}
+	return v
+}
+
 type fixture struct {
 	m      *Manager
 	st     *store.Store
 	r      *seqRunner
 	rec    *fcapitest.Server
 	agent  *guesttest.Server // the guest agent the VsockSocket hook points at
+	mem    *fakeMem          // the host's memory the HostMemory and ProcessMemory hooks answer
 	data   string            // DataDir
 	chroot string            // ChrootBase
 	db     string            // the store's database file
@@ -235,7 +275,7 @@ func newFixtureWithRecorder(t *testing.T, rec *fcapitest.Server) *fixture {
 	require.NoError(t, os.WriteFile(kernel, []byte{0}, 0o644))
 	agent := filepath.Join(t.TempDir(), "hvm-agent")
 	require.NoError(t, os.WriteFile(agent, []byte("AGENT"), 0o700))
-	f := &fixture{st: st, r: &seqRunner{}, rec: rec, data: t.TempDir(), chroot: t.TempDir(), db: db}
+	f := &fixture{st: st, r: &seqRunner{}, rec: rec, mem: &fakeMem{}, data: t.TempDir(), chroot: t.TempDir(), db: db}
 	f.r.output("docker image inspect", `{"User":"","Env":null,"WorkingDir":""}`)
 	f.r.output("docker run --rm --network none --entrypoint cat", "ID=ubuntu\nID_LIKE=debian\n")
 	f.agent = guesttest.Mounting(t, wire.Hello{Protocol: wire.Protocol, Version: "test"})
@@ -252,7 +292,9 @@ func newFixtureWithRecorder(t *testing.T, rec *fcapitest.Server) *fixture {
 		NewRunner:          func(io.Writer) run.Runner { return f.r },
 		APISocket:          func(*vmm.Jail) string { return rec.Socket },
 		// f.agent is read at call time, so withAgent needs no new Manager.
-		VsockSocket: func(*vmm.Jail, int) (string, int) { return f.agent.Socket, os.Getuid() },
+		VsockSocket:   func(*vmm.Jail, int) (string, int) { return f.agent.Socket, os.Getuid() },
+		HostMemory:    f.mem.host,
+		ProcessMemory: f.mem.process,
 	}
 	f.m = New(f.cfg, st)
 	return f

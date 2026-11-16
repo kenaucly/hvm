@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/kenaucly/hvm/api"
+	"github.com/kenaucly/hvm/internal/hostmem"
 	"github.com/kenaucly/hvm/internal/run"
 	"github.com/kenaucly/hvm/network"
 	"github.com/kenaucly/hvm/spec"
@@ -107,6 +108,16 @@ type Config struct {
 	// that, so hvmd need not set it; tests point it at a guesttest.Server
 	// owned by the test's uid.
 	VsockSocket func(j *vmm.Jail, uid int) (path string, owner int)
+	// HostMemory returns the host's total and available memory in MiB. nil
+	// means hostmem.Meminfo of hostmem.MeminfoPath; tests script it so that
+	// no test reads /proc.
+	HostMemory func() (totalMiB, availableMiB int, err error)
+	// ProcessMemory returns the anonymous resident memory of process pid in
+	// MiB. nil means hostmem.RssAnon of hostmem.StatusPath; tests script it.
+	ProcessMemory func(pid int) (anonMiB int, err error)
+	// ReclaimBelowMiB is the host's available memory, in MiB, below which
+	// hvmd squeezes guests; 0 never does.
+	ReclaimBelowMiB int
 }
 
 // Manager runs workspace actions for hvmd.
@@ -132,8 +143,9 @@ type Manager struct {
 }
 
 // New returns a Manager over st, defaulting cfg.ChrootBase to
-// vmm.DefaultChrootBase, cfg.DefaultDNS to spec.DefaultDNS and
-// cfg.VsockSocket to the jail's VsockPath.
+// vmm.DefaultChrootBase, cfg.DefaultDNS to spec.DefaultDNS,
+// cfg.VsockSocket to the jail's VsockPath, cfg.HostMemory to the host's
+// meminfo and cfg.ProcessMemory to the process's status file.
 func New(cfg Config, st *store.Store) *Manager {
 	if cfg.ChrootBase == "" {
 		cfg.ChrootBase = vmm.DefaultChrootBase
@@ -143,6 +155,12 @@ func New(cfg Config, st *store.Store) *Manager {
 	}
 	if cfg.VsockSocket == nil {
 		cfg.VsockSocket = func(j *vmm.Jail, uid int) (string, int) { return j.VsockPath, uid }
+	}
+	if cfg.HostMemory == nil {
+		cfg.HostMemory = func() (int, int, error) { return hostmem.Meminfo(hostmem.MeminfoPath) }
+	}
+	if cfg.ProcessMemory == nil {
+		cfg.ProcessMemory = func(pid int) (int, error) { return hostmem.RssAnon(hostmem.StatusPath(pid)) }
 	}
 	return &Manager{cfg: cfg, st: st, busy: map[string]bool{}, sessions: map[int]int{}}
 }
