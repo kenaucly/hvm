@@ -39,6 +39,19 @@ type Server struct {
 	// The machine's state, kept only by a Server from NewMachine.
 	state      string
 	configured bool
+
+	// The balloon of a Server from NewMachine, see PUT /balloon,
+	// StallBalloon and SetGuestMemory.
+	balloon       bool
+	balloonTarget int
+	stalled       bool
+	stallMiB      int
+	guest         guestMemory
+}
+
+// guestMemory is the guest's memory figures a balloon reports, in MiB.
+type guestMemory struct {
+	totalMiB, freeMiB, availableMiB, cachesMiB int
 }
 
 // answer is a status and body a Server sends in place of its handler's.

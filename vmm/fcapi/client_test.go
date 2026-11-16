@@ -156,3 +156,49 @@ func TestLoadSnapshotBody(t *testing.T) {
 	assert.JSONEq(t, `{"snapshot_path":"/snapshot/vmstate","mem_backend":{"backend_type":"File","backend_path":"/snapshot/memory"},"resume_vm":true,"clock_realtime":true}`, srv.At(0).Body)
 	assert.JSONEq(t, `{"snapshot_path":"/snapshot/vmstate","mem_backend":{"backend_type":"File","backend_path":"/snapshot/memory"},"resume_vm":true}`, srv.At(1).Body)
 }
+
+func TestBalloonCalls(t *testing.T) {
+	srv := fcapitest.NewMachine(t)
+	c := New(srv.Socket)
+	require.NoError(t, c.PutBalloon(ctx, Balloon{DeflateOnOOM: true, StatsPollingIntervalS: 1, FreePageReporting: true}))
+	assert.Equal(t, "PUT /balloon", srv.Last().Line())
+	assert.JSONEq(t, `{"amount_mib":0,"deflate_on_oom":true,"stats_polling_interval_s":1,"free_page_reporting":true}`, srv.Last().Body)
+	assert.True(t, srv.Configured())
+	require.NoError(t, c.Start(ctx))
+	srv.SetGuestMemory(3939, 980, 3627, 2809)
+	require.NoError(t, c.PatchBalloon(ctx, 3115))
+	assert.Equal(t, "PATCH /balloon", srv.Last().Line())
+	assert.JSONEq(t, `{"amount_mib":3115}`, srv.Last().Body)
+	st, err := c.GetBalloonStats(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, BalloonStats{TargetMiB: 3115, ActualMiB: 3115, FreeMemory: 980 << 20,
+		TotalMemory: 3939 << 20, AvailableMemory: 3627 << 20, DiskCaches: 2809 << 20}, st)
+	assert.Equal(t, []int{980, 3939, 3627, 2809}, []int{st.FreeMiB(), st.TotalMiB(), st.AvailableMiB(), st.CachesMiB()})
+	mib, installed := srv.BalloonTarget()
+	assert.Equal(t, 3115, mib)
+	assert.True(t, installed)
+}
+
+func TestBalloonCallsWithoutDevice(t *testing.T) {
+	srv := fcapitest.NewMachine(t)
+	c := New(srv.Socket)
+	require.NoError(t, c.Start(ctx))
+	var apiErr *APIError
+	require.ErrorAs(t, c.PatchBalloon(ctx, 1), &apiErr)
+	assert.Equal(t, 400, apiErr.Status)
+	_, err := c.GetBalloonStats(ctx)
+	require.ErrorAs(t, err, &apiErr)
+	require.ErrorAs(t, c.PutBalloon(ctx, Balloon{}), &apiErr, "no balloon after the start")
+}
+
+func TestMachineBalloonStalls(t *testing.T) {
+	srv := fcapitest.NewMachine(t)
+	c := New(srv.Socket)
+	require.NoError(t, c.PutBalloon(ctx, Balloon{}))
+	require.NoError(t, c.Start(ctx))
+	srv.StallBalloon(1000)
+	require.NoError(t, c.PatchBalloon(ctx, 3115))
+	st, err := c.GetBalloonStats(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, []int{3115, 1000}, []int{st.TargetMiB, st.ActualMiB})
+}

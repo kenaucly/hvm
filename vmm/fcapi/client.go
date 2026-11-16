@@ -1,6 +1,6 @@
 // Package fcapi is a minimal client for the Firecracker API, served over a
 // Unix socket. It hand-writes only the calls HVM needs to configure, start,
-// pause, snapshot, restore and stop a microVM.
+// pause, snapshot, restore and stop a microVM and to size its balloon.
 package fcapi
 
 import (
@@ -75,6 +75,46 @@ type Vsock struct {
 	GuestCID uint32 `json:"guest_cid"`
 	UDSPath  string `json:"uds_path"`
 }
+
+// Balloon is the body of PUT /balloon: the balloon's target size, whether
+// the guest may deflate it when it runs out of memory, how often the device
+// refreshes its statistics, 0 for never, and whether the guest reports the
+// pages it frees to the host.
+type Balloon struct {
+	AmountMiB             int  `json:"amount_mib"`
+	DeflateOnOOM          bool `json:"deflate_on_oom"`
+	StatsPollingIntervalS int  `json:"stats_polling_interval_s"`
+	FreePageReporting     bool `json:"free_page_reporting"`
+}
+
+// balloonUpdate is the body of PATCH /balloon.
+type balloonUpdate struct {
+	AmountMiB int `json:"amount_mib"`
+}
+
+// BalloonStats is the part of GET /balloon/statistics HVM reads: the
+// balloon's target and actual size and the guest's own memory figures, in
+// bytes.
+type BalloonStats struct {
+	TargetMiB       int    `json:"target_mib"`
+	ActualMiB       int    `json:"actual_mib"`
+	FreeMemory      uint64 `json:"free_memory"`
+	TotalMemory     uint64 `json:"total_memory"`
+	AvailableMemory uint64 `json:"available_memory"`
+	DiskCaches      uint64 `json:"disk_caches"`
+}
+
+// FreeMiB returns the guest's free memory in whole MiB.
+func (s BalloonStats) FreeMiB() int { return int(s.FreeMemory >> 20) }
+
+// TotalMiB returns the guest's total memory in whole MiB.
+func (s BalloonStats) TotalMiB() int { return int(s.TotalMemory >> 20) }
+
+// AvailableMiB returns the guest's available memory in whole MiB.
+func (s BalloonStats) AvailableMiB() int { return int(s.AvailableMemory >> 20) }
+
+// CachesMiB returns the guest's disk caches in whole MiB.
+func (s BalloonStats) CachesMiB() int { return int(s.DiskCaches >> 20) }
 
 // InstanceInfo is the body of GET /.
 type InstanceInfo struct {
@@ -165,20 +205,46 @@ func (c *Client) PutVsock(ctx context.Context, v Vsock) error {
 	return c.put(ctx, "/vsock", v)
 }
 
+// PutBalloon attaches a balloon device; Firecracker accepts it only before
+// the microVM starts.
+func (c *Client) PutBalloon(ctx context.Context, b Balloon) error {
+	return c.put(ctx, "/balloon", b)
+}
+
+// PatchBalloon sets the attached balloon's target size.
+func (c *Client) PatchBalloon(ctx context.Context, amountMiB int) error {
+	return c.patch(ctx, "/balloon", balloonUpdate{AmountMiB: amountMiB})
+}
+
+// GetBalloonStats returns the attached balloon's size and the guest's memory
+// figures, as the device last polled them.
+func (c *Client) GetBalloonStats(ctx context.Context) (BalloonStats, error) {
+	var st BalloonStats
+	err := c.get(ctx, "/balloon/statistics", &st)
+	return st, err
+}
+
 // GetInstanceInfo returns the instance's ID, state and Firecracker version.
 func (c *Client) GetInstanceInfo(ctx context.Context) (InstanceInfo, error) {
 	var info InstanceInfo
-	status, resp, err := c.send(ctx, http.MethodGet, "/", nil)
+	err := c.get(ctx, "/", &info)
+	return info, err
+}
+
+// get sends GET path and decodes the JSON answer into v, turning any non-2xx
+// answer into an *APIError.
+func (c *Client) get(ctx context.Context, path string, v any) error {
+	status, resp, err := c.send(ctx, http.MethodGet, path, nil)
 	if err != nil {
-		return info, fmt.Errorf("GET /: %w", err)
+		return fmt.Errorf("GET %s: %w", path, err)
 	}
 	if status < 200 || status > 299 {
-		return info, fmt.Errorf("GET /: %w", newAPIError(status, resp))
+		return fmt.Errorf("GET %s: %w", path, newAPIError(status, resp))
 	}
-	if err := json.Unmarshal(resp, &info); err != nil {
-		return info, fmt.Errorf("GET /: %w", err)
+	if err := json.Unmarshal(resp, v); err != nil {
+		return fmt.Errorf("GET %s: %w", path, err)
 	}
-	return info, nil
+	return nil
 }
 
 type action struct {
