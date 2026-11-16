@@ -8,6 +8,7 @@ import (
 	"github.com/kenaucly/hvm/agent/wire"
 	"github.com/kenaucly/hvm/spec"
 	"github.com/kenaucly/hvm/store"
+	"github.com/kenaucly/hvm/vmm/fcapi"
 )
 
 // ShortenStopTimings sets Stop's default grace and the wait for a killed unit
@@ -99,3 +100,25 @@ func CreateMuFree(m *Manager) bool {
 	m.createMu.Unlock()
 	return true
 }
+
+// ShortenReclaimTimings sets a squeeze's inflation timeout, its poll
+// interval and the rest after a squeeze to inflate, poll and rest until t
+// ends.
+func ShortenReclaimTimings(t testing.TB, inflate, poll, rest time.Duration) {
+	wasInflate, wasPoll, wasRest := reclaimInflateTimeout, reclaimPoll, reclaimRest
+	reclaimInflateTimeout, reclaimPoll, reclaimRest = inflate, poll, rest
+	t.Cleanup(func() { reclaimInflateTimeout, reclaimPoll, reclaimRest = wasInflate, wasPoll, wasRest })
+}
+
+// PlanSqueeze is planSqueeze.
+func PlanSqueeze(memoryMiB, hostMiB int, st fcapi.BalloonStats) (targetMiB, gainMiB int) {
+	return planSqueeze(memoryMiB, hostMiB, st)
+}
+
+// Squeeze is m.squeeze.
+func Squeeze(m *Manager, ctx context.Context, w store.Workspace, wait bool) (freedMiB int, reclaimed bool, err error) {
+	return m.squeeze(ctx, w, wait)
+}
+
+// SettleSqueeze is m.settleSqueeze.
+func (m *Manager) SettleSqueeze(ownerUID int, name string) { m.settleSqueeze(ownerUID, name) }

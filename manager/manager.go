@@ -125,8 +125,12 @@ type Manager struct {
 	cfg Config
 	st  *store.Store
 
-	mu   sync.Mutex
-	busy map[string]bool // "<uid>/<name>" of each workspace an action holds
+	// mu guards busy, squeezes and squeezed, so that an action taking the
+	// lock and a squeeze registering always see each other.
+	mu       sync.Mutex
+	busy     map[string]bool          // "<uid>/<name>" of each workspace an action holds
+	squeezes map[string]*registration // "<uid>/<name>" of each workspace a squeeze runs on
+	squeezed map[string]time.Time     // by workspace id, when its last squeeze that patched the balloon ended
 
 	// createMu serialises each quota check with the write that reserves it:
 	// Create's insert, Rebuild's commit and UpdateSpec, Resize's UpdateSpec,
@@ -162,13 +166,17 @@ func New(cfg Config, st *store.Store) *Manager {
 	if cfg.ProcessMemory == nil {
 		cfg.ProcessMemory = func(pid int) (int, error) { return hostmem.RssAnon(hostmem.StatusPath(pid)) }
 	}
-	return &Manager{cfg: cfg, st: st, busy: map[string]bool{}, sessions: map[int]int{}}
+	return &Manager{
+		cfg: cfg, st: st,
+		busy: map[string]bool{}, squeezes: map[string]*registration{}, squeezed: map[string]time.Time{},
+		sessions: map[int]int{},
+	}
 }
 
 // lock claims ownerUID's workspace name for one action, returning ErrBusy at
 // once if another action holds it. The workspace need not exist.
 func (m *Manager) lock(ownerUID int, name string) (unlock func(), err error) {
-	key := strconv.Itoa(ownerUID) + "/" + name
+	key := workspaceKey(ownerUID, name)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.busy[key] {
@@ -182,10 +190,16 @@ func (m *Manager) lock(ownerUID int, name string) (unlock func(), err error) {
 	}, nil
 }
 
+// workspaceKey is "<uid>/<name>", the key of ownerUID's workspace name in
+// m.busy and m.squeezes.
+func workspaceKey(ownerUID int, name string) string {
+	return strconv.Itoa(ownerUID) + "/" + name
+}
+
 // held reports whether an action holds ownerUID's workspace name, without
 // claiming it.
 func (m *Manager) held(ownerUID int, name string) bool {
-	key := strconv.Itoa(ownerUID) + "/" + name
+	key := workspaceKey(ownerUID, name)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.busy[key]

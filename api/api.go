@@ -249,6 +249,15 @@ type RestoreRequest struct {
 	Label string `json:"label"`
 }
 
+// Reclaim is the answer to a reclaim request: the workspace squeezed, the
+// MiB of host memory its VM gave back, and whether the balloon was inflated
+// at all, false when the guest had nothing to reclaim.
+type Reclaim struct {
+	Name      string `json:"name"`
+	FreedMiB  int    `json:"freed_mib"`
+	Reclaimed bool   `json:"reclaimed"`
+}
+
 // SSHKey is an owner's ssh keypair, as GET /v1/ssh-key returns it.
 type SSHKey struct {
 	Private string `json:"private"` // OpenSSH PEM
