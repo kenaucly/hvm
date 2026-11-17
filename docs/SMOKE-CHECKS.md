@@ -827,3 +827,20 @@ never changes. The README is the user manual.
 110. `hvm stop demo`, then `hvm reclaim demo` fails with
     `hvm: wrong workspace state: workspace is stopped`, exit 1;
     `hvm start demo`.
+111. From the repository root, `export GITHUB_TOKEN=x`, then
+    `hvm create -f examples/ubuntu/hvm.yaml --name demo-2` prints
+    `created demo-2 (<id>)`, and `hvm ls` lists `demo` and `demo-2`;
+    `hvm start demo-2`, then
+    `hvm exec demo-2 -- sh -c 'hostname; echo $HVM_WORKSPACE'` prints
+    `demo-2` twice.
+    `rm -rf /tmp/hvm-name && cp -r examples/ubuntu /tmp/hvm-name && sed -i '/^name:/d' /tmp/hvm-name/hvm.yaml`,
+    then `hvm apply --dry-run -f /tmp/hvm-name/hvm.yaml` fails with
+    `hvm: /tmp/hvm-name/hvm.yaml: name: must match ^[a-z]([a-z0-9-]{0,29}[a-z0-9])?$, got ""`,
+    exit 1, and `hvm apply --dry-run -f /tmp/hvm-name/hvm.yaml --name demo-2`
+    prints `plan for demo-2:` and `  secrets: 1 declared` alone, exit 0:
+    the copy's build context has the digest `demo-2` was built from.
+    `hvm resize -f /tmp/hvm-name/hvm.yaml --name Demo` fails with
+    `hvm: --name: must match ^[a-z]([a-z0-9-]{0,29}[a-z0-9])?$, got "Demo"`,
+    exit 2, as does `hvm apply -f /tmp/hvm-name/hvm.yaml --name ""` with
+    `got ""`. `hvm rm --force demo-2`, after which `hvm ls` lists `demo`
+    alone and `hvm inspect demo` shows it untouched, `running`.

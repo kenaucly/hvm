@@ -165,6 +165,7 @@ after every rebuild.
 | --- | --- |
 | State, address, last error | `hvm ls`; `hvm inspect NAME` (JSON: `state`, `last_error`, `address`, `default_user`, `hooks`, `create_pending`, `data_create_pending`, `env`, `workdir`, `image_env`, `image_workdir`, `context_digest`, `agent_protocol`, and `memory` while it runs) |
 | Changed hvm.yaml, any key | `hvm apply -f hvm.yaml`, or `--dry-run` to see the plan; a dropped `data` needs `--drop-data` |
+| Several workspaces from one hvm.yaml | `hvm apply --name NAME -f hvm.yaml`: NAME replaces the YAML's `name`, on `create`, `apply`, `rebuild`, `resize` and `secrets`; repeat the flag on every later command that reads the YAML, since without it the command acts on the workspace the YAML names; leave `name` out of such a manifest so a forgotten flag fails instead; the workspaces share the secrets file unless `--secrets` names another |
 | Create or start by hand | `hvm create -f hvm.yaml` builds a `stopped` workspace and prints `created NAME (ID)`; `hvm start NAME` boots it and runs the hooks |
 | Did setup finish | `hvm start NAME` exits 0 only when every hook command exited 0; `create_pending: true` in `hvm inspect` means `on_create` has yet to succeed, `data_create_pending: true` that `on_data_create` has; a command still running past `hooks.timeout` fails as `on_create 1/1: timed out after 10m; workspace is running` |
 | Run tests non-interactively | `hvm exec --user dev --workdir /home/dev/app NAME -- pytest -q`, or `hvm exec NAME -- pytest -q` with `workdir: ~/app` in `hvm.yaml` |

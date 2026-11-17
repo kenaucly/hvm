@@ -65,6 +65,7 @@ sources. `examples/almalinux` is the same workspace, `alma`, on
 ```sh
 hvm apply -f hvm.yaml                    # plan and run what the YAML needs: create, stop, rebuild, resize, secrets, start; --dry-run prints the plan
 hvm create -f hvm.yaml                   # build the image and register the workspace; the build streams
+hvm apply --name web-2 -f hvm.yaml       # the name from the flag in place of the YAML's; create, rebuild, resize and secrets take --name too
 hvm rebuild -f hvm.yaml                  # stopped workspace: a fresh build and root disk; the data disk is kept
 hvm rebuild --drop-data -f hvm.yaml      # the same for a YAML that no longer declares data: the data disk is removed
 hvm resize -f hvm.yaml                   # stopped workspace: resources and disk sizes without a build; disks only grow
@@ -118,7 +119,9 @@ silently on interrupt. `hvm exec` exits with the command's own code.
 
 `hvm apply -f hvm.yaml` brings the workspace the YAML names in line with
 the YAML and leaves it running, without you working out which of `create`,
-`stop`, `rebuild`, `resize`, `secrets` and `start` the change takes. It
+`stop`, `rebuild`, `resize`, `secrets` and `start` the change takes.
+With `--name NAME` the plan is for the workspace NAME instead of the one
+the YAML names. It
 resolves the secrets as `hvm create` does, from `hvm.secrets.yaml` or
 `--secrets FILE`, packs the build context, asks hvmd for a plan, prints
 it, then runs its steps through the same requests as the commands of the
@@ -242,7 +245,26 @@ relative to the YAML), `build.dockerfile` (default `Dockerfile.hvm`),
 (the host's default, `1.1.1.1` unless hvmd runs with `--default-dns`),
 `data`, `env`, `workdir`, `hooks` and `secrets`, described below.
 A name is 1 to 31 lower-case letters, digits and `-`, starting with a
-letter, unique per user. The build context is packed on the machine running
+letter, unique per user.
+
+One `hvm.yaml` can make several workspaces: `--name NAME` on `hvm create`,
+`hvm apply`, `hvm rebuild`, `hvm resize` and `hvm secrets` replaces the
+YAML's `name`, which may then be left out of the file. `hvm apply --name
+web-1` and `hvm apply --name web-2` give two workspaces of the same
+Dockerfile, resources, hooks and secrets, each with the given name as its
+hostname and its `HVM_WORKSPACE`, and each planned on its own. They share
+the `hvm.secrets.yaml` beside the YAML unless `--secrets` names another.
+Every later command that reads the YAML needs the flag again: without it
+the command acts on the workspace the YAML names. A manifest meant for
+several workspaces is therefore best written without `name`, where a
+forgotten flag fails as
+`hvm.yaml: name: must match ^[a-z]([a-z0-9-]{0,29}[a-z0-9])?$, got ""`
+instead of rebuilding one of them. A NAME that does not fit, the empty one
+included, as `--name "$N"` with `N` unset gives, is refused as
+`hvm: --name: must match ^[a-z]([a-z0-9-]{0,29}[a-z0-9])?$, got "NAME"`
+with exit 2, before anything is read or sent.
+
+The build context is packed on the machine running
 `hvm` and honours `.dockerignore`. It never includes the `hvm.yaml` that
 `-f` names, nor the secrets files: the one `--secrets FILE` names and the
 `hvm.secrets.yaml` beside that `hvm.yaml`. An edit of the YAML therefore

@@ -31,6 +31,7 @@ checks it cites by number are in `docs/SMOKE-CHECKS.md`.
 | 7g | Data-disk hook `on_data_create`, the image's `ENV` and `WORKDIR` and the `env` and `workdir` keys for hooks, `hvm exec` and login shells, protocol 10, hvmd's `--default-dns` | Done 2026-11-03 |
 | 7h | Consolidation after 7g: `hooks.env` and `hooks.workdir` over protocol 11, a `passphrase` for an `ssh_key` secret decrypted on the laptop, a secrets step that clears a set the YAML dropped, `on_secrets` at a start for a pending delivery, the setup frame measured by hvmd, the 7d and 7g review minors | Done 2026-11-03 |
 | 8a | Memory reclaim: a balloon device with free page reporting on every VM, hvm reclaim, and a squeeze by hvmd when the host runs short | Done 2026-11-17 |
+| 8b | A name given on the command line: --name on create, apply, rebuild, resize and secrets, so one hvm.yaml makes several workspaces | Done 2026-11-17 |
 | 7f | hvm validate, hvm init, presets and a Dockerfile lint; the laptop's agent relayed into hvm exec and hooks; one lock across every hvm apply step | Not started |
 | 5 | Later: egress policies, `devcontainer.json`, prebuilt bases, multi-host | Not started |
 
@@ -1059,6 +1060,35 @@ Deferred to later, the spec's non-goals:
   squeezed or not.
 - A per-workspace setting in `hvm.yaml`, which on a shared host would
   defeat the point.
+
+### 8b: a name given on the command line
+
+Done; spec at
+`docs/superpowers/specs/2026-11-17-phase8b-name-override-design.md`, plan
+at `docs/superpowers/plans/2026-11-17-phase8b-name-override.md`. One
+`hvm.yaml` described one workspace, its name being a key of the file, so
+several workspaces of one Dockerfile took a copy of the YAML each.
+`hvm create`, `hvm apply`, `hvm rebuild`, `hvm resize` and `hvm secrets`,
+`--check` included, now take `--name NAME`, which `spec.LoadAs` puts in
+place of the YAML's `name` before the file is validated, so the file may
+leave it out. The CLI checks NAME against `spec.NamePattern` right after
+the command line parses, before `-f` is resolved, and refuses one that
+does not fit, the empty one included, as
+`hvm: --name: must match ^[a-z]([a-z0-9-]{0,29}[a-z0-9])?$, got "NAME"`
+with exit 2: a flag that is given is never taken as absent, so
+`--name "$N"` with `N` unset does not fall back to the YAML's name. hvmd,
+the agent, `wire.Protocol`, `api` and the store do not change: the
+hostname, `HVM_WORKSPACE` and every printed line come from the row, and
+the `hvm.yaml` is left out of the build context, so the workspaces of one
+manifest plan on their own (smoke check 111).
+
+Deferred to later, the spec's non-goals:
+
+- A `count` or `replicas` key, or one command that makes several
+  workspaces.
+- Values that differ per workspace inside one manifest.
+- hvmd remembering which manifest a workspace came from, so a command
+  without the flag could be refused for a workspace made with it.
 
 ### 7f: validate, init, presets and lint
 
