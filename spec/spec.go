@@ -160,6 +160,13 @@ var (
 // A relative build.context resolves against the directory holding the file;
 // a relative build.dockerfile resolves against the context.
 func Load(path string) (*Workspace, error) {
+	return LoadAs(path, "")
+}
+
+// LoadAs loads the hvm.yaml at path as Load does, with a name that is not
+// empty taking the place of the document's own before the result is
+// validated, so the file may then leave its name out: hvm's --name.
+func LoadAs(path, name string) (*Workspace, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
@@ -184,6 +191,9 @@ func Load(path string) (*Workspace, error) {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 
+	if name != "" {
+		w.Name = name
+	}
 	w.ApplyDefaults()
 	pathErr := w.resolvePaths(filepath.Dir(abs))
 	if err := errors.Join(pathErr, w.Validate()); err != nil {

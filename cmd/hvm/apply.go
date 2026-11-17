@@ -16,7 +16,8 @@ import (
 	"github.com/kenaucly/hvm/spec"
 )
 
-// apply converges the workspace of the hvm.yaml named by -f to it: it
+// apply converges the workspace of the hvm.yaml named by -f, the one
+// --name gives when it is given, to it: it
 // resolves the secrets as create does, asks hvmd for the plan, sending the
 // spec with the secrets' values left out and the build context's digest,
 // prints it and runs its steps in order through the client calls of the
@@ -35,11 +36,11 @@ func apply(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.W
 	dryRun := fs.Bool("dry-run", false, "print the plan and run none of it")
 	dropData := fs.Bool("drop-data", false, "let a rebuild lose the data disk when the YAML no longer declares it")
 	noStart := fs.Bool("no-start", false, "leave the workspace stopped")
-	path, secretsPath, err := parseSpecFlags(fs, args, stderr)
+	path, secretsPath, name, err := parseSpecFlags(fs, args, stderr)
 	if err != nil {
 		return err
 	}
-	ws, err := spec.Load(path)
+	ws, err := spec.LoadAs(path, name)
 	if err != nil {
 		return err
 	}

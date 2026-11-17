@@ -13,7 +13,8 @@ import (
 )
 
 // secretsCmd resolves the secrets of the hvm.yaml named by -f on this
-// machine and stores them with hvmd, which delivers them at once to a
+// machine and stores them with hvmd, for the workspace --name gives when it
+// is given, which delivers them at once to a
 // running workspace, printing the stream's log lines, the on_secrets hook's
 // output, before its own two lines, or before the one line saying the set
 // is unchanged when hvmd found nothing to do. It sends runtimeSecrets of
@@ -22,11 +23,11 @@ import (
 // through a context. --check never reaches here: run hands it to checkCmd
 // before resolving the endpoint.
 func secretsCmd(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.Writer) error {
-	path, secretsPath, _, err := secretsFlags(args, stderr)
+	path, secretsPath, name, _, err := secretsFlags(args, stderr)
 	if err != nil {
 		return err
 	}
-	ws, err := spec.Load(path)
+	ws, err := spec.LoadAs(path, name)
 	if err != nil {
 		return err
 	}
@@ -49,17 +50,19 @@ func secretsCmd(ctx context.Context, ep *endpoint, args []string, stdout, stderr
 // without an endpoint: it parses args as secretsCmd does and, when --check
 // is among them, reports through checkSecrets whether each secret resolves
 // on this machine, reading the environment through getenv. It is not
-// handled without --check, and a command line that does not parse is
-// handled with its error, the usage printed once.
+// handled without --check, and a command line that does not parse, or
+// whose --name checkNameFlag refuses, is handled with its error, the usage
+// printed once for the former. With --check the name is only what lets a
+// YAML without one load.
 func checkCmd(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) (handled bool, err error) {
-	path, secretsPath, check, err := secretsFlags(args, stderr)
+	path, secretsPath, name, check, err := secretsFlags(args, stderr)
 	if err != nil {
 		return true, err
 	}
 	if !check {
 		return false, nil
 	}
-	ws, err := spec.Load(path)
+	ws, err := spec.LoadAs(path, name)
 	if err != nil {
 		return true, err
 	}
@@ -93,13 +96,13 @@ func printSecretsDone(stdout io.Writer, w api.Workspace, unchanged bool) {
 	}
 }
 
-// secretsFlags parses the -f and --secrets flags as parseSpecFlags does, and
-// --check.
-func secretsFlags(args []string, stderr io.Writer) (path, secretsPath string, check bool, err error) {
+// secretsFlags parses the -f, --secrets and --name flags as parseSpecFlags
+// does, and --check.
+func secretsFlags(args []string, stderr io.Writer) (path, secretsPath, name string, check bool, err error) {
 	fs := newFlagSet("secrets", stderr)
 	c := fs.Bool("check", false, "report whether each secret resolves on this machine, without values and without contacting hvmd")
-	path, secretsPath, err = parseSpecFlags(fs, args, stderr)
-	return path, secretsPath, *c, err
+	path, secretsPath, name, err = parseSpecFlags(fs, args, stderr)
+	return path, secretsPath, name, *c, err
 }
 
 // checkSecrets prints to stdout a NAME SOURCE STATUS table of whether each

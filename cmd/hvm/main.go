@@ -30,11 +30,11 @@ const usage = `usage: hvm [--socket PATH | --context NAME] [--owner UID] <comman
        hvm --version
 
 commands:
-  apply [-f hvm.yaml] [--secrets FILE] [--dry-run] [--drop-data] [--no-start]  plan and apply the YAML: create, stop, rebuild, resize, secrets and start as needed; --dry-run prints the plan only
-  create [-f hvm.yaml] [--secrets FILE]  build and register a workspace; secrets come from hvm.secrets.yaml next to it
-  rebuild [-f hvm.yaml] [--secrets FILE] [--drop-data]  rebuild a stopped workspace from a fresh build; its data disk is kept; --drop-data loses the data disk when the YAML no longer declares it
-  resize [-f hvm.yaml]    apply the YAML's resources and disk sizes to a stopped workspace; disks only grow
-  secrets [-f hvm.yaml] [--secrets FILE] [--check]  resolve the YAML's secrets on this machine and store them; a running workspace gets them at once; --check reports whether each resolves and sends nothing
+  apply [-f hvm.yaml] [--name NAME] [--secrets FILE] [--dry-run] [--drop-data] [--no-start]  plan and apply the YAML: create, stop, rebuild, resize, secrets and start as needed; --dry-run prints the plan only
+  create [-f hvm.yaml] [--name NAME] [--secrets FILE]  build and register a workspace; secrets come from hvm.secrets.yaml next to it
+  rebuild [-f hvm.yaml] [--name NAME] [--secrets FILE] [--drop-data]  rebuild a stopped workspace from a fresh build; its data disk is kept; --drop-data loses the data disk when the YAML no longer declares it
+  resize [-f hvm.yaml] [--name NAME]  apply the YAML's resources and disk sizes to a stopped workspace; disks only grow
+  secrets [-f hvm.yaml] [--name NAME] [--secrets FILE] [--check]  resolve the YAML's secrets on this machine and store them; a running workspace gets them at once; --check reports whether each resolves and sends nothing
   ls                      list workspaces
   inspect NAME            show one workspace as JSON
   start NAME              boot a workspace

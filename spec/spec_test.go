@@ -377,3 +377,35 @@ func TestValidateOrderHooksEnvWorkdir(t *testing.T) {
 	assert.EqualError(t, w.Validate(),
 		"hooks.on_start[0]: command is empty\nenv.HOME: name is reserved\nworkdir: must be an absolute path or start with ~/")
 }
+
+func TestLoadAsReplacesName(t *testing.T) {
+	w, err := LoadAs("testdata/minimal/hvm.yaml", "web-2") // the file says name: demo
+	require.NoError(t, err)
+	assert.Equal(t, "web-2", w.Name)
+
+	w, err = LoadAs("testdata/minimal/hvm.yaml", "")
+	require.NoError(t, err)
+	assert.Equal(t, "demo", w.Name)
+
+	_, err = LoadAs("testdata/minimal/hvm.yaml", "Bad")
+	require.ErrorContains(t, err, `name: must match`)
+	require.ErrorContains(t, err, `got "Bad"`)
+}
+
+func TestLoadAsAcceptsMissingName(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hvm.yaml")
+	require.NoError(t, os.WriteFile(path, []byte("resources:\n  vcpus: 1\n"), 0o644))
+	w, err := LoadAs(path, "web-2")
+	require.NoError(t, err)
+	assert.Equal(t, "web-2", w.Name)
+	assert.Equal(t, 1, w.Resources.VCPUs)
+
+	for _, load := range []func() (*Workspace, error){
+		func() (*Workspace, error) { return LoadAs(path, "") },
+		func() (*Workspace, error) { return Load(path) },
+	} {
+		_, err := load()
+		require.ErrorContains(t, err, `name: must match`)
+		require.ErrorContains(t, err, `got ""`)
+	}
+}
