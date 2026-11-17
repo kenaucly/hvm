@@ -33,8 +33,10 @@ const (
 
 // configureTimeout bounds a boot's configure stage, five API calls to a
 // Firecracker that already answered /version, and a resume's snapshot load,
-// as well as a suspend's pause and its resume in place. A VMM that accepts a
-// call and never answers must not hold the workspace lock for good.
+// as well as a suspend's pause and its resume in place, and a squeeze's or
+// an inspect's reads of a VM's memory and a squeeze's patches of its
+// balloon. A VMM that accepts a call and never answers must not hold the
+// workspace lock, a squeeze or a request for good.
 var configureTimeout = 10 * time.Second
 
 // agentReadyTimeout bounds the wait for a booted guest's agent to answer

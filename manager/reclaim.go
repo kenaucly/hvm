@@ -201,23 +201,26 @@ func planSqueeze(memoryMiB, hostMiB int, st fcapi.BalloonStats) (targetMiB, gain
 	return targetMiB, hostMiB - (memoryMiB - targetMiB)
 }
 
-// measure reads w's VM: the main process of its unit, the anonymous resident
-// memory of that process in MiB, and its balloon's statistics, and returns
-// the client of its Firecracker API with the pid, the host figure and the
-// target and gain planSqueeze gives. A unit without a main process fails as
-// "unit has no main process" before any memory is read.
+// measure reads w's VM under one bound of configureTimeout: the main process
+// of its unit, the anonymous resident memory of that process in MiB, and its
+// balloon's statistics, and returns the client of its Firecracker API with
+// the pid, the host figure and the target and gain planSqueeze gives. A unit
+// without a main process fails as "unit has no main process" before any
+// memory is read; a failed read is reported as boundErr gives it.
 func (m *Manager) measure(ctx context.Context, w store.Workspace) (client *fcapi.Client, pid, hostMiB, targetMiB, gainMiB int, err error) {
-	pid, hostMiB, err = m.hostMemory(ctx, w)
+	rctx, cancel := context.WithTimeout(ctx, configureTimeout)
+	defer cancel()
+	pid, hostMiB, err = m.hostMemory(rctx, w)
 	if err != nil {
-		return nil, 0, 0, 0, 0, err
+		return nil, 0, 0, 0, 0, boundErr(ctx, rctx, "read host memory", err)
 	}
 	client, err = m.apiClient(w)
 	if err != nil {
 		return nil, 0, 0, 0, 0, err
 	}
-	st, err := client.GetBalloonStats(ctx)
+	st, err := client.GetBalloonStats(rctx)
 	if err != nil {
-		return nil, 0, 0, 0, 0, err
+		return nil, 0, 0, 0, 0, boundErr(ctx, rctx, "read balloon statistics", err)
 	}
 	targetMiB, gainMiB = planSqueeze(w.MemoryMiB, hostMiB, st)
 	return client, pid, hostMiB, targetMiB, gainMiB, nil
@@ -241,6 +244,20 @@ func (m *Manager) hostMemory(ctx context.Context, w store.Workspace) (pid, hostM
 	return status.MainPID, hostMiB, nil
 }
 
+// boundErr returns the error for a read of what that failed with err under
+// rctx, a bound of configureTimeout on ctx: ctx's own error when ctx ended,
+// a deadline error naming what when the bound ran out first, and err
+// otherwise. The caller calls it before it cancels rctx.
+func boundErr(ctx, rctx context.Context, what string, err error) error {
+	switch {
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case rctx.Err() != nil:
+		return fmt.Errorf("%s: %w", what, rctx.Err())
+	}
+	return err
+}
+
 // apiClient returns the client of the Firecracker API of w's VM.
 func (m *Manager) apiClient(w store.Workspace) (*fcapi.Client, error) {
 	jail, err := vmm.JailFor(m.jailConfig(w))
@@ -253,7 +270,8 @@ func (m *Manager) apiClient(w store.Workspace) (*fcapi.Client, error) {
 // memoryOf reads what the host holds for w's VM: the host figure, whether
 // the VM has a balloon device and, for one with it, the guest's figures from
 // the balloon's statistics. It is nil for a row that is not running, and nil
-// with a warning logged when a figure cannot be read. It only reads: it takes
+// with a warning logged when a figure cannot be read, the reads running out
+// of their bound of configureTimeout included. It only reads: it takes
 // neither the workspace lock nor a squeeze registration and never patches
 // the balloon.
 func (m *Manager) memoryOf(ctx context.Context, w store.Workspace) *api.Memory {
@@ -268,11 +286,14 @@ func (m *Manager) memoryOf(ctx context.Context, w store.Workspace) *api.Memory {
 	return mem
 }
 
-// readMemory reads the figures memoryOf reports for w's VM.
+// readMemory reads the figures memoryOf reports for w's VM under one bound
+// of configureTimeout, a failed read reported as boundErr gives it.
 func (m *Manager) readMemory(ctx context.Context, w store.Workspace) (*api.Memory, error) {
-	_, hostMiB, err := m.hostMemory(ctx, w)
+	rctx, cancel := context.WithTimeout(ctx, configureTimeout)
+	defer cancel()
+	_, hostMiB, err := m.hostMemory(rctx, w)
 	if err != nil {
-		return nil, err
+		return nil, boundErr(ctx, rctx, "read host memory", err)
 	}
 	mem := &api.Memory{HostMiB: hostMiB, Balloon: w.Balloon}
 	if !w.Balloon {
@@ -282,9 +303,9 @@ func (m *Manager) readMemory(ctx context.Context, w store.Workspace) (*api.Memor
 	if err != nil {
 		return nil, err
 	}
-	st, err := client.GetBalloonStats(ctx)
+	st, err := client.GetBalloonStats(rctx)
 	if err != nil {
-		return nil, err
+		return nil, boundErr(ctx, rctx, "read balloon statistics", err)
 	}
 	mem.GuestTotalMiB = api.Int(st.TotalMiB())
 	mem.GuestAvailableMiB = api.Int(st.AvailableMiB())
@@ -304,7 +325,9 @@ func (m *Manager) readMemory(ctx context.Context, w store.Workspace) (*api.Memor
 // another squeeze is registered it waits for that one when wait is set, and
 // fails with ErrBusy otherwise. A failed Firecracker call is returned after
 // the patch back to 0, and so is ctx's error when ctx ends or settleSqueeze
-// cancels the squeeze during the inflation.
+// cancels the squeeze during the inflation; a read or the inflating patch
+// that runs out of its bound of configureTimeout fails with a deadline error
+// naming it.
 func (m *Manager) squeeze(ctx context.Context, w store.Workspace, wait bool) (freedMiB int, reclaimed bool, err error) {
 	ctx, release, err := m.registerSqueeze(ctx, w, wait)
 	if err != nil {
@@ -346,12 +369,19 @@ func (m *Manager) squeeze(ctx context.Context, w store.Workspace, wait bool) (fr
 	return max(0, before-after), true, nil
 }
 
-// inflate patches client's balloon to targetMiB and polls its statistics
-// every reclaimPoll until the balloon reaches the target or
-// reclaimInflateTimeout runs out, which is not an error. It returns ctx's
-// error when ctx ends first, and a failed call's otherwise.
+// inflate patches client's balloon to targetMiB, the patch bounded by
+// configureTimeout, and polls its statistics every reclaimPoll until the
+// balloon reaches the target or reclaimInflateTimeout runs out, which is not
+// an error. It returns ctx's error when ctx ends first, a deadline error when
+// the patch runs out of its bound, and a failed call's otherwise.
 func inflate(ctx context.Context, client *fcapi.Client, targetMiB int) error {
-	if err := client.PatchBalloon(ctx, targetMiB); err != nil {
+	pctx, cancel := context.WithTimeout(ctx, configureTimeout)
+	err := client.PatchBalloon(pctx, targetMiB)
+	if err != nil {
+		err = boundErr(ctx, pctx, "inflate balloon", err)
+	}
+	cancel()
+	if err != nil {
 		return err
 	}
 	waitCtx, cancel := context.WithTimeout(ctx, reclaimInflateTimeout)

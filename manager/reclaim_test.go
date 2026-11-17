@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -82,6 +83,20 @@ func balloonPatches(rec *fcapitest.Server) []string {
 		}
 	}
 	return bodies
+}
+
+// holdBack makes the first later request rec receives whose line is line
+// hold its answer back until t ends; the requests after it are answered.
+func holdBack(t *testing.T, rec *fcapitest.Server, line string) {
+	t.Helper()
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) }) // before rec's own cleanup closes it
+	var held atomic.Bool
+	rec.Hook(line, func() {
+		if held.CompareAndSwap(false, true) {
+			<-release
+		}
+	})
 }
 
 // mustGet returns owner's workspace name through m.List, which reads no
@@ -376,6 +391,42 @@ func TestGetLeavesMemoryOut(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, w.Memory, "unreadable figures leave the object out")
 	assert.Contains(t, logs.String(), `level=WARN msg="read memory" workspace=`+w.ID)
+}
+
+func TestGetBoundsTheMemoryRead(t *testing.T) {
+	f := reclaimFixture(t)
+	ShortenConfigureTimeout(t, 50*time.Millisecond)
+	f.rec.SetGuestMemory(1968, 100, 1800, 1500)
+	f.mem.anon = []int{1700}
+	logs := captureLog(t)
+	holdBack(t, f.rec, "GET /balloon/statistics")
+	w, err := f.m.Get(ctx, 1000, "demo")
+	require.NoError(t, err)
+	assert.Nil(t, w.Memory, "a read that runs out of its bound leaves the object out")
+	assert.Contains(t, logs.String(), `level=WARN msg="read memory" workspace=`+w.ID+` err="read balloon statistics: context deadline exceeded"`)
+}
+
+func TestReclaimBoundsFirecrackerCalls(t *testing.T) {
+	for _, c := range []struct {
+		line, what string
+		patches    []string
+	}{
+		{"GET /balloon/statistics", "read balloon statistics", nil},
+		{"PATCH /balloon", "inflate balloon", []string{`{"amount_mib":1544}`, `{"amount_mib":0}`}},
+	} {
+		t.Run(c.what, func(t *testing.T) {
+			f := reclaimFixture(t)
+			ShortenConfigureTimeout(t, 50*time.Millisecond)
+			f.rec.SetGuestMemory(1968, 100, 1800, 1500)
+			f.mem.anon = []int{1700}
+			holdBack(t, f.rec, c.line)
+			_, err := f.m.Reclaim(ctx, 1000, "demo")
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			assert.EqualError(t, err, c.what+": context deadline exceeded")
+			assert.Equal(t, c.patches, balloonPatches(f.rec))
+			f.m.SettleSqueeze(1000, "demo") // returns: the squeeze left no registration
+		})
+	}
 }
 
 func TestReclaimOnceAboveThreshold(t *testing.T) {
