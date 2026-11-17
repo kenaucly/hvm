@@ -9,7 +9,9 @@
 # The workspace's name: 1 to 31 lower-case letters, digits and -, starting
 # with a letter and not ending with -. Commands take it, as in hvm start alma,
 # and hvm ssh-config names the host alma.default.hvm after it. It is unique
-# per user, not per host.
+# per user, not per host. --name NAME on hvm create, apply, rebuild, resize
+# and secrets gives the name in place of this key, which a file meant for
+# several workspaces leaves out.
 name: alma
 
 # Where the image comes from. A relative context resolves against this file's

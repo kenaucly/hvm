@@ -219,10 +219,71 @@ func TestNameFlagRefused(t *testing.T) {
 		}
 	}
 
-	// The flag is checked before -f is resolved.
+	// The flag is checked before -f is resolved: in a directory without an
+	// hvm.yaml the --name error wins.
 	t.Chdir(t.TempDir())
-	code, out, errb := runName(sock, "resize", "--name", "Bad")
+	for _, cmd := range specCommands {
+		args := append(append([]string{}, cmd...), "--name", "Bad")
+		code, out, errb := runName(sock, args...)
+		assert.Equal(t, 2, code, "%q", args)
+		assert.Equal(t, "hvm: --name: must match "+namePattern+", got \"Bad\"\n", errb, "%q", args)
+		assert.Empty(t, out, "%q", args)
+	}
+}
+
+// hvm secrets refuses a bad --name before it resolves the endpoint, so a
+// context that does not exist does not hide the mistake.
+func TestNameFlagRefusedBeforeContext(t *testing.T) {
+	noSSH(t)
+	getenv, _ := remoteEnv(t, map[string]string{})
+	yaml := writeFileSecretSpec(t)
+	code, out, errb := runHVM(getenv, "--context", "nosuch", "secrets", "-f", yaml, "--name", "Bad")
 	assert.Equal(t, 2, code)
 	assert.Equal(t, "hvm: --name: must match "+namePattern+", got \"Bad\"\n", errb)
 	assert.Empty(t, out)
+}
+
+// The create and rebuild steps of an apply build the workspace --name
+// gives: the spec they send carries it, and the rebuild goes to its route.
+func TestApplyNameFlagBuildSteps(t *testing.T) {
+	path := filepath.Join(writeSecretsSpec(t), "hvm.yaml")
+	for _, tc := range []struct {
+		step api.PlanStep
+		want string
+	}{
+		{api.PlanStep{Op: "create", Reason: "no such workspace"}, "created web-2 (1a2b3c4d5e6f)\n"},
+		{api.PlanStep{Op: "rebuild", Reason: "build context changed"}, "rebuilt web-2 (1a2b3c4d5e6f)\n"},
+	} {
+		var (
+			mu     sync.Mutex
+			builds []buildReq
+		)
+		build := func(w http.ResponseWriter, r *http.Request) {
+			req := readBuildReq(t, r)
+			mu.Lock()
+			builds = append(builds, req)
+			mu.Unlock()
+			io.WriteString(w, "{\"workspace\":{\"name\":\"web-2\",\"id\":\"1a2b3c4d5e6f\"}}\n")
+		}
+		mux := http.NewServeMux()
+		mux.HandleFunc("POST /v1/workspaces/web-2/plan", func(w http.ResponseWriter, r *http.Request) {
+			json.NewEncoder(w).Encode(api.Plan{Steps: []api.PlanStep{tc.step, {Op: "start"}}})
+		})
+		switch tc.step.Op {
+		case "create":
+			mux.HandleFunc("POST /v1/workspaces", build)
+		case "rebuild":
+			mux.HandleFunc("POST /v1/workspaces/web-2/rebuild", build)
+		}
+		mux.HandleFunc("POST /v1/workspaces/web-2/start", func(w http.ResponseWriter, r *http.Request) {
+			io.WriteString(w, "{\"workspace\":{\"name\":\"web-2\",\"state\":\"running\"}}\n")
+		})
+		code, out, errb := runName(stubServer(t, mux), "apply", "-f", path, "--name", "web-2")
+		require.Equal(t, 0, code, "%s: %s", tc.step.Op, errb)
+		require.Len(t, builds, 1, tc.step.Op)
+		assert.Equal(t, "web-2", builds[0].spec.Name, tc.step.Op)
+		assert.Contains(t, out, tc.want, tc.step.Op)
+		assert.True(t, strings.HasSuffix(out, "applied web-2\n"), out)
+		assert.NotContains(t, out, "demo", tc.step.Op)
+	}
 }

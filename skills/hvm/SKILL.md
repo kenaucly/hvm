@@ -82,7 +82,7 @@ iterate with `hvm exec`; after editing `hvm.yaml` or the Dockerfile, run
 ## Files
 
 ```yaml
-# hvm.yaml: every key except name is optional; the values shown are defaults
+# hvm.yaml: every key except name is optional, and name too when --name gives it; the values shown are defaults
 name: demo                    # ^[a-z]([a-z0-9-]{0,29}[a-z0-9])?$, unique per user
 build:
   context: .                  # relative to this file; honours .dockerignore; never holds hvm.secrets.yaml
