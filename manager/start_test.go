@@ -92,6 +92,41 @@ func TestResumeLeavesBalloonColumn(t *testing.T) {
 	assert.False(t, storeRow(t, f, w.ID).Balloon)
 }
 
+// TestResumeResetsBalloon checks a resume patches the balloon of a VM booted
+// with one back to 0 after the snapshot load, sends nothing for a VM without
+// one, and starts all the same when the patch is refused.
+func TestResumeResetsBalloon(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		balloon bool
+		refuse  bool
+		want    []string
+	}{
+		{"with a balloon", true, false, []string{"PUT /snapshot/load", "PATCH /balloon"}},
+		{"without one", false, false, []string{"PUT /snapshot/load"}},
+		{"patch refused", true, true, []string{"PUT /snapshot/load", "PATCH /balloon"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			w := f.suspended(t, 1000, "demo")
+			require.NoError(t, f.st.SetBalloon(ctx, w.ID, tc.balloon))
+			if tc.refuse {
+				f.rec.Refuse("PATCH /balloon", 400, "")
+			}
+			n := len(f.rec.Lines())
+			f.r.show = []string{showActive}
+			got, err := f.m.Start(ctx, 1000, "demo", io.Discard)
+			require.NoError(t, err)
+			assert.Equal(t, "running", got.State)
+			lines := f.rec.Lines()[n:]
+			assert.Equal(t, tc.want, nonGET(lines))
+			if i := slices.Index(lines, "PATCH /balloon"); i >= 0 {
+				assert.JSONEq(t, `{"amount_mib":0}`, f.rec.At(n+i).Body)
+			}
+		})
+	}
+}
+
 func TestStartWaitsForLateAgent(t *testing.T) {
 	f := newFixture(t)
 	ShortenAgentTimeout(t, 3*time.Second)
@@ -739,7 +774,7 @@ func TestStartResumesSuspended(t *testing.T) {
 	assert.Empty(t, got.LastError)
 
 	lines := f.rec.Lines()[n:]
-	assert.Equal(t, []string{"PUT /snapshot/load"}, nonGET(lines), "no configuration call before or after the load")
+	assert.Equal(t, []string{"PUT /snapshot/load", "PATCH /balloon"}, nonGET(lines), "no configuration call before or after the load, only the balloon reset")
 	load := slices.Index(lines, "PUT /snapshot/load")
 	require.GreaterOrEqual(t, load, 0)
 	want := `{"snapshot_path":"/snapshot/vmstate","mem_backend":{"backend_type":"File","backend_path":"/snapshot/memory"},"resume_vm":true}`

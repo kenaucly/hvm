@@ -245,3 +245,52 @@ func TestSettleSqueezeCancelsAndWaits(t *testing.T) {
 	assert.Equal(t, []string{`{"amount_mib":1544}`, `{"amount_mib":0}`}, balloonPatches(f.rec), "released before the settle returns")
 	require.ErrorIs(t, <-done, context.Canceled)
 }
+
+// squeezing starts a Reclaim of demo that stays in its inflation and
+// returns once its first PATCH /balloon was answered.
+func squeezing(t *testing.T, f *fixture) <-chan error {
+	t.Helper()
+	f.rec.SetGuestMemory(1968, 100, 1800, 1500)
+	f.rec.StallBalloon(100)
+	f.mem.anon = []int{1700}
+	patched := make(chan struct{})
+	var once sync.Once
+	f.rec.Hook("PATCH /balloon", func() { once.Do(func() { close(patched) }) })
+	done := make(chan error, 1)
+	go func() { _, err := f.m.Reclaim(ctx, 1000, "demo"); done <- err }()
+	<-patched
+	f.rec.Hook("PATCH /balloon", nil)
+	return done
+}
+
+func TestSuspendSettlesSqueeze(t *testing.T) {
+	f := reclaimFixture(t)
+	done := squeezing(t, f)
+	w := f.suspend(t, f.mustGet(t, 1000, "demo"))
+	assert.Equal(t, "suspended", w.State)
+	require.ErrorIs(t, <-done, context.Canceled)
+	lines := f.rec.Lines()
+	release := slices.Index(lines, "PATCH /vm") - 1
+	for release >= 0 && lines[release] != "PATCH /balloon" {
+		release--
+	}
+	require.GreaterOrEqual(t, release, 0, "the balloon is released before the pause")
+	assert.JSONEq(t, `{"amount_mib":0}`, f.rec.At(release).Body)
+}
+
+func TestTakeSnapshotSettlesSqueeze(t *testing.T) {
+	f := reclaimFixture(t)
+	done := squeezing(t, f)
+	_, err := f.m.TakeSnapshot(ctx, 1000, "demo", "base")
+	require.NoError(t, err)
+	require.ErrorIs(t, <-done, context.Canceled)
+	bodies := balloonPatches(f.rec)
+	assert.Equal(t, `{"amount_mib":0}`, bodies[len(bodies)-1])
+	assert.Less(t, lastIndex(f.rec.Lines(), "PATCH /balloon"), slices.Index(f.rec.Lines(), "PATCH /vm"))
+}
+
+func TestSuspendWithoutSqueezeSendsNoBalloonPatch(t *testing.T) {
+	f := reclaimFixture(t)
+	f.suspend(t, f.mustGet(t, 1000, "demo"))
+	assert.Empty(t, balloonPatches(f.rec))
+}

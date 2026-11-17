@@ -230,7 +230,8 @@ func (m *Manager) reconcile(ctx context.Context, w store.Workspace) {
 }
 
 // adopt records w, whose VM was found running, running with an empty last
-// error and makes sure the network policy admits its owner.
+// error, makes sure the network policy admits its owner and resets its
+// balloon.
 func (m *Manager) adopt(ctx context.Context, r run.Runner, w store.Workspace) {
 	if err := m.st.SetState(ctx, w.ID, store.StateRunning, ""); err != nil {
 		slog.Warn("reconcile workspace: adopt", "workspace", w.ID, "err", err)
@@ -241,6 +242,8 @@ func (m *Manager) adopt(ctx context.Context, r run.Runner, w store.Workspace) {
 	if err := m.allowOwner(ctx, r, w); err != nil {
 		slog.Warn("reconcile workspace: network policy", "workspace", w.ID, "err", err)
 	}
+	// A hvmd that died mid-squeeze left the balloon's target behind.
+	m.resetBalloon(ctx, w)
 	slog.Info("reconcile workspace: adopted running", "workspace", w.ID, "name", w.Name, "owner", w.OwnerUID)
 }
 

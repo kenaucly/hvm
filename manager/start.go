@@ -351,11 +351,11 @@ func (m *Manager) boot(ctx context.Context, r run.Runner, w store.Workspace) (la
 // resume brings suspended w back from its snapshot: launch, then a snapshot
 // load under configureTimeout that resumes the VM, with no configuration
 // call, the snapshot carrying the machine, and with clock_realtime when
-// clockRealtimeSupported, then the agent wait with a Thaw of w's data mount
-// between the probe and the Setup. A successful load spends the snapshot at
-// once: <dir>/snapshot is removed and the row's snapshot columns are cleared,
-// the jail's links keeping the memory file Firecracker maps for the VM's
-// life. A failed load after which the guest may have run, as loadMayHaveRun
+// clockRealtimeSupported, then resetBalloon, then the agent wait with a Thaw
+// of w's data mount between the probe and the Setup. A successful load
+// spends the snapshot at once: <dir>/snapshot is removed and the row's
+// snapshot columns are cleared, the jail's links keeping the memory file
+// Firecracker maps for the VM's life. A failed load after which the guest may have run, as loadMayHaveRun
 // decides, spends it too. It returns the first error prefixed with its stage,
 // whether the unit was launched by then and whether the snapshot was spent,
 // after which the guest may have run and a failure cannot leave w suspended.
@@ -383,6 +383,9 @@ func (m *Manager) resume(ctx context.Context, r run.Runner, w store.Workspace) (
 		}
 		return true, true, err
 	}
+	// A snapshot taken by a hvmd without the settle may hold a squeeze's
+	// target.
+	m.resetBalloon(ctx, w)
 	if err := m.spendSnapshot(ctx, w); err != nil {
 		return true, true, fmt.Errorf("spend snapshot: %w", err)
 	}

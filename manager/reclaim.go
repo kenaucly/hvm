@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/kenaucly/hvm/api"
@@ -225,7 +226,9 @@ func (m *Manager) registerSqueeze(ctx context.Context, w store.Workspace, wait b
 
 // settleSqueeze cancels the squeeze registered for ownerUID's workspace name
 // and returns once it has gone, its balloon patched back to 0; without one
-// it returns at once.
+// it returns at once. The caller must hold the workspace lock for the settle
+// to keep a new squeeze out, since registerSqueeze refuses only while an
+// action holds the workspace.
 func (m *Manager) settleSqueeze(ownerUID int, name string) {
 	m.mu.Lock()
 	reg := m.squeezes[workspaceKey(ownerUID, name)]
@@ -235,4 +238,23 @@ func (m *Manager) settleSqueeze(ownerUID int, name string) {
 	}
 	reg.cancel()
 	<-reg.done
+}
+
+// resetBalloon patches the balloon of w's VM back to 0, waiting at most
+// configureTimeout, for a VM that may have been left with a squeeze's
+// target: one hvmd adopted or one resumed from a snapshot. A row without a
+// balloon device is left alone. A failure is logged and never returned.
+func (m *Manager) resetBalloon(ctx context.Context, w store.Workspace) {
+	if !w.Balloon {
+		return
+	}
+	jail, err := vmm.JailFor(m.jailConfig(w))
+	if err == nil {
+		pctx, cancel := context.WithTimeout(ctx, configureTimeout)
+		err = fcapi.New(m.cfg.APISocket(jail)).PatchBalloon(pctx, 0)
+		cancel()
+	}
+	if err != nil {
+		slog.Warn("reset balloon", "workspace", w.ID, "err", err)
+	}
 }

@@ -96,6 +96,35 @@ func TestReconcileAdoptsRunningVM(t *testing.T) {
 	assert.Equal(t, "GET /", f.rec.Last().Line())
 }
 
+// TestReconcileResetsBalloon checks a new hvmd patches back to 0 the balloon
+// of every running VM it adopts that has one, and adopts it all the same when
+// the patch is refused.
+func TestReconcileResetsBalloon(t *testing.T) {
+	for _, refuse := range []bool{false, true} {
+		f := newFixtureWithRecorder(t, fcapitest.NewRecorderBody(t, 200, instanceRunning))
+		a := f.running(t, 1000, "a")
+		b := f.running(t, 1000, "b")
+		require.NoError(t, f.st.SetBalloon(ctx, b.ID, false))
+		if refuse {
+			f.rec.Refuse("PATCH /balloon", 400, "")
+		}
+		n := len(f.rec.Lines())
+		f.m = New(f.cfg, f.st)
+		f.r.show = []string{showActive}
+		require.NoError(t, f.m.Reconcile(ctx))
+		for _, w := range []api.Workspace{a, b} {
+			assert.Equal(t, store.StateRunning, storeRow(t, f, w.ID).State, "refused %v", refuse)
+		}
+		var bodies []string
+		for i, line := range f.rec.Lines()[n:] {
+			if line == "PATCH /balloon" {
+				bodies = append(bodies, f.rec.At(n+i).Body)
+			}
+		}
+		assert.Equal(t, []string{`{"amount_mib":0}`}, bodies, "refused %v", refuse)
+	}
+}
+
 func TestReconcileAdoptsInterruptedStop(t *testing.T) {
 	f := newFixtureWithRecorder(t, fcapitest.NewRecorderBody(t, 200, instanceRunning))
 	w := f.seed(t, "demo", store.StateStopping)
@@ -459,8 +488,9 @@ func TestReconcileSnapshottingPausedResumes(t *testing.T) {
 	row := storeRow(t, f, w.ID)
 	assert.Equal(t, store.StateRunning, row.State)
 	assert.Empty(t, row.LastError)
-	assert.Equal(t, []string{"GET /", "PATCH /vm"}, f.rec.Lines()[lines:])
-	assert.JSONEq(t, `{"state":"Resumed"}`, f.rec.Last().Body)
+	assert.Equal(t, []string{"GET /", "PATCH /vm", "PATCH /balloon"}, f.rec.Lines()[lines:], "resumed, then the balloon reset")
+	assert.JSONEq(t, `{"state":"Resumed"}`, f.rec.At(lines+1).Body)
+	assert.JSONEq(t, `{"amount_mib":0}`, f.rec.Last().Body)
 	assert.Equal(t, "Running", f.rec.State())
 	assert.Equal(t, []wire.Type{wire.TypeThaw}, f.agent.Requests()[requests:])
 	after := strings.Join(f.r.calls()[calls:], "\n")
@@ -479,7 +509,8 @@ func TestReconcileSnapshottingRunningAdopts(t *testing.T) {
 	row := storeRow(t, f, w.ID)
 	assert.Equal(t, store.StateRunning, row.State, "the pause never happened")
 	assert.Empty(t, row.LastError)
-	assert.Equal(t, []string{"GET /"}, f.rec.Lines()[lines:], "no PATCH")
+	assert.Equal(t, []string{"GET /", "PATCH /balloon"}, f.rec.Lines()[lines:], "no PATCH /vm, only the balloon reset")
+	assert.JSONEq(t, `{"amount_mib":0}`, f.rec.Last().Body)
 	assert.Equal(t, "Running", f.rec.State())
 	assert.Equal(t, []wire.Type{wire.TypeThaw}, f.agent.Requests()[requests:], "the take may have frozen the data mount")
 	after := strings.Join(f.r.calls()[calls:], "\n")

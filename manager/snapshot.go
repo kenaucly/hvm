@@ -35,10 +35,11 @@ import (
 // even if ctx is cancelled.
 //
 // A stopped or suspended workspace is copied as it is on disk, the memory of
-// a suspended one left out, and its row is not changed. A running one is
-// recorded snapshotting, its guest flushes its filesystems and freezes its
-// data mount and its VM is paused for the copy, then resumed and thawed and
-// recorded running again. A failed freeze or pause thaws the guest, leaves
+// a suspended one left out, and its row is not changed. For a running one a
+// squeeze is cancelled and waited for until its balloon is back at 0, then
+// the workspace is recorded snapshotting, its guest flushes its filesystems
+// and freezes its data mount and its VM is paused for the copy, then resumed
+// and thawed and recorded running again. A failed freeze or pause thaws the guest, leaves
 // the workspace running and fails as "freeze: <message>" or "pause: <error>".
 // A failed copy removes the partial snapshot, resumes and thaws a running
 // workspace and fails as "copy: <error>". If the resume or the thaw fails,
@@ -78,6 +79,7 @@ func (m *Manager) TakeSnapshot(ctx context.Context, ownerUID int, name, label st
 
 	var resume func() error
 	if w.State == store.StateRunning {
+		m.settleSqueeze(ownerUID, name)
 		if err := m.st.SetState(ctx, w.ID, store.StateSnapshotting, ""); err != nil {
 			return api.Snapshot{}, errors.Join(err, m.discardSnapshot(ctx, sn))
 		}

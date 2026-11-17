@@ -35,7 +35,9 @@ var snapshotTimeout = func(memoryMiB int) time.Duration {
 // all while the VM was paused, and then the VM was killed and cleaned up.
 // The checks run in this order: a workspace in any other state fails with
 // ErrState; one whose snapshot would take its owner past
-// Quota.SnapshotGiB fails with ErrQuota. In these cases nothing is touched.
+// Quota.SnapshotGiB fails with ErrQuota. In these cases nothing is touched
+// but a squeeze of a running workspace, which is cancelled and waited for
+// until its balloon is back at 0 before the quota is checked.
 // Once the workspace is recorded suspending, the suspend runs to the end
 // even if ctx is cancelled. A failed freeze leaves the workspace running as
 // it was, after a best-effort thaw, and fails as "freeze: <message>". A
@@ -61,6 +63,7 @@ func (m *Manager) Suspend(ctx context.Context, ownerUID int, name string) (api.W
 	if w.State != store.StateRunning {
 		return api.Workspace{}, stateError(w.State)
 	}
+	m.settleSqueeze(ownerUID, name)
 	jc := m.jailConfig(w)
 	jail, err := vmm.JailFor(jc)
 	if err != nil {
