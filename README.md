@@ -1117,7 +1117,8 @@ upgrade that brought the device, or suspended then and resumed since,
 fails with `hvm: wrong workspace state: no balloon device: stop and start demo`,
 and `hvm stop demo` then `hvm start demo` gives it the device. While
 another command holds the workspace, `hvm reclaim` fails with
-`workspace busy: demo`.
+`workspace busy: demo`, and so it does, having let the balloon go, when
+your own `hvm suspend` or `hvm snapshot take` interrupts it.
 
 A squeezed guest still sees all of its memory: the balloon is empty again
 within about a second, and a process that asks for memory while it is
@@ -1141,7 +1142,10 @@ MiB. hvmd's squeeze never makes a command of yours fail as busy:
 `hvm suspend` and `hvm snapshot take` wait the second it takes to let the
 balloon go, and `hvm reclaim` waits for it, then squeezes again.
 `--reclaim-below-mib 0` turns the automatic squeeze off and leaves the
-device, free page reporting and `hvm reclaim` as they are. Quotas do not
+device, free page reporting and `hvm reclaim` as they are. Whatever the
+threshold, every 5 s the loop also retries letting go a balloon that a
+squeeze, hvmd's or yours, failed to let go, until that succeeds or the
+workspace stops, and logs each retry that fails. Quotas do not
 change: `--max-memory-mib` counts every workspace at its full
 `memory_mib`.
 
@@ -1167,7 +1171,9 @@ file cache of that file and which the host drops by itself. `balloon`
 says whether the VM has the device; with it, the `guest_` figures are the
 guest's total, available, cache and free memory as its balloon last
 reported them, the total a little under `memory_mib` since it leaves out
-what the guest kernel keeps for itself. A VM without the device shows
+what the guest kernel keeps for itself. They are left out until the
+guest's first report, about a second after it boots, and for good with a
+guest kernel that lacks the balloon driver. A VM without the device shows
 `host_mib` and `"balloon": false` alone. The object is left out for a
 workspace that is not running and when the figures cannot be read, which
 hvmd logs; `hvm ls` never reads it.

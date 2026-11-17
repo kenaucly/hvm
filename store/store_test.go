@@ -1157,7 +1157,6 @@ func TestMigrationAddsBalloon(t *testing.T) {
 	v, err := s.schemaVersion(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, len(migrations), v)
-	assert.Equal(t, 13, v)
 	w, err := s.GetByID(ctx, "abc")
 	require.NoError(t, err)
 	assert.Equal(t, "old", w.Name)

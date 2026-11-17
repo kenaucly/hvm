@@ -247,7 +247,8 @@ remedy; `hvm inspect NAME` shows `last_error` for a failed start.
   running workspace shows `memory`: `host_mib`, the anonymous resident
   memory of the VM's Firecracker process, `balloon`, and with the device
   `guest_total_mib`, `guest_available_mib`, `guest_cache_mib` and
-  `guest_free_mib` as the guest's balloon last reported them.
+  `guest_free_mib` as the guest's balloon last reported them, left out
+  until its first report.
 - Restarting hvmd leaves running workspaces running; a session open during
   the restart ends with `connection to guest lost`. A host reboot leaves
   workspaces `stopped` or `suspended`; start them again.

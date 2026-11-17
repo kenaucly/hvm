@@ -39,8 +39,9 @@ import (
 // squeeze is cancelled and waited for until its balloon is back at 0, then
 // the workspace is recorded snapshotting, its guest flushes its filesystems
 // and freezes its data mount and its VM is paused for the copy, then resumed
-// and thawed and recorded running again. A failed freeze or pause thaws the guest, leaves
-// the workspace running and fails as "freeze: <message>" or "pause: <error>".
+// and thawed and recorded running again. A failed freeze or pause thaws the
+// guest, leaves the workspace running and fails as "freeze: <message>" or
+// "pause: <error>".
 // A failed copy removes the partial snapshot, resumes and thaws a running
 // workspace and fails as "copy: <error>". If the resume or the thaw fails,
 // the VM is killed and cleaned up, the workspace is recorded stopped with the

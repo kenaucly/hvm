@@ -125,12 +125,13 @@ type Manager struct {
 	cfg Config
 	st  *store.Store
 
-	// mu guards busy, squeezes and squeezed, so that an action taking the
-	// lock and a squeeze registering always see each other.
-	mu       sync.Mutex
-	busy     map[string]bool          // "<uid>/<name>" of each workspace an action holds
-	squeezes map[string]*registration // "<uid>/<name>" of each workspace a squeeze runs on
-	squeezed map[string]time.Time     // by workspace id, when its last squeeze that patched the balloon ended
+	// mu guards busy, squeezes, squeezed and unreleased, so that an action
+	// taking the lock and a squeeze registering always see each other.
+	mu         sync.Mutex
+	busy       map[string]bool          // "<uid>/<name>" of each workspace an action holds
+	squeezes   map[string]*registration // "<uid>/<name>" of each workspace a squeeze runs on
+	squeezed   map[string]time.Time     // by workspace id, when its last squeeze that patched the balloon ended
+	unreleased map[string]time.Time     // by workspace id, when a squeeze's patch back to 0 failed, until a retry succeeds
 
 	// createMu serialises each quota check with the write that reserves it:
 	// Create's insert, Rebuild's commit and UpdateSpec, Resize's UpdateSpec,
@@ -169,7 +170,8 @@ func New(cfg Config, st *store.Store) *Manager {
 	return &Manager{
 		cfg: cfg, st: st,
 		busy: map[string]bool{}, squeezes: map[string]*registration{}, squeezed: map[string]time.Time{},
-		sessions: map[int]int{},
+		unreleased: map[string]time.Time{},
+		sessions:   map[int]int{},
 	}
 }
 

@@ -290,6 +290,96 @@ func TestSqueezeRegistration(t *testing.T) {
 	assert.Len(t, balloonPatches(f.rec), 2)
 }
 
+func TestSqueezeGivesUpOnARowWithoutBalloon(t *testing.T) {
+	f := reclaimFixture(t)
+	f.rec.SetGuestMemory(1968, 100, 1800, 1500)
+	f.mem.anon = []int{1700}
+	w := storeRow(t, f, f.mustGet(t, 1000, "demo").ID)
+	require.NoError(t, f.st.SetBalloon(ctx, w.ID, false)) // after the caller read w
+	before := len(f.rec.Lines())
+	_, _, err := Squeeze(f.m, ctx, w, true)
+	require.ErrorIs(t, err, ErrState)
+	assert.EqualError(t, err, "wrong workspace state: no balloon device: stop and start demo")
+	assert.Len(t, f.rec.Lines(), before, "no firecracker call")
+}
+
+func TestReclaimRecordsAFailedRelease(t *testing.T) {
+	f := reclaimFixture(t) // ReclaimBelowMiB is 0
+	f.rec.SetGuestMemory(1968, 100, 1800, 1500)
+	f.mem.anon = []int{1700}
+	f.rec.Hook("PATCH /balloon", func() { f.rec.Refuse("PATCH /balloon", 400, `{"fault_message":"gone"}`) })
+	_, err := f.m.Reclaim(ctx, 1000, "demo")
+	var apiErr *fcapi.APIError
+	require.ErrorAs(t, err, &apiErr)
+	assert.ErrorContains(t, err, "release balloon: PATCH /balloon: ")
+	assert.Equal(t, []string{`{"amount_mib":1544}`, `{"amount_mib":0}`}, balloonPatches(f.rec))
+	id := f.mustGet(t, 1000, "demo").ID
+	assert.Equal(t, []string{id}, UnreleasedIDs(f.m))
+
+	f.rec.Hook("PATCH /balloon", nil)
+	logs := captureLog(t)
+	ReclaimOnce(f.m, ctx)
+	assert.Equal(t, []string{`{"amount_mib":1544}`, `{"amount_mib":0}`, `{"amount_mib":0}`}, balloonPatches(f.rec), "retried by a loop that is off")
+	assert.Equal(t, []string{id}, UnreleasedIDs(f.m), "a failed retry stays")
+	assert.Contains(t, logs.String(), `level=WARN msg="reclaim memory: release balloon" workspace=`+id+` name=demo`)
+
+	f.rec.Refuse("PATCH /balloon", 0, "")
+	ReclaimOnce(f.m, ctx)
+	assert.Equal(t, []string{`{"amount_mib":1544}`, `{"amount_mib":0}`, `{"amount_mib":0}`, `{"amount_mib":0}`}, balloonPatches(f.rec))
+	assert.Empty(t, UnreleasedIDs(f.m), "released at last")
+}
+
+func TestReclaimOnceDropsAReleaseItNeedNotRetry(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		mark func(t *testing.T, f *fixture, id string) string
+	}{
+		{"gone", func(*testing.T, *fixture, string) string { return "gone" }},
+		{"stopped", func(t *testing.T, f *fixture, id string) string {
+			require.NoError(t, f.st.SetState(ctx, id, store.StateStopped, ""))
+			return id
+		}},
+		{"no balloon", func(t *testing.T, f *fixture, id string) string {
+			require.NoError(t, f.st.SetBalloon(ctx, id, false))
+			return id
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := reclaimFixture(t)
+			MarkUnreleased(f.m, c.mark(t, f, f.mustGet(t, 1000, "demo").ID))
+			before := len(f.rec.Lines())
+			ReclaimOnce(f.m, ctx)
+			assert.Len(t, f.rec.Lines(), before, "no firecracker call")
+			assert.Empty(t, UnreleasedIDs(f.m))
+		})
+	}
+}
+
+func TestReclaimOnceKeepsAReleaseWhileAnActionPausesTheVM(t *testing.T) {
+	f := reclaimFixture(t)
+	id := f.mustGet(t, 1000, "demo").ID
+	MarkUnreleased(f.m, id)
+	require.NoError(t, f.st.SetState(ctx, id, store.StateSnapshotting, ""))
+	before := len(f.rec.Lines())
+	ReclaimOnce(f.m, ctx)
+	assert.Len(t, f.rec.Lines(), before, "no firecracker call to a paused VM")
+	assert.Equal(t, []string{id}, UnreleasedIDs(f.m), "kept for the VM the snapshot resumes")
+	require.NoError(t, f.st.SetState(ctx, id, store.StateRunning, ""))
+	ReclaimOnce(f.m, ctx)
+	assert.Equal(t, []string{`{"amount_mib":0}`}, balloonPatches(f.rec))
+	assert.Empty(t, UnreleasedIDs(f.m))
+}
+
+func TestReclaimOnceRetriesAReleaseWhateverTheHost(t *testing.T) {
+	f, big, small := reclaimPair(t, 1000)
+	f.mem.avail = []int{1000} // not short: nothing to squeeze
+	MarkUnreleased(f.m, f.mustGet(t, 1000, "big").ID)
+	ReclaimOnce(f.m, ctx)
+	assert.Equal(t, []string{`{"amount_mib":0}`}, balloonPatches(big))
+	assert.Empty(t, balloonPatches(small))
+	assert.Empty(t, UnreleasedIDs(f.m))
+}
+
 func TestSettleSqueezeCancelsAndWaits(t *testing.T) {
 	f := reclaimFixture(t)
 	f.rec.SetGuestMemory(1968, 100, 1800, 1500)
@@ -303,7 +393,9 @@ func TestSettleSqueezeCancelsAndWaits(t *testing.T) {
 	<-patched
 	f.m.SettleSqueeze(1000, "demo")
 	assert.Equal(t, []string{`{"amount_mib":1544}`, `{"amount_mib":0}`}, balloonPatches(f.rec), "released before the settle returns")
-	require.ErrorIs(t, <-done, context.Canceled)
+	err := <-done
+	require.ErrorIs(t, err, ErrBusy, "displaced by an action")
+	assert.EqualError(t, err, "workspace busy: demo")
 }
 
 // squeezing starts a Reclaim of demo that stays in its inflation and
@@ -328,7 +420,7 @@ func TestSuspendSettlesSqueeze(t *testing.T) {
 	done := squeezing(t, f)
 	w := f.suspend(t, f.mustGet(t, 1000, "demo"))
 	assert.Equal(t, "suspended", w.State)
-	require.ErrorIs(t, <-done, context.Canceled)
+	require.ErrorIs(t, <-done, ErrBusy)
 	lines := f.rec.Lines()
 	release := slices.Index(lines, "PATCH /vm") - 1
 	for release >= 0 && lines[release] != "PATCH /balloon" {
@@ -343,7 +435,7 @@ func TestTakeSnapshotSettlesSqueeze(t *testing.T) {
 	done := squeezing(t, f)
 	_, err := f.m.TakeSnapshot(ctx, 1000, "demo", "base")
 	require.NoError(t, err)
-	require.ErrorIs(t, <-done, context.Canceled)
+	require.ErrorIs(t, <-done, ErrBusy)
 	bodies := balloonPatches(f.rec)
 	assert.Equal(t, `{"amount_mib":0}`, bodies[len(bodies)-1])
 	assert.Less(t, lastIndex(f.rec.Lines(), "PATCH /balloon"), slices.Index(f.rec.Lines(), "PATCH /vm"))
@@ -384,6 +476,17 @@ func TestInspectShowsMemory(t *testing.T) {
 	list, err := f.m.List(ctx, 1000, false)
 	require.NoError(t, err)
 	assert.Nil(t, list[0].Memory)
+}
+
+func TestInspectBeforeTheGuestReports(t *testing.T) {
+	f := reclaimFixture(t) // the guest has reported no statistics
+	f.mem.anon = []int{1700}
+	w, err := f.m.Inspect(ctx, 1000, "demo")
+	require.NoError(t, err)
+	assert.Equal(t, &api.Memory{HostMiB: 1700, Balloon: true}, w.Memory)
+	b, err := json.Marshal(w.Memory)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"host_mib":1700,"balloon":true}`, string(b))
 }
 
 func TestInspectLeavesMemoryOut(t *testing.T) {
@@ -533,13 +636,65 @@ func TestReclaimOnceSkipsARowThatStopped(t *testing.T) {
 	var once sync.Once
 	big.Hook("GET /balloon/statistics", func() {
 		// The ranking measure: big stops before its squeeze.
-		once.Do(func() { require.NoError(t, f.st.SetState(ctx, bigID, store.StateStopped, "")) })
+		once.Do(func() { assert.NoError(t, f.st.SetState(ctx, bigID, store.StateStopped, "")) })
 	})
 	logs := captureLog(t)
 	ReclaimOnce(f.m, ctx)
 	assert.Empty(t, balloonPatches(big))
 	assert.Equal(t, []string{`{"amount_mib":744}`, `{"amount_mib":0}`}, balloonPatches(small), "the pass goes on")
 	assert.NotContains(t, logs.String(), "level=WARN", logs.String())
+}
+
+func TestReclaimOnceSkipsASettledSqueeze(t *testing.T) {
+	f, big, _ := reclaimPair(t, 1000)
+	big.SetGuestMemory(1968, 100, 1800, 1500)
+	big.StallBalloon(100)
+	f.mem.anonByPid = map[int][]int{101: {1700}, 102: {0}}
+	f.mem.avail = []int{400}
+	settled := make(chan struct{})
+	var once sync.Once
+	big.Hook("PATCH /balloon", func() {
+		// An action settles the squeeze during its inflation.
+		once.Do(func() { go func() { f.m.SettleSqueeze(1000, "big"); close(settled) }() })
+	})
+	logs := captureLog(t)
+	ReclaimOnce(f.m, ctx)
+	<-settled
+	assert.Equal(t, []string{`{"amount_mib":1544}`, `{"amount_mib":0}`}, balloonPatches(big))
+	assert.NotContains(t, logs.String(), "level=WARN", logs.String())
+}
+
+func TestReclaimOnceSkipsARowThatWentDuringItsMeasure(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		act   func(t *testing.T, f *fixture, id string)
+		warns bool
+	}{
+		{"removed", func(t *testing.T, f *fixture, id string) { assert.NoError(t, f.st.Delete(ctx, id)) }, false},
+		{"stopped", func(t *testing.T, f *fixture, id string) {
+			assert.NoError(t, f.st.SetState(ctx, id, store.StateStopped, ""))
+		}, false},
+		{"still running", func(*testing.T, *fixture, string) {}, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f, big, small := reclaimPair(t, 1000)
+			small.SetGuestMemory(1968, 100, 1000, 800)
+			f.mem.anonByPid = map[int][]int{101: {1700}, 102: {1700, 1700, 900}}
+			f.mem.avail = []int{400}
+			bigID := f.mustGet(t, 1000, "big").ID
+			big.Refuse("GET /balloon/statistics", 500, "")
+			var once sync.Once
+			big.Hook("GET /balloon/statistics", func() { once.Do(func() { c.act(t, f, bigID) }) })
+			logs := captureLog(t)
+			ReclaimOnce(f.m, ctx)
+			assert.Equal(t, []string{`{"amount_mib":744}`, `{"amount_mib":0}`}, balloonPatches(small), "the pass goes on")
+			if c.warns {
+				assert.Contains(t, logs.String(), `level=WARN msg="reclaim memory: measure" workspace=`+bigID+` name=big`)
+			} else {
+				assert.NotContains(t, logs.String(), "level=WARN", logs.String())
+			}
+		})
+	}
 }
 
 func TestReclaimOnceForgetsGoneWorkspaces(t *testing.T) {
@@ -572,12 +727,24 @@ func TestReclaimLoopSqueezesUntilCancelled(t *testing.T) {
 }
 
 func TestReclaimLoopOff(t *testing.T) {
-	f := newFixture(t) // ReclaimBelowMiB is 0
+	f := reclaimFixture(t) // ReclaimBelowMiB is 0
+	ShortenReclaimInterval(t, 5*time.Millisecond)
+	f.rec.SetGuestMemory(1968, 100, 1800, 1500)
+	f.mem.anon = []int{1700}
+	f.mem.avail = []int{0} // short, were the loop on
+	id := f.mustGet(t, 1000, "demo").ID
+	lctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
-	go func() { f.m.ReclaimLoop(ctx); close(done) }()
+	go func() { f.m.ReclaimLoop(lctx); close(done) }()
+	for range 2 { // pass after pass, it only retries releases
+		MarkUnreleased(f.m, id)
+		require.Eventually(t, func() bool { return len(UnreleasedIDs(f.m)) == 0 }, 5*time.Second, 5*time.Millisecond)
+	}
+	cancel()
 	select {
 	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("a loop that is off must return at once")
+	case <-time.After(5 * time.Second):
+		t.Fatal("the loop must return once its context ends")
 	}
+	assert.Equal(t, []string{`{"amount_mib":0}`, `{"amount_mib":0}`}, balloonPatches(f.rec), "no squeeze")
 }

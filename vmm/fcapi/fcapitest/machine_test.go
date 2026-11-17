@@ -116,6 +116,8 @@ func TestMachineRefuse(t *testing.T) {
 	require.EqualError(t, c.CreateSnapshot(ctx, create), "PUT /snapshot/create: firecracker API: status 500: disk full")
 	assert.Equal(t, "Paused", m.State())
 	assert.Equal(t, []string{"PUT /actions", "PATCH /vm", "PUT /snapshot/create", "PUT /snapshot/create"}, m.Lines())
+	m.Refuse("PUT /snapshot/create", 0, "")
+	assert.NoError(t, c.CreateSnapshot(ctx, create), "status 0 removes the refusal")
 }
 
 func TestMachineRefuseLeavesStateAlone(t *testing.T) {

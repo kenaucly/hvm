@@ -82,10 +82,15 @@ func (s *Server) BalloonTarget() (mib int, installed bool) {
 
 // Refuse makes every later request whose Line equals line answer status and
 // body instead, leaving the machine's state alone, so a test scripts one
-// failure.
+// failure. A status of 0 removes the refusal, so line is answered as usual
+// again.
 func (s *Server) Refuse(line string, status int, body string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if status == 0 {
+		delete(s.refused, line)
+		return
+	}
 	if s.refused == nil {
 		s.refused = make(map[string]answer)
 	}

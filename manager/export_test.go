@@ -150,3 +150,19 @@ func SqueezedIDs(m *Manager) []string {
 	defer m.mu.Unlock()
 	return slices.Sorted(maps.Keys(m.squeezed))
 }
+
+// MarkUnreleased records the workspace with id as left with its balloon
+// inflated by a squeeze whose patch back to 0 failed.
+func MarkUnreleased(m *Manager, id string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.unreleased[id] = time.Now()
+}
+
+// UnreleasedIDs returns the ids of the workspaces m.unreleased holds,
+// sorted.
+func UnreleasedIDs(m *Manager) []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Sorted(maps.Keys(m.unreleased))
+}

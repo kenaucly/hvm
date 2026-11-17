@@ -31,12 +31,12 @@ const (
 	statusPoll = 200 * time.Millisecond
 )
 
-// configureTimeout bounds a boot's configure stage, five API calls to a
-// Firecracker that already answered /version, and a resume's snapshot load,
-// as well as a suspend's pause and its resume in place, and a squeeze's or
-// an inspect's reads of a VM's memory and a squeeze's patches of its
-// balloon. A VMM that accepts a call and never answers must not hold the
-// workspace lock, a squeeze or a request for good.
+// configureTimeout bounds a boot's configure stage, the configuration calls
+// and the start sent to a Firecracker that already answered /version, and a
+// resume's snapshot load, as well as a suspend's pause and its resume in
+// place, and a squeeze's or an inspect's reads of a VM's memory and every
+// patch of its balloon. A VMM that accepts a call and never answers must not
+// hold the workspace lock, a squeeze or a request for good.
 var configureTimeout = 10 * time.Second
 
 // agentReadyTimeout bounds the wait for a booted guest's agent to answer
@@ -357,10 +357,11 @@ func (m *Manager) boot(ctx context.Context, r run.Runner, w store.Workspace) (la
 // of w's data mount between the probe and the Setup. A successful load
 // spends the snapshot at once: <dir>/snapshot is removed and the row's
 // snapshot columns are cleared, the jail's links keeping the memory file
-// Firecracker maps for the VM's life. A failed load after which the guest may have run, as loadMayHaveRun
-// decides, spends it too. It returns the first error prefixed with its stage,
-// whether the unit was launched by then and whether the snapshot was spent,
-// after which the guest may have run and a failure cannot leave w suspended.
+// Firecracker maps for the VM's life. A failed load after which the guest
+// may have run, as loadMayHaveRun decides, spends it too. It returns the
+// first error prefixed with its stage, whether the unit was launched by then
+// and whether the snapshot was spent, after which the guest may have run and
+// a failure cannot leave w suspended.
 func (m *Manager) resume(ctx context.Context, r run.Runner, w store.Workspace) (launched, spent bool, err error) {
 	jail, _, client, launched, err := m.launch(ctx, r, w, true)
 	if err != nil {

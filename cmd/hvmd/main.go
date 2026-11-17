@@ -241,10 +241,10 @@ func serve(ctx context.Context, c config) error {
 		return err
 	}
 	slog.Info("listening", "socket", c.socket, "version", version, "firecracker", fcVersion)
+	slog.Info("memory reclaim", "below_mib", reclaimBelow)
 	// Watch and ReclaimLoop are joined before the deferred store close: a
 	// reap Watch has begun finishes its cleanup and records the row, and a
 	// squeeze releases its balloon, before the store goes.
-	slog.Info("memory reclaim", "below_mib", reclaimBelow)
 	wctx, stopLoops := context.WithCancel(ctx)
 	var loops sync.WaitGroup
 	loops.Add(2)

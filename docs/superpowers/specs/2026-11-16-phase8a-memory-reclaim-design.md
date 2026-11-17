@@ -209,7 +209,11 @@ Three backstops keep an interrupted squeeze from leaving a guest short.
 that has `balloon` set to 0, since a hvmd that died mid-squeeze left a
 target behind. A resume does the same after the snapshot load. Both are
 best effort and log a failure. `deflate_on_oom` covers the seconds in
-between.
+between. Amended in 8a: a fourth backstop covers a patch back to 0 that
+fails: the squeeze records the workspace, and the loop, which runs whatever
+the threshold, retries the patch at every tick until it succeeds or the row
+is gone, not running or without the device, keeping it while a suspend or
+a snapshot has the VM paused.
 
 The figures above, an eighth and 128 MiB, 64 MiB, 10 s, and the 5 s and
 60 s below, are constants, not flags. They, the expected-gain rule and
@@ -236,7 +240,9 @@ is returned as it is, after the patch back to 0. Amended in 8a: the state
 errors print with their sentinel, as
 `hvm: wrong workspace state: workspace is stopped` and
 `hvm: wrong workspace state: no balloon device: stop and start NAME`,
-and the busy one as `workspace busy: NAME`.
+and the busy one as `workspace busy: NAME`. Amended in 8a: a squeeze
+that the owner's own `hvm suspend` or `hvm snapshot take` cancels fails as
+busy too, `workspace busy: NAME`, after the patch back to 0.
 
 ## Reclaim when the host runs short (`cmd/hvmd`, `manager`)
 
@@ -260,7 +266,10 @@ after it; a failed one logs a warning and the loop goes on. Amended in
 8a: a pass skips without a warning a workspace that stopped or that an
 action took after the pass listed it, and only another failure logs one.
 Amended in 8a: the loop measures each candidate once to rank it, and the
-squeeze measures it again.
+squeeze measures it again. Amended in 8a: the skip holds whenever the
+stop, the removal or the action lands, during the measure or the squeeze
+included: a failed one whose row is by then gone, not running or held is
+skipped without a warning.
 
 The loop limits itself: a squeezed guest has nothing to give until its
 cache has grown by 64 MiB again, and the 60 s rest bounds what a guest
@@ -277,7 +286,10 @@ the device, and when it does the guest's `guest_total_mib`,
 `guest_available_mib`, `guest_cache_mib` and `guest_free_mib` from the
 balloon statistics. It is read for `inspect` only, not for `hvm ls`,
 and left out for a workspace that is not running or when the figures
-cannot be read, which is logged. Amended in 8a: the object is read only
+cannot be read, which is logged. Amended in 8a: the guest's four figures
+are left out while the guest has reported no statistics, before its first
+report and for good with a kernel that lacks the driver. Amended in 8a: the
+object is read only
 when asked for: `hvm inspect` sends `GET /v1/workspaces/{name}?memory=1`,
 which `Manager.Inspect` serves, while the plain route that `hvm ssh`,
 `hvm forward` and `hvm ssh-config` use reads no memory.

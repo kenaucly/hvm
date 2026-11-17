@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"time"
 
@@ -42,8 +43,9 @@ type registration struct {
 // Reclaim squeezes ownerUID's running workspace name and reports the MiB of
 // host memory its VM gave back. It fails with ErrState for a workspace that
 // is not running or whose VM has no balloon device, and with ErrBusy for one
-// an action holds; a squeeze already running on it is waited for, and then
-// Reclaim runs its own.
+// an action holds, or one whose suspend or snapshot cancels the squeeze; a
+// squeeze already running on it is waited for, and then Reclaim runs its
+// own.
 func (m *Manager) Reclaim(ctx context.Context, ownerUID int, name string) (api.Reclaim, error) {
 	w, err := m.runningWorkspace(ctx, ownerUID, name)
 	if err != nil {
@@ -59,13 +61,11 @@ func (m *Manager) Reclaim(ctx context.Context, ownerUID int, name string) (api.R
 	return api.Reclaim{Name: name, FreedMiB: freed, Reclaimed: reclaimed}, nil
 }
 
-// ReclaimLoop runs a reclaim pass every reclaimInterval until ctx is done,
-// squeezing guests while the host's available memory is below
-// Config.ReclaimBelowMiB. It returns at once when ReclaimBelowMiB is 0.
+// ReclaimLoop runs a reclaim pass every reclaimInterval until ctx is done:
+// each retries the patches back to 0 that failed and, unless
+// Config.ReclaimBelowMiB is 0, squeezes guests while the host's available
+// memory is below it.
 func (m *Manager) ReclaimLoop(ctx context.Context) {
-	if m.cfg.ReclaimBelowMiB == 0 {
-		return
-	}
 	tick := time.NewTicker(reclaimInterval)
 	defer tick.Stop()
 	for {
@@ -85,19 +85,26 @@ type reclaimCandidate struct {
 	gainMiB int
 }
 
-// reclaimOnce is one pass of ReclaimLoop. While the host's available memory
-// is below Config.ReclaimBelowMiB it measures every owner's running
-// workspaces that have a balloon device, are held by no action and ended
-// their last squeeze more than reclaimRest ago, and squeezes those whose
-// target and gain reach reclaimMinMiB, largest gain first, reading the
-// host's available memory after each and ending once it is back at or above
-// the threshold. A squeeze that freed memory logs a line; a failed measure or
-// squeeze logs a warning and the pass goes on. A squeeze refused with ErrBusy
-// or ErrState, a row held or stopped since the list, is skipped without a
-// word, and ctx ending ends the pass. The pass also forgets the squeezes of
-// workspaces that are gone.
+// reclaimOnce is one pass of ReclaimLoop. It first retries the releases
+// that failed, as retryReleases does, and does nothing more when
+// Config.ReclaimBelowMiB is 0. While the host's available memory is below
+// it, it measures every owner's running workspaces that have a balloon
+// device, are held by no action and ended their last squeeze more than
+// reclaimRest ago, and squeezes those whose target and gain reach
+// reclaimMinMiB, largest gain first, reading the host's available memory
+// after each and ending once it is back at or above the threshold. A
+// squeeze that freed memory logs a line; a failed measure or squeeze logs a
+// warning and the pass goes on. A squeeze refused with ErrBusy or ErrState,
+// a row held or stopped since the list or a squeeze an action displaced,
+// and a failed measure or squeeze of a row that is gone, stopped or held
+// once it failed, are skipped without a word, and ctx ending ends the pass.
+// The pass also forgets the squeezes of workspaces that are gone.
 func (m *Manager) reclaimOnce(ctx context.Context) {
+	m.retryReleases(ctx)
 	below := m.cfg.ReclaimBelowMiB
+	if below == 0 {
+		return
+	}
 	_, avail, err := m.cfg.HostMemory()
 	if err != nil {
 		slog.Warn("reclaim memory: read host memory", "err", err)
@@ -122,16 +129,18 @@ func (m *Manager) reclaimOnce(ctx context.Context) {
 		if w.State != store.StateRunning || !w.Balloon || m.held(w.OwnerUID, w.Name) || m.resting(w.ID) {
 			continue
 		}
-		_, _, _, target, gain, err := m.measure(ctx, w)
+		ms, err := m.measure(ctx, w)
 		if err != nil {
 			if ctx.Err() != nil {
 				return
 			}
-			slog.Warn("reclaim memory: measure", "workspace", w.ID, "name", w.Name, "err", err)
+			if !m.noLongerCandidate(ctx, w) {
+				slog.Warn("reclaim memory: measure", "workspace", w.ID, "name", w.Name, "err", err)
+			}
 			continue
 		}
-		if target >= reclaimMinMiB && gain >= reclaimMinMiB {
-			queue = append(queue, reclaimCandidate{w: w, gainMiB: gain})
+		if ms.targetMiB >= reclaimMinMiB && ms.gainMiB >= reclaimMinMiB {
+			queue = append(queue, reclaimCandidate{w: w, gainMiB: ms.gainMiB})
 		}
 	}
 	slices.SortStableFunc(queue, func(a, b reclaimCandidate) int { return cmp.Compare(b.gainMiB, a.gainMiB) })
@@ -143,6 +152,9 @@ func (m *Manager) reclaimOnce(ctx context.Context) {
 		case errors.Is(err, ErrBusy), errors.Is(err, ErrState):
 			continue // no longer a candidate
 		case err != nil:
+			if m.noLongerCandidate(ctx, c.w) {
+				continue
+			}
 			slog.Warn("reclaim memory: squeeze", "workspace", c.w.ID, "name", c.w.Name, "err", err)
 		}
 		_, avail, herr := m.cfg.HostMemory()
@@ -156,6 +168,63 @@ func (m *Manager) reclaimOnce(ctx context.Context) {
 		if avail >= below {
 			return
 		}
+	}
+}
+
+// noLongerCandidate reports whether w, re-read after a failed measure or
+// squeeze, is no longer a workspace the pass would squeeze: its row is gone
+// or not running, or an action holds it. A failed re-read reports false, so
+// that the pass warns about the first failure.
+func (m *Manager) noLongerCandidate(ctx context.Context, w store.Workspace) bool {
+	cur, err := m.st.GetByID(ctx, w.ID)
+	if errors.Is(err, store.ErrNotFound) {
+		return true
+	}
+	if err != nil {
+		return false
+	}
+	return cur.State != store.StateRunning || m.held(cur.OwnerUID, cur.Name)
+}
+
+// retryReleases patches back to 0, each patch bounded by configureTimeout,
+// the balloon of every workspace in m.unreleased, whose squeeze failed to
+// release it. It takes no squeeze registration, since a patch to 0 is safe
+// beside anything. A workspace leaves the set once its patch succeeds, or
+// with no call at all once its row is gone, is not running or has no
+// balloon device. A failed retry logs a warning and stays for the next pass,
+// and so, with no call, does a workspace whose VM a suspend or a snapshot
+// has paused, since either may resume the VM as it is.
+func (m *Manager) retryReleases(ctx context.Context) {
+	m.mu.Lock()
+	pending := maps.Clone(m.unreleased)
+	m.mu.Unlock()
+	for _, id := range slices.Sorted(maps.Keys(pending)) {
+		if ctx.Err() != nil {
+			return
+		}
+		w, err := m.st.GetByID(ctx, id)
+		switch {
+		case errors.Is(err, store.ErrNotFound), err == nil && !w.Balloon:
+		case err != nil:
+			if ctx.Err() == nil {
+				slog.Warn("reclaim memory: release balloon", "workspace", id, "err", err)
+			}
+			continue
+		case w.State == store.StateSuspending, w.State == store.StateSnapshotting:
+			continue // paused: the VM may run again as it is
+		case w.State == store.StateRunning:
+			if err := m.patchBalloonZero(ctx, w); err != nil {
+				if ctx.Err() == nil {
+					slog.Warn("reclaim memory: release balloon", "workspace", id, "name", w.Name, "err", err)
+				}
+				continue
+			}
+		}
+		m.mu.Lock()
+		if m.unreleased[id].Equal(pending[id]) { // not failed again since
+			delete(m.unreleased, id)
+		}
+		m.mu.Unlock()
 	}
 }
 
@@ -201,29 +270,39 @@ func planSqueeze(memoryMiB, hostMiB int, st fcapi.BalloonStats) (targetMiB, gain
 	return targetMiB, hostMiB - (memoryMiB - targetMiB)
 }
 
+// measurement is what measure read of a VM: the client of its Firecracker
+// API, the main process of its unit, that process's anonymous resident
+// memory in MiB, and the target and gain planSqueeze gives.
+type measurement struct {
+	client             *fcapi.Client
+	pid                int
+	hostMiB            int
+	targetMiB, gainMiB int
+}
+
 // measure reads w's VM under one bound of configureTimeout: the main process
 // of its unit, the anonymous resident memory of that process in MiB, and its
-// balloon's statistics, and returns the client of its Firecracker API with
-// the pid, the host figure and the target and gain planSqueeze gives. A unit
-// without a main process fails as "unit has no main process" before any
-// memory is read; a failed read is reported as boundErr gives it.
-func (m *Manager) measure(ctx context.Context, w store.Workspace) (client *fcapi.Client, pid, hostMiB, targetMiB, gainMiB int, err error) {
+// balloon's statistics. A unit without a main process fails as "unit has no
+// main process" before any memory is read; a failed read is reported as
+// boundErr gives it.
+func (m *Manager) measure(ctx context.Context, w store.Workspace) (measurement, error) {
 	rctx, cancel := context.WithTimeout(ctx, configureTimeout)
 	defer cancel()
-	pid, hostMiB, err = m.hostMemory(rctx, w)
+	pid, hostMiB, err := m.hostMemory(rctx, w)
 	if err != nil {
-		return nil, 0, 0, 0, 0, boundErr(ctx, rctx, "read host memory", err)
+		return measurement{}, boundErr(ctx, rctx, "read host memory", err)
 	}
-	client, err = m.apiClient(w)
+	client, err := m.apiClient(w)
 	if err != nil {
-		return nil, 0, 0, 0, 0, err
+		return measurement{}, err
 	}
 	st, err := client.GetBalloonStats(rctx)
 	if err != nil {
-		return nil, 0, 0, 0, 0, boundErr(ctx, rctx, "read balloon statistics", err)
+		return measurement{}, boundErr(ctx, rctx, "read balloon statistics", err)
 	}
-	targetMiB, gainMiB = planSqueeze(w.MemoryMiB, hostMiB, st)
-	return client, pid, hostMiB, targetMiB, gainMiB, nil
+	ms := measurement{client: client, pid: pid, hostMiB: hostMiB}
+	ms.targetMiB, ms.gainMiB = planSqueeze(w.MemoryMiB, hostMiB, st)
+	return ms, nil
 }
 
 // hostMemory returns the main process of w's unit and that process's
@@ -268,12 +347,12 @@ func (m *Manager) apiClient(w store.Workspace) (*fcapi.Client, error) {
 }
 
 // memoryOf reads what the host holds for w's VM: the host figure, whether
-// the VM has a balloon device and, for one with it, the guest's figures from
-// the balloon's statistics. It is nil for a row that is not running, and nil
-// with a warning logged when a figure cannot be read, the reads running out
-// of their bound of configureTimeout included. It only reads: it takes
-// neither the workspace lock nor a squeeze registration and never patches
-// the balloon.
+// the VM has a balloon device and, for one with it whose guest has reported
+// its statistics, the guest's figures from them. It is nil for a row that is
+// not running, and nil with a warning logged when a figure cannot be read,
+// the reads running out of their bound of configureTimeout included. It only
+// reads: it takes neither the workspace lock nor a squeeze registration and
+// never patches the balloon.
 func (m *Manager) memoryOf(ctx context.Context, w store.Workspace) *api.Memory {
 	if w.State != store.StateRunning {
 		return nil
@@ -307,6 +386,9 @@ func (m *Manager) readMemory(ctx context.Context, w store.Workspace) (*api.Memor
 	if err != nil {
 		return nil, boundErr(ctx, rctx, "read balloon statistics", err)
 	}
+	if st.TotalMemory == 0 {
+		return mem, nil // no report yet, or a guest without the driver
+	}
 	mem.GuestTotalMiB = api.Int(st.TotalMiB())
 	mem.GuestAvailableMiB = api.Int(st.AvailableMiB())
 	mem.GuestCacheMiB = api.Int(st.CachesMiB())
@@ -321,52 +403,76 @@ func (m *Manager) readMemory(ctx context.Context, w store.Workspace) (*api.Memor
 // it patched the balloon at all. A target or gain under reclaimMinMiB leaves
 // the balloon alone. It runs without the workspace lock: it registers itself
 // for the workspace instead, failing with ErrBusy while an action holds the
-// workspace, and with ErrState once the row is no longer running; while
-// another squeeze is registered it waits for that one when wait is set, and
-// fails with ErrBusy otherwise. A failed Firecracker call is returned after
-// the patch back to 0, and so is ctx's error when ctx ends or settleSqueeze
-// cancels the squeeze during the inflation; a read or the inflating patch
-// that runs out of its bound of configureTimeout fails with a deadline error
-// naming it.
+// workspace, and with ErrState once the row is no longer running or has no
+// balloon device; while another squeeze is registered it waits for that one
+// when wait is set, and fails with ErrBusy otherwise. A failed Firecracker
+// call is returned after the patch back to 0, and so is ctx's error when ctx
+// ends during the inflation; a squeeze that settleSqueeze cancels, an action
+// displacing it, fails with ErrBusy instead, after the patch back to 0 when
+// it inflated. A read or the inflating patch that runs out of its bound of
+// configureTimeout fails with a deadline error naming it. A failed patch back
+// to 0 is joined to the error and records w in m.unreleased for ReclaimLoop
+// to retry.
 func (m *Manager) squeeze(ctx context.Context, w store.Workspace, wait bool) (freedMiB int, reclaimed bool, err error) {
-	ctx, release, err := m.registerSqueeze(ctx, w, wait)
+	sctx, release, err := m.registerSqueeze(ctx, w, wait)
 	if err != nil {
 		return 0, false, err
 	}
 	defer release()
-	w, err = m.st.GetByID(ctx, w.ID)
+	cur, err := m.st.GetByID(sctx, w.ID)
 	if err != nil {
-		return 0, false, err
+		return 0, false, displaced(ctx, sctx, w.Name, err)
 	}
+	w = cur
 	if w.State != store.StateRunning {
 		return 0, false, stateError(w.State)
 	}
-	client, pid, before, target, gain, err := m.measure(ctx, w)
-	if err != nil {
-		return 0, false, err
+	if !w.Balloon {
+		return 0, false, fmt.Errorf("%w: no balloon device: stop and start %s", ErrState, w.Name)
 	}
-	if target < reclaimMinMiB || gain < reclaimMinMiB {
+	ms, err := m.measure(sctx, w)
+	if err != nil {
+		return 0, false, displaced(ctx, sctx, w.Name, err)
+	}
+	if ms.targetMiB < reclaimMinMiB || ms.gainMiB < reclaimMinMiB {
 		return 0, false, nil
 	}
 
-	err = inflate(ctx, client, target)
-	relCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), configureTimeout)
-	if rerr := client.PatchBalloon(relCtx, 0); rerr != nil {
+	err = displaced(ctx, sctx, w.Name, inflate(sctx, ms.client, ms.targetMiB))
+	relCtx, cancel := context.WithTimeout(context.WithoutCancel(sctx), configureTimeout)
+	rerr := ms.client.PatchBalloon(relCtx, 0)
+	cancel()
+	if rerr != nil {
 		err = errors.Join(err, fmt.Errorf("release balloon: %w", rerr))
 	}
-	cancel()
 	m.mu.Lock()
-	m.squeezed[w.ID] = time.Now()
+	now := time.Now()
+	m.squeezed[w.ID] = now
+	if rerr != nil {
+		m.unreleased[w.ID] = now
+	} else {
+		delete(m.unreleased, w.ID)
+	}
 	m.mu.Unlock()
 	if err != nil {
 		return 0, true, err
 	}
 
-	after, err := m.cfg.ProcessMemory(pid)
+	after, err := m.cfg.ProcessMemory(ms.pid)
 	if err != nil {
 		return 0, true, err
 	}
-	return max(0, before-after), true, nil
+	return max(0, ms.hostMiB-after), true, nil
+}
+
+// displaced returns ErrBusy for the workspace name, as lock words it, when
+// err is not nil because settleSqueeze cancelled sctx, a squeeze's
+// registration, while ctx, its caller's, is still live, and err otherwise.
+func displaced(ctx, sctx context.Context, name string, err error) error {
+	if err != nil && sctx.Err() != nil && ctx.Err() == nil {
+		return fmt.Errorf("%w: %s", ErrBusy, name)
+	}
+	return err
 }
 
 // inflate patches client's balloon to targetMiB, the patch bounded by
@@ -470,13 +576,19 @@ func (m *Manager) resetBalloon(ctx context.Context, w store.Workspace) {
 	if !w.Balloon {
 		return
 	}
-	client, err := m.apiClient(w)
-	if err == nil {
-		pctx, cancel := context.WithTimeout(ctx, configureTimeout)
-		err = client.PatchBalloon(pctx, 0)
-		cancel()
-	}
-	if err != nil {
+	if err := m.patchBalloonZero(ctx, w); err != nil {
 		slog.Warn("reset balloon", "workspace", w.ID, "err", err)
 	}
+}
+
+// patchBalloonZero patches the balloon of w's VM to 0, waiting at most
+// configureTimeout.
+func (m *Manager) patchBalloonZero(ctx context.Context, w store.Workspace) error {
+	client, err := m.apiClient(w)
+	if err != nil {
+		return err
+	}
+	pctx, cancel := context.WithTimeout(ctx, configureTimeout)
+	defer cancel()
+	return client.PatchBalloon(pctx, 0)
 }
