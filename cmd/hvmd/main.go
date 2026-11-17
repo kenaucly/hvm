@@ -16,11 +16,13 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/kenaucly/hvm/api"
 	"github.com/kenaucly/hvm/daemon"
+	"github.com/kenaucly/hvm/internal/hostmem"
 	"github.com/kenaucly/hvm/internal/run"
 	"github.com/kenaucly/hvm/manager"
 	"github.com/kenaucly/hvm/spec"
@@ -48,7 +50,10 @@ type config struct {
 	maxContext   int64
 	quota        manager.Quota
 	defaultDNS   []string
-	showVersion  bool
+	// reclaimBelowMiB is --reclaim-below-mib: -1 for 15% of the host's
+	// memory, 0 for never.
+	reclaimBelowMiB int
+	showVersion     bool
 }
 
 // parseFlags parses hvmd's command line, reporting errors and the usage to
@@ -56,8 +61,9 @@ type config struct {
 // absolute path other than /, a poll interval that is not positive, a
 // context limit below one byte or above 1 TiB and a negative quota,
 // --max-snapshot-gib excepted, whose -1 default stands for the value of
-// --max-disk-gib and which only rejects values below -1, and a --default-dns
-// that is not a comma-separated list of IP addresses. With --version it
+// --max-disk-gib and which only rejects values below -1, a --default-dns
+// that is not a comma-separated list of IP addresses and a
+// --reclaim-below-mib below -1, its unset default. With --version it
 // skips those checks, since hvmd only prints its version and exits.
 func parseFlags(args []string) (config, error) {
 	var c config
@@ -79,6 +85,7 @@ func parseFlags(args []string) (config, error) {
 	fs.IntVar(&c.quota.Sessions, "max-sessions", 32, "exec and connect sessions one user may have open (0: unlimited)")
 	var dns string
 	fs.StringVar(&dns, "default-dns", strings.Join(spec.DefaultDNS, ","), "resolvers of a workspace whose hvm.yaml names none, comma-separated")
+	fs.IntVar(&c.reclaimBelowMiB, "reclaim-below-mib", -1, "squeeze guests' file cache while the host's available memory is below this many MiB (unset: 15% of the host's memory; 0: never)")
 	fs.BoolVar(&c.showVersion, "version", false, "print hvmd's version and exit")
 	if err := fs.Parse(args); err != nil {
 		return config{}, err
@@ -104,6 +111,8 @@ func parseFlags(args []string) (config, error) {
 		err = errors.New("--max-workspaces, --max-vcpus, --max-memory-mib, --max-disk-gib and --max-sessions must not be negative")
 	case dnsErr != nil:
 		err = dnsErr
+	case c.reclaimBelowMiB < -1:
+		err = errors.New("--reclaim-below-mib must be at least -1")
 	case c.quota.SnapshotGiB < -1:
 		err = errors.New("--max-snapshot-gib must be at least -1")
 	case c.quota.SnapshotGiB == -1:
@@ -128,6 +137,16 @@ func parseDNS(s string) ([]string, error) {
 		}
 	}
 	return items, nil
+}
+
+// reclaimThreshold is the host's available memory, in MiB, below which hvmd
+// squeezes guests: 15% of hostTotalMiB when flag, --reclaim-below-mib, is
+// -1, and flag otherwise.
+func reclaimThreshold(flag, hostTotalMiB int) int {
+	if flag == -1 {
+		return hostTotalMiB * 15 / 100
+	}
+	return flag
 }
 
 func main() {
@@ -183,6 +202,13 @@ func serve(ctx context.Context, c config) error {
 	}
 	fcVersion, _, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
 	fcVersion = strings.TrimSpace(fcVersion)
+	hostTotalMiB := 0
+	if c.reclaimBelowMiB == -1 {
+		if hostTotalMiB, _, err = hostmem.Meminfo(hostmem.MeminfoPath); err != nil {
+			return fmt.Errorf("read host memory: %w", err)
+		}
+	}
+	reclaimBelow := reclaimThreshold(c.reclaimBelowMiB, hostTotalMiB)
 
 	st, err := store.Open(filepath.Join(c.dataDir, "hvm.db"))
 	if err != nil {
@@ -203,6 +229,7 @@ func serve(ctx context.Context, c config) error {
 		DefaultDNS:         c.defaultDNS,
 		NewRunner:          func(w io.Writer) run.Runner { return run.Exec{Stdout: w, Stderr: w} },
 		APISocket:          func(j *vmm.Jail) string { return j.SocketPath },
+		ReclaimBelowMiB:    reclaimBelow,
 	}, st)
 	if err := m.Reconcile(ctx); err != nil {
 		return fmt.Errorf("reconcile: %w", err)
@@ -214,13 +241,20 @@ func serve(ctx context.Context, c config) error {
 		return err
 	}
 	slog.Info("listening", "socket", c.socket, "version", version, "firecracker", fcVersion)
-	// Watch is joined before the deferred store close: a reap it has begun
-	// finishes its cleanup and records the row before the store goes.
-	wctx, stopWatch := context.WithCancel(ctx)
-	watched := make(chan struct{})
+	// Watch and ReclaimLoop are joined before the deferred store close: a
+	// reap Watch has begun finishes its cleanup and records the row, and a
+	// squeeze releases its balloon, before the store goes.
+	slog.Info("memory reclaim", "below_mib", reclaimBelow)
+	wctx, stopLoops := context.WithCancel(ctx)
+	var loops sync.WaitGroup
+	loops.Add(2)
 	go func() {
-		defer close(watched)
+		defer loops.Done()
 		m.Watch(wctx)
+	}()
+	go func() {
+		defer loops.Done()
+		m.ReclaimLoop(wctx)
 	}()
 	srv := daemon.New(m, daemon.Config{
 		Version: api.VersionInfo{HVMD: version, Firecracker: fcVersion, Kernel: c.kernel},
@@ -230,8 +264,8 @@ func serve(ctx context.Context, c config) error {
 		slog.Warn("notify systemd", "err", err)
 	}
 	err = srv.Serve(ctx, ln)
-	stopWatch()
-	<-watched
+	stopLoops()
+	loops.Wait()
 	return err
 }
 

@@ -41,6 +41,8 @@ var ctx = context.Background()
 // A "truncate -s" call that succeeds resizes its file, as the real one does,
 // and an "mkfs.ext4" or "resize2fs" call that succeeds leaves a superblock
 // describing a filesystem as large as its file.
+// A "systemctl show" call for a unit that units has an entry for answers
+// that entry instead of taking from the script.
 // A Run call is passed to onRun, when set, before it is recorded; onRun runs
 // under the runner's lock and must not call the runner. All methods are
 // goroutine-safe.
@@ -48,6 +50,7 @@ type seqRunner struct {
 	mu        sync.Mutex
 	fake      run.Fake
 	show      []string
+	units     map[string]string // "systemctl show" output by unit, ahead of show
 	afterKill string
 	tree      string
 	onRun     func(ctx context.Context, call string)
@@ -88,7 +91,15 @@ func (r *seqRunner) Output(ctx context.Context, name string, args ...string) ([]
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	out, err := r.fake.Output(ctx, name, args...)
-	if err != nil || !strings.HasPrefix(joinCall(name, args), "systemctl show") || len(r.show) == 0 {
+	if err != nil || !strings.HasPrefix(joinCall(name, args), "systemctl show") {
+		return out, err
+	}
+	if len(args) > 0 {
+		if unit, ok := r.units[args[len(args)-1]]; ok {
+			return []byte(unit), nil
+		}
+	}
+	if len(r.show) == 0 {
 		return out, err
 	}
 	next := r.show[0]
@@ -133,6 +144,16 @@ func (r *seqRunner) output(prefix, value string) {
 		r.fake.Outputs = map[string]string{}
 	}
 	r.fake.Outputs[prefix] = value
+}
+
+// showUnit makes every later "systemctl show" call for unit answer out.
+func (r *seqRunner) showUnit(unit, out string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.units == nil {
+		r.units = map[string]string{}
+	}
+	r.units[unit] = out
 }
 
 // linkTree recreates the tree at src under dst, directories with their
@@ -204,14 +225,16 @@ const (
 	showKilled  = "LoadState=loaded\nActiveState=failed\nSubState=failed\nMainPID=0\nExecMainStatus=9\nResult=signal\n"
 )
 
-// fakeMem scripts the host's memory for a fixture. avail and anon are
-// sequences whose last entry repeats; an empty one answers 1 << 20 and 0.
+// fakeMem scripts the host's memory for a fixture. avail, anon and each
+// entry of anonByPid are sequences whose last entry repeats; an empty one
+// answers 1 << 20 and 0.
 type fakeMem struct {
-	mu    sync.Mutex
-	total int
-	avail []int // successive HostMemory answers, MiB
-	anon  []int // successive ProcessMemory answers, MiB
-	pids  []int // every pid ProcessMemory was asked about
+	mu        sync.Mutex
+	total     int
+	avail     []int         // successive HostMemory answers, MiB
+	anon      []int         // successive ProcessMemory answers, MiB
+	anonByPid map[int][]int // successive ProcessMemory answers for a pid, ahead of anon
+	pids      []int         // every pid ProcessMemory was asked about
 }
 
 // host answers Config.HostMemory with total and the next avail entry.
@@ -221,12 +244,17 @@ func (m *fakeMem) host() (int, int, error) {
 	return m.total, nextAnswer(&m.avail, 1<<20), nil
 }
 
-// process answers Config.ProcessMemory with the next anon entry, recording
-// pid.
+// process answers Config.ProcessMemory with the next anonByPid entry for
+// pid when it has one, else the next anon entry, recording pid.
 func (m *fakeMem) process(pid int) (int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.pids = append(m.pids, pid)
+	if seq, ok := m.anonByPid[pid]; ok {
+		v := nextAnswer(&seq, 0)
+		m.anonByPid[pid] = seq
+		return v, nil
+	}
 	return nextAnswer(&m.anon, 0), nil
 }
 

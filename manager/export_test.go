@@ -2,6 +2,8 @@ package manager
 
 import (
 	"context"
+	"maps"
+	"slices"
 	"testing"
 	"time"
 
@@ -122,3 +124,28 @@ func Squeeze(m *Manager, ctx context.Context, w store.Workspace, wait bool) (fre
 
 // SettleSqueeze is m.settleSqueeze.
 func (m *Manager) SettleSqueeze(ownerUID int, name string) { m.settleSqueeze(ownerUID, name) }
+
+// ReclaimOnce is m.reclaimOnce.
+func ReclaimOnce(m *Manager, ctx context.Context) { m.reclaimOnce(ctx) }
+
+// ShortenReclaimInterval sets the interval between ReclaimLoop's passes to
+// d until t ends.
+func ShortenReclaimInterval(t testing.TB, d time.Duration) {
+	was := reclaimInterval
+	reclaimInterval = d
+	t.Cleanup(func() { reclaimInterval = was })
+}
+
+// MarkSqueezed records a squeeze of the workspace with id as ended now.
+func MarkSqueezed(m *Manager, id string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.squeezed[id] = time.Now()
+}
+
+// SqueezedIDs returns the ids of the workspaces m.squeezed holds, sorted.
+func SqueezedIDs(m *Manager) []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Sorted(maps.Keys(m.squeezed))
+}

@@ -25,6 +25,7 @@ func TestParseFlagsDefaults(t *testing.T) {
 	assert.Equal(t, 0, c.quota.SnapshotGiB, "no snapshot limit by default")
 	assert.Equal(t, "/opt/hvm/bin/hvm-agent", c.agent)
 	assert.Equal(t, []string{"1.1.1.1"}, c.defaultDNS)
+	assert.Equal(t, -1, c.reclaimBelowMiB, "unset: 15% of the host's memory")
 	c, err = parseFlags([]string{"--poll-interval", "500ms", "--max-context", "1024",
 		"--max-workspaces", "3", "--max-vcpus", "8", "--max-memory-mib", "8192", "--max-disk-gib", "100",
 		"--max-sessions", "4", "--agent", "/x"})
@@ -49,6 +50,7 @@ func TestParseFlagsRejects(t *testing.T) {
 		{"--max-disk-gib", "-1"},
 		{"--max-sessions", "-1"},
 		{"--max-snapshot-gib", "-2"},
+		{"--reclaim-below-mib", "-2"},
 		{"--no-such-flag"},
 		{"extra"},
 	} {
@@ -102,6 +104,25 @@ func TestMaxSnapshotGibFollowsDisk(t *testing.T) {
 		require.NoError(t, err, "%q", tc.args)
 		assert.Equal(t, tc.want, c.quota.SnapshotGiB, "%q", tc.args)
 	}
+}
+
+func TestParseFlagsReclaimBelow(t *testing.T) {
+	for _, tc := range []struct {
+		arg  string
+		want int
+	}{{"0", 0}, {"2048", 2048}, {"-1", -1}} {
+		c, err := parseFlags([]string{"--reclaim-below-mib", tc.arg})
+		require.NoError(t, err, tc.arg)
+		assert.Equal(t, tc.want, c.reclaimBelowMiB, tc.arg)
+	}
+	_, err := parseFlags([]string{"--reclaim-below-mib", "-2"})
+	assert.EqualError(t, err, "--reclaim-below-mib must be at least -1")
+}
+
+func TestReclaimThreshold(t *testing.T) {
+	assert.Equal(t, 1030, reclaimThreshold(-1, 6867), "15% of the host's memory")
+	assert.Equal(t, 0, reclaimThreshold(0, 6867), "never")
+	assert.Equal(t, 2048, reclaimThreshold(2048, 6867))
 }
 
 func TestParseFlagsAcceptsLargestContext(t *testing.T) {

@@ -1,10 +1,12 @@
 package manager
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/kenaucly/hvm/api"
@@ -16,12 +18,14 @@ import (
 
 // reclaimInflateTimeout bounds the wait for a squeeze's balloon to reach its
 // target, reclaimPoll is how often the wait reads the balloon's statistics,
-// and reclaimRest is how long a squeezed workspace is left alone by hvmd's
-// own squeezes.
+// reclaimRest is how long a squeezed workspace is left alone by hvmd's own
+// squeezes, and reclaimInterval is how often ReclaimLoop reads the host's
+// available memory.
 var (
 	reclaimInflateTimeout = 10 * time.Second
 	reclaimPoll           = 200 * time.Millisecond
 	reclaimRest           = 60 * time.Second
+	reclaimInterval       = 5 * time.Second
 )
 
 // reclaimMinMiB is the least target and expected gain, in MiB, worth a
@@ -53,6 +57,131 @@ func (m *Manager) Reclaim(ctx context.Context, ownerUID int, name string) (api.R
 		return api.Reclaim{}, err
 	}
 	return api.Reclaim{Name: name, FreedMiB: freed, Reclaimed: reclaimed}, nil
+}
+
+// ReclaimLoop runs a reclaim pass every reclaimInterval until ctx is done,
+// squeezing guests while the host's available memory is below
+// Config.ReclaimBelowMiB. It returns at once when ReclaimBelowMiB is 0.
+func (m *Manager) ReclaimLoop(ctx context.Context) {
+	if m.cfg.ReclaimBelowMiB == 0 {
+		return
+	}
+	tick := time.NewTicker(reclaimInterval)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+		m.reclaimOnce(ctx)
+	}
+}
+
+// reclaimCandidate is a workspace a reclaim pass may squeeze and the MiB the
+// host is expected to get back from it.
+type reclaimCandidate struct {
+	w       store.Workspace
+	gainMiB int
+}
+
+// reclaimOnce is one pass of ReclaimLoop. While the host's available memory
+// is below Config.ReclaimBelowMiB it measures every owner's running
+// workspaces that have a balloon device, are held by no action and ended
+// their last squeeze more than reclaimRest ago, and squeezes those whose
+// target and gain reach reclaimMinMiB, largest gain first, reading the
+// host's available memory after each and ending once it is back at or above
+// the threshold. A failed measure or squeeze is logged and the pass goes on;
+// a squeeze refused with ErrBusy is skipped without a word, and ctx ending
+// ends the pass. The pass also forgets the squeezes of workspaces that are
+// gone.
+func (m *Manager) reclaimOnce(ctx context.Context) {
+	below := m.cfg.ReclaimBelowMiB
+	_, avail, err := m.cfg.HostMemory()
+	if err != nil {
+		slog.Warn("reclaim memory: read host memory", "err", err)
+		return
+	}
+	if avail >= below {
+		return
+	}
+	rows, err := m.st.List(ctx, 0, true)
+	if err != nil {
+		if ctx.Err() == nil {
+			slog.Warn("reclaim memory: list", "err", err)
+		}
+		return
+	}
+	m.forgetSqueezes(rows)
+	var queue []reclaimCandidate
+	for _, w := range rows {
+		if ctx.Err() != nil {
+			return
+		}
+		if w.State != store.StateRunning || !w.Balloon || m.held(w.OwnerUID, w.Name) || m.resting(w.ID) {
+			continue
+		}
+		_, _, _, target, gain, err := m.measure(ctx, w)
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			slog.Warn("reclaim memory: measure", "workspace", w.ID, "name", w.Name, "err", err)
+			continue
+		}
+		if target >= reclaimMinMiB && gain >= reclaimMinMiB {
+			queue = append(queue, reclaimCandidate{w: w, gainMiB: gain})
+		}
+	}
+	slices.SortStableFunc(queue, func(a, b reclaimCandidate) int { return cmp.Compare(b.gainMiB, a.gainMiB) })
+	for _, c := range queue {
+		freed, reclaimed, err := m.squeeze(ctx, c.w, false)
+		switch {
+		case ctx.Err() != nil:
+			return // a squeeze in flight released its balloon on the way out
+		case errors.Is(err, ErrBusy):
+			continue
+		case err != nil:
+			slog.Warn("reclaim memory: squeeze", "workspace", c.w.ID, "name", c.w.Name, "err", err)
+		}
+		_, avail, herr := m.cfg.HostMemory()
+		if herr != nil {
+			slog.Warn("reclaim memory: read host memory", "err", herr)
+			return
+		}
+		if err == nil && reclaimed {
+			slog.Info("reclaimed memory", "workspace", c.w.ID, "name", c.w.Name, "freed_mib", freed, "host_available_mib", avail)
+		}
+		if avail >= below {
+			return
+		}
+	}
+}
+
+// resting reports whether the workspace with id ended a squeeze that patched
+// its balloon no more than reclaimRest ago.
+func (m *Manager) resting(id string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	end, ok := m.squeezed[id]
+	return ok && time.Since(end) <= reclaimRest
+}
+
+// forgetSqueezes drops from m.squeezed every workspace that is not among
+// rows, the rows of every owner, so that it does not grow with deleted
+// workspaces.
+func (m *Manager) forgetSqueezes(rows []store.Workspace) {
+	ids := make(map[string]bool, len(rows))
+	for _, w := range rows {
+		ids[w.ID] = true
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for id := range m.squeezed {
+		if !ids[id] {
+			delete(m.squeezed, id)
+		}
+	}
 }
 
 // planSqueeze returns the balloon target, in MiB, for a guest of memoryMiB

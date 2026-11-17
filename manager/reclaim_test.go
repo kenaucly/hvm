@@ -2,7 +2,10 @@ package manager_test
 
 import (
 	"context"
+	"io"
+	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -10,8 +13,10 @@ import (
 	"github.com/kenaucly/hvm/api"
 	. "github.com/kenaucly/hvm/manager"
 	"github.com/kenaucly/hvm/store"
+	"github.com/kenaucly/hvm/vmm"
 	"github.com/kenaucly/hvm/vmm/fcapi"
 	"github.com/kenaucly/hvm/vmm/fcapi/fcapitest"
+	"github.com/kenaucly/hvm/vmunit"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -25,6 +30,45 @@ func reclaimFixture(t *testing.T) *fixture {
 	f := newFixtureWithRecorder(t, fcapitest.NewMachine(t))
 	f.running(t, 1000, "demo")
 	return f
+}
+
+// reclaimPair returns a fixture whose Manager reclaims below belowMiB, with
+// big of owner 1000 and small of owner 1001 running at the default 2048 MiB,
+// each on its own fake machine, and the two machines. The Firecracker API
+// socket is picked by the workspace id that ends the jail's directory, and
+// the runner answers systemctl show for big's unit with MainPID 101 and for
+// small's with MainPID 102. The passes' log lines go to a buffer nobody
+// reads; a test that reads them calls captureLog itself.
+func reclaimPair(t *testing.T, belowMiB int) (f *fixture, big, small *fcapitest.Server) {
+	t.Helper()
+	captureLog(t)
+	big, small = fcapitest.NewMachine(t), fcapitest.NewMachine(t)
+	f = newFixtureWithRecorder(t, big)
+	var mu sync.Mutex
+	byID := map[string]*fcapitest.Server{}
+	f.cfg.ReclaimBelowMiB = belowMiB
+	f.cfg.APISocket = func(j *vmm.Jail) string {
+		mu.Lock()
+		defer mu.Unlock()
+		return byID[filepath.Base(j.Dir)].Socket
+	}
+	f.m = New(f.cfg, f.st)
+	for _, w := range []struct {
+		owner int
+		name  string
+		srv   *fcapitest.Server
+		pid   string
+	}{{1000, "big", big, "101"}, {1001, "small", small, "102"}} {
+		id := f.create(t, w.owner, w.name).ID
+		mu.Lock()
+		byID[id] = w.srv
+		mu.Unlock()
+		f.r.show = []string{showActive}
+		_, err := f.m.Start(ctx, w.owner, w.name, io.Discard)
+		require.NoError(t, err)
+		f.r.showUnit(vmunit.UnitName(id)+".service", strings.Replace(showActive, "MainPID=4242", "MainPID="+w.pid, 1))
+	}
+	return f, big, small
 }
 
 // balloonPatches returns the bodies of the PATCH /balloon requests rec
@@ -293,4 +337,120 @@ func TestSuspendWithoutSqueezeSendsNoBalloonPatch(t *testing.T) {
 	f := reclaimFixture(t)
 	f.suspend(t, f.mustGet(t, 1000, "demo"))
 	assert.Empty(t, balloonPatches(f.rec))
+}
+
+func TestReclaimOnceAboveThreshold(t *testing.T) {
+	f, big, small := reclaimPair(t, 1000)
+	f.mem.avail = []int{1000}
+	ReclaimOnce(f.m, ctx)
+	assert.Empty(t, balloonPatches(big))
+	assert.Empty(t, balloonPatches(small))
+}
+
+func TestReclaimOnceLargestGainFirstThenStops(t *testing.T) {
+	f, big, small := reclaimPair(t, 1000)
+	big.SetGuestMemory(1968, 100, 1800, 1500)
+	small.SetGuestMemory(1968, 100, 1000, 800)
+	f.mem.anonByPid = map[int][]int{101: {1700, 1700, 500}, 102: {1700}}
+	f.mem.avail = []int{400, 1600} // short, then back above after one squeeze
+	logs := captureLog(t)
+	ReclaimOnce(f.m, ctx)
+	assert.Equal(t, []string{`{"amount_mib":1544}`, `{"amount_mib":0}`}, balloonPatches(big))
+	assert.Empty(t, balloonPatches(small))
+	id := f.mustGet(t, 1000, "big").ID
+	assert.Contains(t, logs.String(), `level=INFO msg="reclaimed memory" workspace=`+id+` name=big freed_mib=1200 host_available_mib=1600`)
+}
+
+func TestReclaimOnceRanksByGainNotByListOrder(t *testing.T) {
+	f, big, small := reclaimPair(t, 1000)
+	big.SetGuestMemory(1968, 100, 1000, 800)
+	small.SetGuestMemory(1968, 100, 1800, 1500)
+	f.mem.anonByPid = map[int][]int{101: {1700}, 102: {1700, 1700, 500}}
+	f.mem.avail = []int{400, 1600}
+	ReclaimOnce(f.m, ctx)
+	assert.Equal(t, []string{`{"amount_mib":1544}`, `{"amount_mib":0}`}, balloonPatches(small), "listed after big, but with more to give")
+	assert.Empty(t, balloonPatches(big))
+}
+
+func TestReclaimOnceRests(t *testing.T) {
+	f, big, _ := reclaimPair(t, 1000)
+	big.SetGuestMemory(1968, 100, 1800, 1500)
+	f.mem.anonByPid = map[int][]int{101: {1700}, 102: {0}}
+	f.mem.avail = []int{400}
+	ReclaimOnce(f.m, ctx)
+	ReclaimOnce(f.m, ctx)
+	assert.Len(t, balloonPatches(big), 2, "one squeeze inside the rest")
+	ShortenReclaimTimings(t, time.Second, 5*time.Millisecond, 0)
+	ReclaimOnce(f.m, ctx)
+	assert.Len(t, balloonPatches(big), 4)
+}
+
+func TestReclaimOnceSkips(t *testing.T) {
+	f, big, small := reclaimPair(t, 1000)
+	big.SetGuestMemory(1968, 100, 1800, 1500)
+	small.SetGuestMemory(1968, 100, 1800, 1500)
+	f.mem.anonByPid = map[int][]int{101: {1700}, 102: {1700}}
+	f.mem.avail = []int{400}
+	require.NoError(t, f.st.SetBalloon(ctx, f.mustGet(t, 1001, "small").ID, false))
+	unlock, err := Lock(f.m, 1000, "big")
+	require.NoError(t, err)
+	before := len(small.Lines())
+	ReclaimOnce(f.m, ctx)
+	unlock()
+	assert.Empty(t, balloonPatches(big), "held by an action")
+	assert.Len(t, small.Lines(), before, "no call at all to a VM without the device")
+}
+
+func TestReclaimOnceGoesOnAfterFailure(t *testing.T) {
+	f, big, small := reclaimPair(t, 1000)
+	big.SetGuestMemory(1968, 100, 1800, 1500)
+	small.SetGuestMemory(1968, 100, 1000, 800)
+	f.mem.anonByPid = map[int][]int{101: {1700}, 102: {1700, 1700, 900}}
+	f.mem.avail = []int{400}
+	big.Refuse("PATCH /balloon", 400, `{"fault_message":"gone"}`)
+	logs := captureLog(t)
+	ReclaimOnce(f.m, ctx)
+	assert.Equal(t, []string{`{"amount_mib":744}`, `{"amount_mib":0}`}, balloonPatches(small))
+	assert.Contains(t, logs.String(), `level=WARN msg="reclaim memory: squeeze" workspace=`+f.mustGet(t, 1000, "big").ID+` name=big`)
+	assert.NotContains(t, logs.String(), `msg="reclaimed memory" workspace=`+f.mustGet(t, 1000, "big").ID)
+}
+
+func TestReclaimOnceForgetsGoneWorkspaces(t *testing.T) {
+	f, big, _ := reclaimPair(t, 1000)
+	big.SetGuestMemory(1968, 100, 1800, 1500)
+	f.mem.anonByPid = map[int][]int{101: {1700}, 102: {0}}
+	f.mem.avail = []int{400}
+	MarkSqueezed(f.m, "gone")
+	ReclaimOnce(f.m, ctx)
+	assert.Equal(t, []string{f.mustGet(t, 1000, "big").ID}, SqueezedIDs(f.m))
+}
+
+func TestReclaimLoopSqueezesUntilCancelled(t *testing.T) {
+	f, big, _ := reclaimPair(t, 1000)
+	ShortenReclaimInterval(t, 5*time.Millisecond)
+	big.SetGuestMemory(1968, 100, 1800, 1500)
+	f.mem.anonByPid = map[int][]int{101: {1700}, 102: {0}}
+	f.mem.avail = []int{400}
+	lctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() { f.m.ReclaimLoop(lctx); close(done) }()
+	require.Eventually(t, func() bool { return len(balloonPatches(big)) == 2 }, 5*time.Second, 5*time.Millisecond)
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the loop must return once its context ends")
+	}
+	assert.Len(t, balloonPatches(big), 2, "the rest holds between passes")
+}
+
+func TestReclaimLoopOff(t *testing.T) {
+	f := newFixture(t) // ReclaimBelowMiB is 0
+	done := make(chan struct{})
+	go func() { f.m.ReclaimLoop(ctx); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("a loop that is off must return at once")
+	}
 }
