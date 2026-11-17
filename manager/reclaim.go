@@ -207,28 +207,90 @@ func planSqueeze(memoryMiB, hostMiB int, st fcapi.BalloonStats) (targetMiB, gain
 // target and gain planSqueeze gives. A unit without a main process fails as
 // "unit has no main process" before any memory is read.
 func (m *Manager) measure(ctx context.Context, w store.Workspace) (client *fcapi.Client, pid, hostMiB, targetMiB, gainMiB int, err error) {
-	status, err := vmunit.GetStatus(ctx, m.cfg.NewRunner(nil), vmunit.UnitName(w.ID))
+	pid, hostMiB, err = m.hostMemory(ctx, w)
 	if err != nil {
 		return nil, 0, 0, 0, 0, err
 	}
-	if status.MainPID == 0 {
-		return nil, 0, 0, 0, 0, errors.New("unit has no main process")
-	}
-	hostMiB, err = m.cfg.ProcessMemory(status.MainPID)
+	client, err = m.apiClient(w)
 	if err != nil {
 		return nil, 0, 0, 0, 0, err
 	}
-	jail, err := vmm.JailFor(m.jailConfig(w))
-	if err != nil {
-		return nil, 0, 0, 0, 0, err
-	}
-	client = fcapi.New(m.cfg.APISocket(jail))
 	st, err := client.GetBalloonStats(ctx)
 	if err != nil {
 		return nil, 0, 0, 0, 0, err
 	}
 	targetMiB, gainMiB = planSqueeze(w.MemoryMiB, hostMiB, st)
-	return client, status.MainPID, hostMiB, targetMiB, gainMiB, nil
+	return client, pid, hostMiB, targetMiB, gainMiB, nil
+}
+
+// hostMemory returns the main process of w's unit and that process's
+// anonymous resident memory in MiB. A unit without a main process fails as
+// "unit has no main process" before any memory is read.
+func (m *Manager) hostMemory(ctx context.Context, w store.Workspace) (pid, hostMiB int, err error) {
+	status, err := vmunit.GetStatus(ctx, m.cfg.NewRunner(nil), vmunit.UnitName(w.ID))
+	if err != nil {
+		return 0, 0, err
+	}
+	if status.MainPID == 0 {
+		return 0, 0, errors.New("unit has no main process")
+	}
+	hostMiB, err = m.cfg.ProcessMemory(status.MainPID)
+	if err != nil {
+		return 0, 0, err
+	}
+	return status.MainPID, hostMiB, nil
+}
+
+// apiClient returns the client of the Firecracker API of w's VM.
+func (m *Manager) apiClient(w store.Workspace) (*fcapi.Client, error) {
+	jail, err := vmm.JailFor(m.jailConfig(w))
+	if err != nil {
+		return nil, err
+	}
+	return fcapi.New(m.cfg.APISocket(jail)), nil
+}
+
+// memoryOf reads what the host holds for w's VM: the host figure, whether
+// the VM has a balloon device and, for one with it, the guest's figures from
+// the balloon's statistics. It is nil for a row that is not running, and nil
+// with a warning logged when a figure cannot be read. It only reads: it takes
+// neither the workspace lock nor a squeeze registration and never patches
+// the balloon.
+func (m *Manager) memoryOf(ctx context.Context, w store.Workspace) *api.Memory {
+	if w.State != store.StateRunning {
+		return nil
+	}
+	mem, err := m.readMemory(ctx, w)
+	if err != nil {
+		slog.Warn("read memory", "workspace", w.ID, "err", err)
+		return nil
+	}
+	return mem
+}
+
+// readMemory reads the figures memoryOf reports for w's VM.
+func (m *Manager) readMemory(ctx context.Context, w store.Workspace) (*api.Memory, error) {
+	_, hostMiB, err := m.hostMemory(ctx, w)
+	if err != nil {
+		return nil, err
+	}
+	mem := &api.Memory{HostMiB: hostMiB, Balloon: w.Balloon}
+	if !w.Balloon {
+		return mem, nil
+	}
+	client, err := m.apiClient(w)
+	if err != nil {
+		return nil, err
+	}
+	st, err := client.GetBalloonStats(ctx)
+	if err != nil {
+		return nil, err
+	}
+	mem.GuestTotalMiB = api.Int(st.TotalMiB())
+	mem.GuestAvailableMiB = api.Int(st.AvailableMiB())
+	mem.GuestCacheMiB = api.Int(st.CachesMiB())
+	mem.GuestFreeMiB = api.Int(st.FreeMiB())
+	return mem, nil
 }
 
 // squeeze returns w's cold guest cache to the host: it inflates the balloon
@@ -378,10 +440,10 @@ func (m *Manager) resetBalloon(ctx context.Context, w store.Workspace) {
 	if !w.Balloon {
 		return
 	}
-	jail, err := vmm.JailFor(m.jailConfig(w))
+	client, err := m.apiClient(w)
 	if err == nil {
 		pctx, cancel := context.WithTimeout(ctx, configureTimeout)
-		err = fcapi.New(m.cfg.APISocket(jail)).PatchBalloon(pctx, 0)
+		err = client.PatchBalloon(pctx, 0)
 		cancel()
 	}
 	if err != nil {

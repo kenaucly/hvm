@@ -208,6 +208,24 @@ type Workspace struct {
 	Workdir      string            `json:"workdir,omitempty"`
 	ImageEnv     []string          `json:"image_env,omitempty"`
 	ImageWorkdir string            `json:"image_workdir,omitempty"`
+
+	// Memory is what the host holds for a running workspace, reported by
+	// GET of one workspace only, never by the list; nil when the workspace
+	// is not running or the figures cannot be read.
+	Memory *Memory `json:"memory,omitempty"`
+}
+
+// Memory is the memory of a running workspace's VM: the anonymous resident
+// memory its Firecracker process holds on the host, in MiB, whether the VM
+// has a balloon device, and, for a VM with one, the guest's total, available,
+// cache and free memory in MiB as its balloon last reported them.
+type Memory struct {
+	HostMiB           int  `json:"host_mib"`
+	Balloon           bool `json:"balloon"`
+	GuestTotalMiB     *int `json:"guest_total_mib,omitempty"`
+	GuestAvailableMiB *int `json:"guest_available_mib,omitempty"`
+	GuestCacheMiB     *int `json:"guest_cache_mib,omitempty"`
+	GuestFreeMiB      *int `json:"guest_free_mib,omitempty"`
 }
 
 // Snapshot is one labelled snapshot as the API reports it: copies of a

@@ -205,17 +205,21 @@ func (m *Manager) held(ownerUID int, name string) bool {
 	return m.busy[key]
 }
 
-// Get returns ownerUID's workspace called name, or store.ErrNotFound.
+// Get returns ownerUID's workspace called name, or store.ErrNotFound, with
+// the memory its VM holds when it is running.
 func (m *Manager) Get(ctx context.Context, ownerUID int, name string) (api.Workspace, error) {
 	w, err := m.st.Get(ctx, ownerUID, name)
 	if err != nil {
 		return api.Workspace{}, err
 	}
-	return m.toAPI(ctx, w), nil
+	out := m.toAPI(ctx, w)
+	out.Memory = m.memoryOf(ctx, w)
+	return out, nil
 }
 
 // List returns ownerUID's workspaces, or every workspace when all is set,
-// ordered by owner and name.
+// ordered by owner and name, without their memory, which costs a call to
+// systemd and to Firecracker for each.
 func (m *Manager) List(ctx context.Context, ownerUID int, all bool) ([]api.Workspace, error) {
 	rows, err := m.st.List(ctx, ownerUID, all)
 	if err != nil {

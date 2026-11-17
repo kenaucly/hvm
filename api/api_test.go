@@ -105,3 +105,14 @@ func TestWorkspaceEnvFields(t *testing.T) {
 		assert.Contains(t, string(b), k)
 	}
 }
+
+// A workspace leaves memory out unless set, and a memory object without
+// guest figures reports the host figure and the balloon alone.
+func TestWorkspaceMemory(t *testing.T) {
+	b, err := json.Marshal(Workspace{})
+	require.NoError(t, err)
+	assert.NotContains(t, string(b), `"memory"`)
+	b, err = json.Marshal(Memory{HostMiB: 5})
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"host_mib":5,"balloon":false}`, string(b))
+}

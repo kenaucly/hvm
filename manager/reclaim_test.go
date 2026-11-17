@@ -2,6 +2,7 @@ package manager_test
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"path/filepath"
 	"slices"
@@ -337,6 +338,44 @@ func TestSuspendWithoutSqueezeSendsNoBalloonPatch(t *testing.T) {
 	f := reclaimFixture(t)
 	f.suspend(t, f.mustGet(t, 1000, "demo"))
 	assert.Empty(t, balloonPatches(f.rec))
+}
+
+func TestGetShowsMemory(t *testing.T) {
+	f := reclaimFixture(t)
+	f.rec.SetGuestMemory(1968, 100, 1800, 1500)
+	f.mem.anon = []int{1700}
+	w, err := f.m.Get(ctx, 1000, "demo")
+	require.NoError(t, err)
+	assert.Equal(t, &api.Memory{HostMiB: 1700, Balloon: true, GuestTotalMiB: api.Int(1968),
+		GuestAvailableMiB: api.Int(1800), GuestCacheMiB: api.Int(1500), GuestFreeMiB: api.Int(100)}, w.Memory)
+	b, err := json.Marshal(w.Memory)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"host_mib":1700,"balloon":true,"guest_total_mib":1968,"guest_available_mib":1800,"guest_cache_mib":1500,"guest_free_mib":100}`, string(b))
+
+	require.NoError(t, f.st.SetBalloon(ctx, w.ID, false))
+	before := len(f.rec.Lines())
+	w, err = f.m.Get(ctx, 1000, "demo")
+	require.NoError(t, err)
+	assert.Equal(t, &api.Memory{HostMiB: 1700}, w.Memory)
+	assert.Len(t, f.rec.Lines(), before, "no balloon call for a VM without the device")
+
+	list, err := f.m.List(ctx, 1000, false)
+	require.NoError(t, err)
+	assert.Nil(t, list[0].Memory)
+}
+
+func TestGetLeavesMemoryOut(t *testing.T) {
+	f := reclaimFixture(t)
+	stopped := f.create(t, 1000, "idle")
+	w, err := f.m.Get(ctx, 1000, stopped.Name)
+	require.NoError(t, err)
+	assert.Nil(t, w.Memory)
+	logs := captureLog(t)
+	f.rec.Refuse("GET /balloon/statistics", 500, "")
+	w, err = f.m.Get(ctx, 1000, "demo")
+	require.NoError(t, err)
+	assert.Nil(t, w.Memory, "unreadable figures leave the object out")
+	assert.Contains(t, logs.String(), `level=WARN msg="read memory" workspace=`+w.ID)
 }
 
 func TestReclaimOnceAboveThreshold(t *testing.T) {
