@@ -1,6 +1,6 @@
 # HVM phase 8a: memory reclaim through a balloon device
 
-Date: 2026-11-16. Status: draft for Dmitry's approval; the plan follows it.
+Date: 2026-11-16. Status: approved by Dmitry in conversation; the plan follows.
 
 ## Goal
 
@@ -134,10 +134,12 @@ Ways of doing the squeeze that were dropped:
 configuration and before the start: `PUT /balloon` with `amount_mib` 0,
 `deflate_on_oom` true, `stats_polling_interval_s` 1 and
 `free_page_reporting` true. There is no switch for it, in `hvm.yaml` or
-on hvmd. `fcapi` gains the calls this phase uses: the put, a patch of
-`amount_mib`, and a read of `/balloon/statistics` giving the target and
-actual sizes and the guest's total, free, available and cache figures.
-`fcapitest` learns the same routes.
+on hvmd. Amended in 8a: `PUT /balloon` is the last configuration call,
+after the drives, the network interface and the vsock device, directly
+before the start. `fcapi` gains the calls this phase uses: the put, a
+patch of `amount_mib`, and a read of `/balloon/statistics` giving the
+target and actual sizes and the guest's total, free, available and cache
+figures. `fcapitest` learns the same routes.
 
 `workspaces` gains `balloon`, an integer defaulting to 0, in migration
 13: whether the VM the row describes was booted with the device. A boot
@@ -185,7 +187,11 @@ whose row has `balloon` set:
 
 The balloon is never left inflated on purpose. The guest sees its full
 memory again within about a second, and the pages the balloon gave back
-stay off the host until the guest touches them.
+stay off the host until the guest touches them. Amended in 8a: the reads
+of step 1, those of an `hvm inspect`, and the patch of step 4 that
+inflates the balloon each run under hvmd's Firecracker call timeout, the
+reads of one measure under one bound, so a Firecracker that never answers
+neither hangs `hvm inspect` nor parks the loop on one VM.
 
 A squeeze does not take the workspace lock. It registers itself for the
 workspace, one squeeze per workspace at a time, and then gives up
@@ -216,7 +222,9 @@ confirmed by the smoke checks.
 answers with the MiB that came back; root may pass `?owner=` as
 elsewhere. The command prints `reclaimed 2174 MiB from builder`, or
 `nothing to reclaim from builder` when step 3 found nothing, and exits
-0 in both cases.
+0 in both cases. Amended in 8a: the route is
+`POST /v1/workspaces/{name}/reclaim`, under the `/v1` prefix every route
+has.
 
 It fails as other commands on a running workspace do: a workspace that
 is not running with `workspace is stopped` and the like, one an action
@@ -224,7 +232,11 @@ holds with `busy: NAME`. A running workspace without the device fails
 with `no balloon device: stop and start NAME`, reported as a state
 error. A squeeze already running on the workspace, hvmd's own, is
 waited for and then the command runs its own. A failed Firecracker call
-is returned as it is, after the patch back to 0.
+is returned as it is, after the patch back to 0. Amended in 8a: the state
+errors print with their sentinel, as
+`hvm: wrong workspace state: workspace is stopped` and
+`hvm: wrong workspace state: no balloon device: stop and start NAME`,
+and the busy one as `workspace busy: NAME`.
 
 ## Reclaim when the host runs short (`cmd/hvmd`, `manager`)
 
@@ -244,7 +256,11 @@ largest first, reading the host's available memory after each and
 stopping once it is back at or above the threshold. A workspace with
 nothing to reclaim is skipped. Each squeeze that returned memory logs
 one line with the workspace, the MiB and the host's available memory
-after it; a failed one logs a warning and the loop goes on.
+after it; a failed one logs a warning and the loop goes on. Amended in
+8a: a pass skips without a warning a workspace that stopped or that an
+action took after the pass listed it, and only another failure logs one.
+Amended in 8a: the loop measures each candidate once to rank it, and the
+squeeze measures it again.
 
 The loop limits itself: a squeezed guest has nothing to give until its
 cache has grown by 64 MiB again, and the 60 s rest bounds what a guest
@@ -261,7 +277,10 @@ the device, and when it does the guest's `guest_total_mib`,
 `guest_available_mib`, `guest_cache_mib` and `guest_free_mib` from the
 balloon statistics. It is read for `inspect` only, not for `hvm ls`,
 and left out for a workspace that is not running or when the figures
-cannot be read, which is logged.
+cannot be read, which is logged. Amended in 8a: the object is read only
+when asked for: `hvm inspect` sends `GET /v1/workspaces/{name}?memory=1`,
+which `Manager.Inspect` serves, while the plain route that `hvm ssh`,
+`hvm forward` and `hvm ssh-config` use reads no memory.
 
 ## Documentation
 

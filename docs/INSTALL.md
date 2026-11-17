@@ -288,6 +288,7 @@ and point the editor's remote-SSH feature at `demo.default.hvm`.
 | `--max-snapshot-gib` | the value of `--max-disk-gib` | GiB of snapshots one user may hold, labelled ones at their disk sizes and suspended workspaces at their memory; 0 for unlimited |
 | `--max-sessions` | 32 | open exec, ssh and forward sessions per user; 0 for unlimited |
 | `--default-dns` | `1.1.1.1` | the resolvers of a workspace whose `hvm.yaml` names none, a comma-separated list of IP addresses, as `10.0.0.2,10.0.0.3` |
+| `--reclaim-below-mib` | `15% of host memory` | squeeze guests' file cache while the host's available memory is below this many MiB; 0 never does |
 
 Each workspace's root and data disks are hard-linked from `--data-dir` into
 its jail under `--jailer-dir`, never copied, so the two directories must be
@@ -340,6 +341,20 @@ newer CLI's would plan `resize: dns` back and forth. A bad list stops hvmd
 at startup, `journalctl -u hvmd` showing
 `--default-dns: must be a comma-separated list of IP addresses, got "x"`
 above the usage text.
+
+Every VM boots with a balloon device, which hvmd uses to squeeze a guest's
+cold file cache back to the host while the host's available memory,
+`MemAvailable` in `/proc/meminfo`, is below `--reclaim-below-mib`. Unset,
+the threshold is 15% of the host's `MemTotal`, read once at startup, and
+`journalctl -u hvmd` shows the value in use as
+`msg="memory reclaim" below_mib=N` at every start of hvmd. `0` turns the
+automatic squeeze off and leaves the device, free page reporting and
+`hvm reclaim` as they are; a value below -1, the unset default, stops hvmd
+at startup with `--reclaim-below-mib must be at least -1` above the usage
+text. Each squeeze that freed memory logs a `msg="reclaimed memory"` line
+with the workspace's id and name, `freed_mib` and `host_available_mib`
+after it. The README's "Memory" section says what a squeeze takes from a
+guest and what it leaves.
 
 ## 7. The `hvm` command on a laptop
 
@@ -462,6 +477,19 @@ a workspace running at the upgrade holds its writes since its start in that
 copy only, and loses them at its stop too, so have its owner save what
 matters out of it first. Stop its workspaces, set `--jailer-dir` on the data
 directory's filesystem as in Daemon configuration, then restart hvmd.
+
+Firecracker installs the balloon device only when a VM boots, never into a
+running VM, and a snapshot carries the machine it was taken from. A
+workspace running or suspended across the upgrade to a release with memory
+reclaim therefore needs one `hvm stop` and `hvm start` to get the device;
+until then its `memory` in `hvm inspect` shows `"balloon": false`, the
+memory its guest frees stays on the host, hvmd's squeeze passes it over and
+`hvm reclaim` fails with
+`wrong workspace state: no balloon device: stop and start NAME`. The guest
+kernel needs `CONFIG_VIRTIO_BALLOON` and `CONFIG_PAGE_REPORTING`, which the
+kernels `scripts/fetch-kernel.sh` installs, 6.18 and later, have; with a
+kernel that lacks the driver the VM boots as before and there is never
+anything to reclaim.
 
 Firecracker and the kernel are upgraded by re-running the two fetch scripts,
 from the release directory or from the repository:

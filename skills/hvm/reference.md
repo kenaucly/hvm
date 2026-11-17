@@ -57,6 +57,8 @@ remedy; `hvm inspect NAME` shows `last_error` for a failed start.
 | `wrong workspace state: workspace is snapshotting` | a `snapshot take` is copying; retry in a moment |
 | `wrong workspace state: data disk is missing; run hvm rebuild` | the host lost `data.ext4`; rebuild seeds a new one |
 | `wrong workspace state: snapshot was taken with firecracker X on kernel Y; run hvm stop, then hvm start` | the host was upgraded; the suspended memory cannot resume, a cold boot keeps the disks |
+| `wrong workspace state: no balloon device: stop and start NAME` | `hvm reclaim` on a workspace booted, or suspended, before the host's upgrade to a release with memory reclaim; `hvm stop NAME && hvm start NAME` gives it the device |
+| `wrong workspace state: workspace is stopped` | `exec` and `reclaim` need a running workspace; `hvm start NAME` first; a stopped or suspended one holds no memory to reclaim |
 | `workspace busy: NAME` | another command on it is running, `hvm start` included while its hooks run; wait for it to return |
 | `workspace is stopped` (ssh, forward) | `hvm start NAME` first |
 | `agent: sshd did not answer within 30s` | the image's sshd never came up; `hvm logs NAME` shows the boot; do not mask `ssh.service` |
@@ -233,6 +235,19 @@ remedy; `hvm inspect NAME` shows `last_error` for a failed start.
   under the snapshot quota.
   `hvm stop` on a suspended workspace discards that memory; disks keep what
   was written before the suspend.
+- Every VM boots with a balloon device with free page reporting, so memory
+  the guest frees goes back to the host within seconds. `hvm reclaim NAME`
+  squeezes a running workspace: the balloon inflates, the guest drops its
+  coldest file cache, and the balloon is let go at once, the guest keeping
+  all its memory and a reserve of an eighth of it, at least 128 MiB. It
+  prints `reclaimed N MiB from NAME`, or `nothing to reclaim from NAME`
+  under 64 MiB, exit 0 both ways. hvmd does the same by itself while the
+  host's available memory is below its `--reclaim-below-mib`, and never
+  makes another command fail as busy for it. `hvm inspect NAME` on a
+  running workspace shows `memory`: `host_mib`, the anonymous resident
+  memory of the VM's Firecracker process, `balloon`, and with the device
+  `guest_total_mib`, `guest_available_mib`, `guest_cache_mib` and
+  `guest_free_mib` as the guest's balloon last reported them.
 - Restarting hvmd leaves running workspaces running; a session open during
   the restart ends with `connection to guest lost`. A host reboot leaves
   workspaces `stopped` or `suspended`; start them again.

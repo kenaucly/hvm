@@ -71,10 +71,11 @@ hvm resize -f hvm.yaml                   # stopped workspace: resources and disk
 hvm secrets -f hvm.yaml                  # resolve the YAML's secrets here and store them; a running workspace gets them at once
 hvm secrets --check -f hvm.yaml          # resolve each secret here and report ok or missing, no values, nothing sent
 hvm ls                                   # NAME STATE ADDRESS VCPUS MEMORY DISK
-hvm inspect demo                         # one workspace as JSON, last_error, create_pending, data_create_pending, env, workdir, image_env, image_workdir, context_digest and agent_protocol included
+hvm inspect demo                         # one workspace as JSON, last_error, create_pending, data_create_pending, env, workdir, image_env, image_workdir, context_digest and agent_protocol included, and memory while it runs
 hvm start demo                           # boot, or resume a suspended workspace, then run its hooks
 hvm stop demo                            # --grace 10s before it is killed; discards a suspended workspace's snapshot
 hvm suspend demo                         # snapshot memory and state to disk and free them; hvm start resumes
+hvm reclaim demo                         # squeeze a running workspace's file cache back to the host; see "Memory"
 hvm snapshot take demo clean             # copy its disks to a labelled snapshot; a running one pauses for the copy
 hvm snapshot ls                          # LABEL SOURCE SIZE CREATED STATE
 hvm snapshot rm clean
@@ -1087,6 +1088,90 @@ the suspend on its disks. Stopping is the step before `hvm rebuild`,
 `hvm forward` refuse it too. `hvm rm` removes a suspended workspace as it
 removes a stopped one.
 
+## Memory
+
+A workspace costs the host what its guest has ever touched, not what it
+uses: the host hands a page over the first time the guest touches it and
+never learns that the guest stopped needing it. So every VM boots with a
+virtio balloon device with free page reporting, with no setting in
+`hvm.yaml` or on hvmd to turn it off. Memory the guest frees, a file
+deleted from `/dev/shm` or a process that exits, goes back to the host by
+itself within seconds, with no command. The guest's file cache is not
+freed memory and stays on the host until a squeeze returns it.
+
+A squeeze inflates the balloon, so that the guest's own reclaim drops its
+coldest file cache to make room, and lets the balloon go again at once.
+`hvm reclaim demo` squeezes one running workspace and prints what came
+back:
+
+```
+reclaimed 1310 MiB from demo
+```
+
+or `nothing to reclaim from demo` when the guest has under 64 MiB to give
+or has not reported its figures yet; both exit 0. The balloon is given at
+most 10 s to inflate, so a reclaim returns within seconds. A workspace
+that is not running fails as other commands do, as in
+`hvm: wrong workspace state: workspace is stopped`; one booted before the
+upgrade that brought the device, or suspended then and resumed since,
+fails with `hvm: wrong workspace state: no balloon device: stop and start demo`,
+and `hvm stop demo` then `hvm start demo` gives it the device. While
+another command holds the workspace, `hvm reclaim` fails with
+`workspace busy: demo`.
+
+A squeezed guest still sees all of its memory: the balloon is empty again
+within about a second, and a process that asks for memory while it is
+inflated gets it, the balloon giving way. The guest keeps its processes,
+the memory they use, its warmest cache and a reserve of available memory,
+an eighth of its `memory_mib` and at least 128 MiB, that a squeeze never
+asks for. What it loses is its cold cache: those files are read from disk
+again the next time something reads them. The pages the balloon gave back
+stay off the host until the guest touches them again.
+
+hvmd squeezes guests by itself when the host runs short. Every 5 s it
+reads the host's available memory, `MemAvailable` in `/proc/meminfo`, and
+while that is below hvmd's `--reclaim-below-mib`, 15% of the host's memory
+unless the admin set another value, it squeezes the running workspaces of
+every owner, the one expected to give the most first, until the host is
+back at or above it. It passes over a workspace another command holds and
+one squeezed in the last 60 s, by hvmd or by `hvm reclaim`, and logs each
+squeeze that freed memory as `reclaimed memory` with the workspace and the
+MiB. hvmd's squeeze never makes a command of yours fail as busy:
+`hvm exec`, `hvm ssh`, `hvm secrets` and `hvm stop` run beside it,
+`hvm suspend` and `hvm snapshot take` wait the second it takes to let the
+balloon go, and `hvm reclaim` waits for it, then squeezes again.
+`--reclaim-below-mib 0` turns the automatic squeeze off and leaves the
+device, free page reporting and `hvm reclaim` as they are. Quotas do not
+change: `--max-memory-mib` counts every workspace at its full
+`memory_mib`.
+
+`hvm inspect demo` on a running workspace ends with what the host holds
+for it:
+
+```json
+  "memory": {
+    "host_mib": 1497,
+    "balloon": true,
+    "guest_total_mib": 1983,
+    "guest_available_mib": 1694,
+    "guest_cache_mib": 1176,
+    "guest_free_mib": 489
+  }
+```
+
+`host_mib` is the anonymous resident memory of the VM's Firecracker
+process: what the host holds for the guest's memory, and the figure a
+squeeze lowers. For a resumed workspace it leaves out the pages of the
+snapshot's memory file that the VM has only read, which are the host's own
+file cache of that file and which the host drops by itself. `balloon`
+says whether the VM has the device; with it, the `guest_` figures are the
+guest's total, available, cache and free memory as its balloon last
+reported them, the total a little under `memory_mib` since it leaves out
+what the guest kernel keeps for itself. A VM without the device shows
+`host_mib` and `"balloon": false` alone. The object is left out for a
+workspace that is not running and when the figures cannot be read, which
+hvmd logs; `hvm ls` never reads it.
+
 ## Snapshots, clone and restore
 
 `hvm snapshot take demo clean` keeps a point in time of `demo` on the host
@@ -1241,6 +1326,19 @@ cp -r skills/hvm path/to/project/.claude/skills/hvm   # from a clone, for one pr
   delivery, so a hand edit of those files in the guest is undone then;
   DNS, `env` and `workdir` are set in `hvm.yaml` and applied with
   `hvm resize` or `hvm apply`.
+- A workspace running or suspended since before the upgrade that brought
+  the balloon device has none until `hvm stop` then `hvm start`: its
+  `memory` shows `"balloon": false`, the memory its guest frees stays on
+  the host, hvmd's squeeze passes it over and `hvm reclaim` fails with
+  `wrong workspace state: no balloon device: stop and start NAME`.
+- Reclaim is best effort: it works through the guest's balloon driver, a
+  guest that allocates faster than hvmd's 5 s loop squeezes can still
+  exhaust the host, and nothing refuses a start or a create on a host that
+  is short of memory.
+- A squeezed guest reads its files from disk again, so the first build or
+  `git status` after a squeeze is slower.
+- A suspend's memory file is as large as before, the workspace's full
+  memory, however much a squeeze returned.
 - A suspended workspace's snapshot is restored only on the host that took
   it, by the same Firecracker version on the same host kernel. A resumed
   workspace's jail keeps its memory file, up to the VM's memory size of

@@ -30,6 +30,7 @@ checks it cites by number are in `docs/SMOKE-CHECKS.md`.
 | 7d | Consolidation after 7c and 7e: stage-closure cache filter, ssh mounts, build-only secrets, hook timeout, redelivery after a failed hook, orphan data disk, agent protocol on the row, --check without hvmd, 130 through a context, the 7e review leftovers | Done 2026-11-03 |
 | 7g | Data-disk hook `on_data_create`, the image's `ENV` and `WORKDIR` and the `env` and `workdir` keys for hooks, `hvm exec` and login shells, protocol 10, hvmd's `--default-dns` | Done 2026-11-03 |
 | 7h | Consolidation after 7g: `hooks.env` and `hooks.workdir` over protocol 11, a `passphrase` for an `ssh_key` secret decrypted on the laptop, a secrets step that clears a set the YAML dropped, `on_secrets` at a start for a pending delivery, the setup frame measured by hvmd, the 7d and 7g review minors | Done 2026-11-03 |
+| 8a | Memory reclaim: a balloon device with free page reporting on every VM, hvm reclaim, and a squeeze by hvmd when the host runs short | Done 2026-11-17 |
 | 7f | hvm validate, hvm init, presets and a Dockerfile lint; the laptop's agent relayed into hvm exec and hooks; one lock across every hvm apply step | Not started |
 | 5 | Later: egress policies, `devcontainer.json`, prebuilt bases, multi-host | Not started |
 
@@ -979,6 +980,74 @@ Deferred to later:
 - `hvm cp`, persisted paths, the Windows context client, the OpenAPI
   document, a cache for build steps that mount a secret, ssh mounts fed
   from the in-guest keyring.
+
+### 8a: memory reclaim
+
+Done; spec at
+`docs/superpowers/specs/2026-11-16-phase8a-memory-reclaim-design.md`, plan
+at `docs/superpowers/plans/2026-11-16-phase8a-memory-reclaim.md`. A
+workspace cost its host what its guest had ever touched, so every
+long-lived one drifted up to its full `memory_mib`. `vmm.Configure` now
+installs a virtio balloon on every boot, inflated to nothing, deflating
+when the guest runs out of memory, its statistics polled every second and
+free page reporting on, as the last call before the start; store migration 13
+adds `balloon` to workspaces, set by a boot and left alone by a resume,
+whose snapshot carries the machine. Free page reporting hands memory the
+guest frees back to the host within seconds with no command. A squeeze
+returns the guest's cold file cache: it reads the `RssAnon` of the VM's
+Firecracker process and the balloon's statistics, inflates the balloon to
+the guest's available memory, never more than `memory_mib`, less a reserve
+of an eighth of `memory_mib` and at least 128 MiB, waits up to 10 s, and
+always lets it go again; under 64 MiB of target or of expected gain it
+touches nothing. It takes no workspace lock but a registration beside it,
+so an owner's command never fails as busy because of hvmd, `Suspend` and
+`TakeSnapshot` settle a squeeze before the freeze, and an adopt or a
+resume resets the balloon. `hvm reclaim NAME` squeezes one workspace and
+prints `reclaimed N MiB from NAME` or `nothing to reclaim from NAME`;
+hvmd's `--reclaim-below-mib`, 15% of the host's memory unless set, 0 for
+never, starts a loop beside `Watch` that every 5 s squeezes guests of
+every owner, largest expected gain first, while the host's `MemAvailable`
+is below it, a squeezed workspace resting 60 s; `internal/hostmem` reads
+the host's and a process's memory behind seams in `manager.Config`.
+`hvm inspect` gains a `memory` object, `host_mib`, `balloon` and the
+guest's total, available, cache and free MiB. The guest agent and
+`wire.Protocol` do not change, so nothing is rebuilt; a workspace running
+or suspended across the upgrade gets the device at its next stop and start
+(smoke checks 105 to 110).
+
+Decided during implementation: the route is
+`POST /v1/workspaces/{name}/reclaim`, under the prefix every route has;
+the state errors print with their sentinel,
+`wrong workspace state: workspace is stopped` and
+`wrong workspace state: no balloon device: stop and start NAME`;
+`PUT /balloon` is the last configuration call, directly before the start;
+the `memory` object is read only when asked for, `hvm inspect` sending
+`GET /v1/workspaces/{name}?memory=1`, which `Manager.Inspect` serves, while
+the plain route behind `hvm ssh`, `hvm forward` and `hvm ssh-config`
+reads no memory; a pass of the loop skips without a warning a
+workspace that stopped or that an action took after the pass listed it,
+and only another failure logs one; the reads of a squeeze and of an
+inspect and the patch that inflates the balloon each run under hvmd's
+Firecracker call timeout, so a Firecracker that never answers neither
+hangs `hvm inspect` nor parks the loop on one VM; and the loop measures
+each candidate once to rank it, and the squeeze measures it again.
+
+Amended: the 8a spec itself on the route's prefix, the state errors as
+printed, the position of `PUT /balloon`, the bound on the Firecracker
+calls, the memory object read only for `hvm inspect`, the loop's silent
+skip and its second measure.
+
+Deferred to later, the spec's non-goals:
+
+- Changing `memory_mib` of a running workspace, which is memory hotplug,
+  a different Firecracker device.
+- Refusing a start or a create because the host is short of memory.
+- A quota change: `--max-memory-mib` still counts every workspace at its
+  full `memory_mib`.
+- A smaller suspend snapshot: the memory file stays the VM's full memory,
+  squeezed or not.
+- A per-workspace setting in `hvm.yaml`, which on a shared host would
+  defeat the point.
 
 ### 7f: validate, init, presets and lint
 

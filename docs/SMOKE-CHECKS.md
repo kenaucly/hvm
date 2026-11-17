@@ -785,3 +785,43 @@ never changes. The README is the user manual.
     exit 125.
 104. `hvm inspect demo` shows `"agent_protocol": 11`, recorded by the
     rebuild check 97's first apply made and by every rebuild since.
+105. After `sudo scripts/install.sh`, in `/tmp/hvm-build` with `demo`
+    running as check 104 left it, its default user root and its memory
+    2048 MiB, booted before the install: `hvm inspect demo` ends with a
+    `memory` object holding `host_mib` and `"balloon": false` alone, and
+    `hvm reclaim demo` fails with
+    `hvm: wrong workspace state: no balloon device: stop and start demo`,
+    exit 1. `hvm stop demo; hvm start demo`, then `hvm inspect demo` shows
+    a `memory` object with `"balloon": true`, the four `guest_` figures
+    and a `host_mib` below 2048, and
+    `hvm exec demo -- sh -c 'dmesg | grep -c "Free page reporting enabled"'`
+    prints `1`.
+106. Note `host_mib` in `hvm inspect demo`, then
+    `hvm exec demo -- dd if=/dev/zero of=/dev/shm/x bs=1M count=800 status=none`,
+    and `hvm inspect demo` shows `host_mib` about 800 higher;
+    `hvm exec demo -- rm /dev/shm/x`, and within 15 s, no command given,
+    `hvm inspect demo` shows `host_mib` back within 100 of the first
+    reading.
+107. `hvm exec demo -- sh -c 'dd if=/dev/zero of=/var/tmp/big bs=1M count=1200 status=none && cat /var/tmp/big >/dev/null'`,
+    then `hvm inspect demo` shows `guest_cache_mib` of at least 1000;
+    `hvm reclaim demo` prints `reclaimed N MiB from demo` with N of at
+    least 700, exit 0; `hvm inspect demo` then shows `host_mib` lower by
+    about N and `guest_total_mib` as before; a second `hvm reclaim demo`
+    prints `nothing to reclaim from demo`, exit 0.
+108. Check 107's first command fills the cache again, then
+    `sudo mkdir -p /etc/systemd/system/hvmd.service.d && printf '[Service]\nExecStart=\nExecStart=/opt/hvm/bin/hvmd --reclaim-below-mib 1000000\n' | sudo tee /etc/systemd/system/hvmd.service.d/reclaim.conf && sudo systemctl daemon-reload && sudo systemctl restart hvmd`;
+    within 15 s, no command given, `journalctl -u hvmd -n 20` shows
+    `msg="memory reclaim" below_mib=1000000` and a
+    `msg="reclaimed memory"` line with `name=demo` and its `freed_mib`, and
+    `hvm inspect demo` shows `host_mib` down by about that many MiB.
+    `sudo rm /etc/systemd/system/hvmd.service.d/reclaim.conf && sudo systemctl daemon-reload && sudo systemctl restart hvmd`,
+    after which `journalctl -u hvmd -n 20` shows `msg="memory reclaim"`
+    with a `below_mib` of 15% of the host's memory.
+109. `hvm suspend demo && hvm start demo`, the start resuming it;
+    `hvm inspect demo` shows `"balloon": true`, the snapshot having
+    carried the device; check 107's first command fills the cache again,
+    and `hvm reclaim demo` prints `reclaimed N MiB from demo`, exit 0.
+    `hvm exec demo -- rm /var/tmp/big`.
+110. `hvm stop demo`, then `hvm reclaim demo` fails with
+    `hvm: wrong workspace state: workspace is stopped`, exit 1;
+    `hvm start demo`.
