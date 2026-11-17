@@ -306,6 +306,25 @@ func suspend(ctx context.Context, ep *endpoint, args []string, stdout, stderr io
 	return err
 }
 
+// reclaim squeezes a running workspace's file cache back to the host and
+// prints how much memory that freed, under the name the answer carries.
+func reclaim(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.Writer) error {
+	pos, err := parseArgs(newFlagSet("reclaim", stderr), args, 1, stderr)
+	if err != nil {
+		return err
+	}
+	res, err := ep.client.Reclaim(ctx, pos[0])
+	if err != nil {
+		return err
+	}
+	if res.Reclaimed {
+		_, err = fmt.Fprintf(stdout, "reclaimed %d MiB from %s\n", res.FreedMiB, res.Name)
+	} else {
+		_, err = fmt.Fprintf(stdout, "nothing to reclaim from %s\n", res.Name)
+	}
+	return err
+}
+
 // stop shuts a workspace down, giving the guest --grace to power off.
 func stop(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.Writer) error {
 	fs := newFlagSet("stop", stderr)

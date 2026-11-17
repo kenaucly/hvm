@@ -40,6 +40,7 @@ type fakeManager struct {
 	list      func(owner int, all bool) ([]api.Workspace, error)
 	start     func(owner int, name string, log io.Writer) (api.Workspace, error)
 	suspend   func(owner int, name string) (api.Workspace, error)
+	reclaim   func(owner int, name string) (api.Reclaim, error)
 	stop      func(owner int, name string, grace time.Duration) (api.Workspace, error)
 	remove    func(owner int, name string, force bool) error
 	logs      func(owner int, name string, follow bool, w io.Writer) error
@@ -108,6 +109,13 @@ func (f *fakeManager) Suspend(_ context.Context, owner int, name string) (api.Wo
 		f.unexpected("Suspend")
 	}
 	return f.suspend(owner, name)
+}
+
+func (f *fakeManager) Reclaim(_ context.Context, owner int, name string) (api.Reclaim, error) {
+	if f.reclaim == nil {
+		f.unexpected("Reclaim")
+	}
+	return f.reclaim(owner, name)
 }
 
 func (f *fakeManager) Stop(_ context.Context, owner int, name string, grace time.Duration) (api.Workspace, error) {
@@ -459,6 +467,7 @@ func TestMissingPeerCredIsForbidden(t *testing.T) {
 		httptest.NewRequest(http.MethodGet, "/v1/workspaces/demo", nil),
 		httptest.NewRequest(http.MethodPost, "/v1/workspaces/demo/start", nil),
 		httptest.NewRequest(http.MethodPost, "/v1/workspaces/demo/suspend", nil),
+		httptest.NewRequest(http.MethodPost, "/v1/workspaces/demo/reclaim", nil),
 		httptest.NewRequest(http.MethodPost, "/v1/workspaces/demo/stop", nil),
 		httptest.NewRequest(http.MethodDelete, "/v1/workspaces/demo", nil),
 		httptest.NewRequest(http.MethodGet, "/v1/workspaces/demo/logs", nil),
@@ -582,6 +591,60 @@ func TestSuspendErrorMapping(t *testing.T) {
 			assert.Equal(t, tc.status, resp.StatusCode, tc.err)
 			assert.Equal(t, tc.err.Error(), decodeError(t, resp))
 		})
+	}
+}
+
+// POST reclaim reaches Reclaim with the caller's uid and the name, and
+// answers the api.Reclaim.
+func TestReclaimAnswersTheResult(t *testing.T) {
+	var gotOwner int
+	var gotName string
+	c := serve(t, &fakeManager{reclaim: func(owner int, name string) (api.Reclaim, error) {
+		gotOwner, gotName = owner, name
+		return api.Reclaim{Name: "demo", FreedMiB: 7, Reclaimed: true}, nil
+	}})
+	resp, err := c.Post("http://hvmd/v1/workspaces/demo/reclaim", "", nil)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	assert.Equal(t, 200, resp.StatusCode)
+	assert.Equal(t, "application/json", resp.Header.Get("Content-Type"))
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"name":"demo","freed_mib":7,"reclaimed":true}`, string(body))
+	assert.Equal(t, os.Getuid(), gotOwner)
+	assert.Equal(t, "demo", gotName)
+}
+
+// A state error from Reclaim answers 409 with its text.
+func TestReclaimStateErrorIsConflict(t *testing.T) {
+	want := fmt.Errorf("%w: workspace is stopped", manager.ErrState)
+	c := serve(t, &fakeManager{reclaim: func(int, string) (api.Reclaim, error) {
+		return api.Reclaim{}, want
+	}})
+	resp, err := c.Post("http://hvmd/v1/workspaces/demo/reclaim", "", nil)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	assert.Equal(t, 409, resp.StatusCode)
+	assert.Equal(t, want.Error(), decodeError(t, resp))
+}
+
+// ?owner= on reclaim reaches Reclaim for root and answers 403 for any other
+// caller, without calling the manager.
+func TestReclaimOwnerQuery(t *testing.T) {
+	gotOwner := -1
+	c := serve(t, &fakeManager{reclaim: func(owner int, name string) (api.Reclaim, error) {
+		gotOwner = owner
+		return api.Reclaim{Name: name}, nil
+	}})
+	resp, err := c.Post("http://hvmd/v1/workspaces/demo/reclaim?owner=1001", "", nil)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	if os.Getuid() == 0 {
+		assert.Equal(t, 200, resp.StatusCode)
+		assert.Equal(t, 1001, gotOwner)
+	} else {
+		assert.Equal(t, 403, resp.StatusCode)
+		assert.Equal(t, -1, gotOwner, "the manager is not called")
 	}
 }
 

@@ -349,6 +349,8 @@ func TestUsage(t *testing.T) {
 		{"suspend"},                         // missing NAME
 		{"suspend", "a", "b"},               // extra argument
 		{"inspect", "a", "b"},               // extra argument
+		{"reclaim"},                         // missing NAME
+		{"reclaim", "a", "b"},               // extra argument
 		{"resize", "-f", "hvm.yaml", "x"},   // extra argument
 		{"ls", "--bogus"},                   // unknown flag
 		{"--bogus", "ls"},                   // unknown global flag
@@ -367,7 +369,8 @@ func TestUsage(t *testing.T) {
 		"  snapshot rm LABEL       delete a snapshot\n"+
 		"  clone LABEL NAME        make a stopped workspace from a snapshot, with its spec and secrets\n"+
 		"  restore NAME LABEL      replace a stopped workspace's disks with a snapshot's\n"+
-		"  stop NAME [--grace 10s] shut a workspace down\n")
+		"  stop NAME [--grace 10s] shut a workspace down\n"+
+		"  reclaim NAME            squeeze a running workspace's file cache and give the memory back to the host\n")
 	assert.Contains(t, usage, "\n       hvm --version\n")
 	assert.Contains(t, usage, "\n  apply [-f hvm.yaml] [--secrets FILE] [--dry-run] [--drop-data] [--no-start]  plan and apply the YAML: create, stop, rebuild, resize, secrets and start as needed; --dry-run prints the plan only\n"+
 		"  create [-f hvm.yaml] [--secrets FILE]  build and register a workspace; secrets come from hvm.secrets.yaml next to it\n"+
@@ -543,6 +546,21 @@ func TestSuspendPrintsNothing(t *testing.T) {
 	assert.Equal(t, "demo", suspended)
 	assert.Empty(t, out.String())
 	assert.Empty(t, errb.String())
+}
+
+func TestReclaim(t *testing.T) {
+	mux := http.NewServeMux()
+	answer := api.Reclaim{Name: "demo", FreedMiB: 2174, Reclaimed: true}
+	mux.HandleFunc("POST /v1/workspaces/{name}/reclaim", func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(answer)
+	})
+	var out, errb bytes.Buffer
+	require.Equal(t, 0, run(ctx, []string{"--socket", stubServer(t, mux), "reclaim", "demo"}, &out, &errb, noEnv), errb.String())
+	assert.Equal(t, "reclaimed 2174 MiB from demo\n", out.String())
+	answer = api.Reclaim{Name: "demo"}
+	out.Reset()
+	require.Equal(t, 0, run(ctx, []string{"--socket", stubServer(t, mux), "reclaim", "demo"}, &out, &errb, noEnv))
+	assert.Equal(t, "nothing to reclaim from demo\n", out.String())
 }
 
 func TestInspectJSON(t *testing.T) {

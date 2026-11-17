@@ -241,6 +241,14 @@ func (c *Client) Suspend(ctx context.Context, name string) (api.Workspace, error
 	return w, err
 }
 
+// Reclaim squeezes the running workspace name's file cache back to the host
+// and returns how much memory that freed.
+func (c *Client) Reclaim(ctx context.Context, name string) (api.Reclaim, error) {
+	var res api.Reclaim
+	err := c.call(ctx, http.MethodPost, workspacePath(name, "reclaim"), nil, &res)
+	return res, err
+}
+
 // Stop shuts down the workspace name and returns it. A grace above zero is
 // how long the guest gets to power off before it is killed; zero leaves it
 // to hvmd.

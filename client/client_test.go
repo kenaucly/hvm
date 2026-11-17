@@ -154,6 +154,23 @@ func TestSuspendPostsAndDecodes(t *testing.T) {
 	assert.Equal(t, "1000", gotOwner)
 }
 
+func TestReclaimPostsAndDecodes(t *testing.T) {
+	mux := http.NewServeMux()
+	var gotName, gotOwner string
+	mux.HandleFunc("POST /v1/workspaces/{name}/reclaim", func(w http.ResponseWriter, r *http.Request) {
+		gotName = r.PathValue("name")
+		gotOwner = r.URL.Query().Get("owner")
+		io.WriteString(w, `{"name":"demo","freed_mib":2174,"reclaimed":true}`)
+	})
+	c := stub(t, mux)
+	c.Owner = "1000"
+	got, err := c.Reclaim(ctx, "demo")
+	require.NoError(t, err)
+	assert.Equal(t, api.Reclaim{Name: "demo", FreedMiB: 2174, Reclaimed: true}, got)
+	assert.Equal(t, "demo", gotName)
+	assert.Equal(t, "1000", gotOwner)
+}
+
 func TestStartStreams(t *testing.T) {
 	mux := http.NewServeMux()
 	var gotOwner string

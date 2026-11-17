@@ -45,6 +45,7 @@ commands:
   clone LABEL NAME        make a stopped workspace from a snapshot, with its spec and secrets
   restore NAME LABEL      replace a stopped workspace's disks with a snapshot's
   stop NAME [--grace 10s] shut a workspace down
+  reclaim NAME            squeeze a running workspace's file cache and give the memory back to the host
   rm NAME [--force]       remove a workspace
   logs NAME [-f]          print the console log
   version                 show daemon and CLI versions
@@ -97,6 +98,7 @@ var commands = map[string]command{
 	"clone":      clone,
 	"restore":    restore,
 	"stop":       stop,
+	"reclaim":    reclaim,
 	"rm":         rm,
 	"logs":       logs,
 	"version":    showVersion,
