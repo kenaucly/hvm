@@ -415,6 +415,36 @@ func TestReclaimOnceGoesOnAfterFailure(t *testing.T) {
 	assert.NotContains(t, logs.String(), `msg="reclaimed memory" workspace=`+f.mustGet(t, 1000, "big").ID)
 }
 
+func TestReclaimOnceLogsOnlyFreedMemory(t *testing.T) {
+	f, big, _ := reclaimPair(t, 1000)
+	big.SetGuestMemory(1968, 100, 1800, 1500)
+	f.mem.anonByPid = map[int][]int{101: {1700}, 102: {0}} // the host figure never falls
+	f.mem.avail = []int{400}
+	logs := captureLog(t)
+	ReclaimOnce(f.m, ctx)
+	assert.Len(t, balloonPatches(big), 2, "the balloon was patched")
+	assert.NotContains(t, logs.String(), `msg="reclaimed memory"`, logs.String())
+}
+
+func TestReclaimOnceSkipsARowThatStopped(t *testing.T) {
+	f, big, small := reclaimPair(t, 1000)
+	big.SetGuestMemory(1968, 100, 1800, 1500)
+	small.SetGuestMemory(1968, 100, 1000, 800)
+	f.mem.anonByPid = map[int][]int{101: {1700}, 102: {1700, 1700, 900}}
+	f.mem.avail = []int{400}
+	bigID := f.mustGet(t, 1000, "big").ID
+	var once sync.Once
+	big.Hook("GET /balloon/statistics", func() {
+		// The ranking measure: big stops before its squeeze.
+		once.Do(func() { require.NoError(t, f.st.SetState(ctx, bigID, store.StateStopped, "")) })
+	})
+	logs := captureLog(t)
+	ReclaimOnce(f.m, ctx)
+	assert.Empty(t, balloonPatches(big))
+	assert.Equal(t, []string{`{"amount_mib":744}`, `{"amount_mib":0}`}, balloonPatches(small), "the pass goes on")
+	assert.NotContains(t, logs.String(), "level=WARN", logs.String())
+}
+
 func TestReclaimOnceForgetsGoneWorkspaces(t *testing.T) {
 	f, big, _ := reclaimPair(t, 1000)
 	big.SetGuestMemory(1968, 100, 1800, 1500)

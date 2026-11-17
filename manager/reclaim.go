@@ -91,10 +91,11 @@ type reclaimCandidate struct {
 // their last squeeze more than reclaimRest ago, and squeezes those whose
 // target and gain reach reclaimMinMiB, largest gain first, reading the
 // host's available memory after each and ending once it is back at or above
-// the threshold. A failed measure or squeeze is logged and the pass goes on;
-// a squeeze refused with ErrBusy is skipped without a word, and ctx ending
-// ends the pass. The pass also forgets the squeezes of workspaces that are
-// gone.
+// the threshold. A squeeze that freed memory logs a line; a failed measure or
+// squeeze logs a warning and the pass goes on. A squeeze refused with ErrBusy
+// or ErrState, a row held or stopped since the list, is skipped without a
+// word, and ctx ending ends the pass. The pass also forgets the squeezes of
+// workspaces that are gone.
 func (m *Manager) reclaimOnce(ctx context.Context) {
 	below := m.cfg.ReclaimBelowMiB
 	_, avail, err := m.cfg.HostMemory()
@@ -139,8 +140,8 @@ func (m *Manager) reclaimOnce(ctx context.Context) {
 		switch {
 		case ctx.Err() != nil:
 			return // a squeeze in flight released its balloon on the way out
-		case errors.Is(err, ErrBusy):
-			continue
+		case errors.Is(err, ErrBusy), errors.Is(err, ErrState):
+			continue // no longer a candidate
 		case err != nil:
 			slog.Warn("reclaim memory: squeeze", "workspace", c.w.ID, "name", c.w.Name, "err", err)
 		}
@@ -149,7 +150,7 @@ func (m *Manager) reclaimOnce(ctx context.Context) {
 			slog.Warn("reclaim memory: read host memory", "err", herr)
 			return
 		}
-		if err == nil && reclaimed {
+		if err == nil && reclaimed && freed > 0 {
 			slog.Info("reclaimed memory", "workspace", c.w.ID, "name", c.w.Name, "freed_mib", freed, "host_available_mib", avail)
 		}
 		if avail >= below {
