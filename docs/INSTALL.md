@@ -351,10 +351,10 @@ the threshold is 15% of the host's `MemTotal`, read once at startup, and
 automatic squeeze off and leaves the device, free page reporting and
 `hvm reclaim` as they are; a value below -1, the unset default, stops hvmd
 at startup with `--reclaim-below-mib must be at least -1` above the usage
-text. Each squeeze that freed memory logs a `msg="reclaimed memory"` line
-with the workspace's id and name, `freed_mib` and `host_available_mib`
-after it. The README's "Memory" section says what a squeeze takes from a
-guest and what it leaves.
+text. Each automatic squeeze that freed memory logs a
+`msg="reclaimed memory"` line with the workspace's id and name,
+`freed_mib` and `host_available_mib` after it. The README's "Memory"
+section says what a squeeze takes from a guest and what it leaves.
 
 ## 7. The `hvm` command on a laptop
 

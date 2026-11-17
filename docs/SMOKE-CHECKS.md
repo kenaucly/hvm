@@ -808,15 +808,17 @@ never changes. The README is the user manual.
     least 700, exit 0; `hvm inspect demo` then shows `host_mib` lower by
     about N and `guest_total_mib` as before; a second `hvm reclaim demo`
     prints `nothing to reclaim from demo`, exit 0.
-108. Check 107's first command fills the cache again, then
+108. Check 107's first command fills the cache again and `hvm inspect demo`
+    gives the `host_mib` before, then
     `sudo mkdir -p /etc/systemd/system/hvmd.service.d && printf '[Service]\nExecStart=\nExecStart=/opt/hvm/bin/hvmd --reclaim-below-mib 1000000\n' | sudo tee /etc/systemd/system/hvmd.service.d/reclaim.conf && sudo systemctl daemon-reload && sudo systemctl restart hvmd`;
-    within 15 s, no command given, `journalctl -u hvmd -n 20` shows
-    `msg="memory reclaim" below_mib=1000000` and a
+    within 15 s, no command given, `journalctl -u hvmd -n 20 --no-pager`
+    shows `msg="memory reclaim" below_mib=1000000` and a
     `msg="reclaimed memory"` line with `name=demo` and its `freed_mib`, and
-    `hvm inspect demo` shows `host_mib` down by about that many MiB.
+    `hvm inspect demo` shows `host_mib` down from before by about that many
+    MiB.
     `sudo rm /etc/systemd/system/hvmd.service.d/reclaim.conf && sudo systemctl daemon-reload && sudo systemctl restart hvmd`,
-    after which `journalctl -u hvmd -n 20` shows `msg="memory reclaim"`
-    with a `below_mib` of 15% of the host's memory.
+    after which `journalctl -u hvmd -n 20 --no-pager` shows
+    `msg="memory reclaim"` with a `below_mib` of 15% of the host's memory.
 109. `hvm suspend demo && hvm start demo`, the start resuming it;
     `hvm inspect demo` shows `"balloon": true`, the snapshot having
     carried the device; check 107's first command fills the cache again,
