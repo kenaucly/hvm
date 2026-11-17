@@ -13,15 +13,14 @@ import (
 )
 
 // secretsCmd resolves the secrets of the hvm.yaml named by -f on this
-// machine and stores them with hvmd, for the workspace --name gives when it
-// is given, which delivers them at once to a
-// running workspace, printing the stream's log lines, the on_secrets hook's
-// output, before its own two lines, or before the one line saying the set
-// is unchanged when hvmd found nothing to do. It sends runtimeSecrets of
-// the list: a build-only secret never reaches hvmd's secrets route. An
-// interrupt exits 130 silently, as interrupted decides it for a stream lost
-// through a context. --check never reaches here: run hands it to checkCmd
-// before resolving the endpoint.
+// machine and stores them, for the workspace --name gives when it is given,
+// with hvmd, which delivers them at once to a running workspace, printing
+// the stream's log lines, the on_secrets hook's output, before its own two
+// lines, or before the one line saying the set is unchanged when hvmd found
+// nothing to do. It sends runtimeSecrets of the list: a build-only secret
+// never reaches hvmd's secrets route. An interrupt exits 130 silently, as
+// interrupted decides it for a stream lost through a context. --check never
+// reaches here: run hands it to checkCmd before resolving the endpoint.
 func secretsCmd(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.Writer) error {
 	path, secretsPath, name, _, err := secretsFlags(args, stderr)
 	if err != nil {

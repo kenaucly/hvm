@@ -844,3 +844,16 @@ never changes. The README is the user manual.
     exit 2, as does `hvm apply -f /tmp/hvm-name/hvm.yaml --name ""` with
     `got ""`. `hvm rm --force demo-2`, after which `hvm ls` lists `demo`
     alone and `hvm inspect demo` shows it untouched, `running`.
+112. From the repository root, `export GITHUB_TOKEN=x`, then
+    `hvm apply --dry-run -f examples/ubuntu/hvm.yaml --name demo-2`, with
+    no workspace `demo-2`, prints `plan for demo-2:`,
+    `  create: no such workspace` and `  start`, exit 0, and names `demo`
+    nowhere, though the YAML says `name: demo`.
+    `hvm apply -f examples/ubuntu/hvm.yaml --name demo-2` prints the same
+    plan, `apply: create`, the build, `created demo-2 (<id>)`,
+    `apply: start`, `started demo-2` and `applied demo-2`, exit 0;
+    `hvm ls` lists `demo` and `demo-2`, both `running`. A second
+    `hvm apply --dry-run -f examples/ubuntu/hvm.yaml --name demo-2` prints
+    `plan for demo-2:` and `  secrets: 1 declared` alone.
+    `hvm rm --force demo-2`, after which `hvm ls` lists `demo` alone,
+    `running`.

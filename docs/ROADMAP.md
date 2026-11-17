@@ -1080,7 +1080,7 @@ with exit 2: a flag that is given is never taken as absent, so
 the agent, `wire.Protocol`, `api` and the store do not change: the
 hostname, `HVM_WORKSPACE` and every printed line come from the row, and
 the `hvm.yaml` is left out of the build context, so the workspaces of one
-manifest plan on their own (smoke check 111).
+manifest plan on their own (smoke checks 111 and 112).
 
 Deferred to later, the spec's non-goals:
 

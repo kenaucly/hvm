@@ -117,13 +117,12 @@ silently on interrupt. `hvm exec` exits with the command's own code.
 
 ## Apply
 
-`hvm apply -f hvm.yaml` brings the workspace the YAML names in line with
-the YAML and leaves it running, without you working out which of `create`,
-`stop`, `rebuild`, `resize`, `secrets` and `start` the change takes.
-With `--name NAME` the plan is for the workspace NAME instead of the one
-the YAML names. It
-resolves the secrets as `hvm create` does, from `hvm.secrets.yaml` or
-`--secrets FILE`, packs the build context, asks hvmd for a plan, prints
+`hvm apply -f hvm.yaml` brings the workspace the YAML names in line with the
+YAML and leaves it running, without you working out which of `create`,
+`stop`, `rebuild`, `resize`, `secrets` and `start` the change takes. With
+`--name NAME` the plan is for the workspace NAME instead of the one the YAML
+names. It resolves the secrets as `hvm create` does, from `hvm.secrets.yaml`
+or `--secrets FILE`, packs the build context, asks hvmd for a plan, prints
 it, then runs its steps through the same requests as the commands of the
 same names:
 

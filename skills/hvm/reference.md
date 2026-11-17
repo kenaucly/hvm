@@ -9,7 +9,7 @@ remedy; `hvm inspect NAME` shows `last_error` for a failed start.
 | --- | --- |
 | `no -f given and no hvm.yaml in the current directory` (exit 2) | run from the directory holding `hvm.yaml` or pass `-f PATH` |
 | `--name: must match ^[a-z]([a-z0-9-]{0,29}[a-z0-9])?$, got "NAME"` (exit 2) | the `--name` value is not a workspace name: 1 to 31 lower-case letters, digits and `-`, starting with a letter and not ending with `-`; `got ""` means an empty value, as from an unset shell variable; nothing was read or sent |
-| `hvm.yaml: name: must match ^[a-z]([a-z0-9-]{0,29}[a-z0-9])?$, got ""` | the YAML has no `name` and no `--name` was given; pass `--name NAME`, on every command that reads this YAML |
+| `hvm.yaml: name: must match ^[a-z]([a-z0-9-]{0,29}[a-z0-9])?$, got ""` (exit 1) | the YAML has no `name` and no `--name` was given; pass `--name NAME`, on every command that reads this YAML |
 | `invalid request: unsupported base image: alpine; supported families: debian, rhel` | the Dockerfile's base is not Debian, Ubuntu or RHEL family; change `FROM` |
 | `sshd_config lacks Include /etc/ssh/sshd_config.d` | a release 8 RHEL-family image; use 9 or later |
 | `build provisioning layer: default user "1001" does not exist in the image` | `USER` names a uid or name the image lacks; add the `useradd` |

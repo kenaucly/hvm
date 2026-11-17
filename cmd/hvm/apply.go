@@ -16,21 +16,21 @@ import (
 	"github.com/kenaucly/hvm/spec"
 )
 
-// apply converges the workspace of the hvm.yaml named by -f, the one
-// --name gives when it is given, to it: it
-// resolves the secrets as create does, asks hvmd for the plan, sending the
-// spec with the secrets' values left out and the build context's digest,
-// prints it and runs its steps in order through the client calls of the
-// commands of the same names, printing "apply: STEP" before each step's own
-// output and "applied NAME" at the end. The plan request also carries
-// image.SecretsDigest of the resolved secrets the Dockerfile mounts as
-// secrets or ssh keys, an optional one that was skipped left out. The plan
-// request and the secrets step carry runtimeSecrets of the list, while
-// create and rebuild send it whole for the build. --dry-run stops after the
-// plan. A plan that drops the data disk is refused without --drop-data. A
-// failing step prints its error, then the step apply stopped at, and exits
-// 1, or 125 when its connection to hvmd was lost; an interrupt exits 130
-// silently, as interrupted decides it for a stream lost through a context.
+// apply converges the workspace of the hvm.yaml named by -f, the one --name
+// gives when it is given, to it: it resolves the secrets as create does,
+// asks hvmd for the plan, sending the spec with the secrets' values left out
+// and the build context's digest, prints it and runs its steps in order
+// through the client calls of the commands of the same names, printing
+// "apply: STEP" before each step's own output and "applied NAME" at the end.
+// The plan request also carries image.SecretsDigest of the resolved secrets
+// the Dockerfile mounts as secrets or ssh keys, an optional one that was
+// skipped left out. The plan request and the secrets step carry
+// runtimeSecrets of the list, while create and rebuild send it whole for the
+// build. --dry-run stops after the plan. A plan that drops the data disk is
+// refused without --drop-data. A failing step prints its error, then the
+// step apply stopped at, and exits 1, or 125 when its connection to hvmd was
+// lost; an interrupt exits 130 silently, as interrupted decides it for a
+// stream lost through a context.
 func apply(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.Writer) error {
 	fs := newFlagSet("apply", stderr)
 	dryRun := fs.Bool("dry-run", false, "print the plan and run none of it")
