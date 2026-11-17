@@ -1004,10 +1004,11 @@ so an owner's command never fails as busy because of hvmd, `Suspend` and
 `TakeSnapshot` settle a squeeze before the freeze, and an adopt or a
 resume resets the balloon. `hvm reclaim NAME` squeezes one workspace and
 prints `reclaimed N MiB from NAME` or `nothing to reclaim from NAME`;
-hvmd's `--reclaim-below-mib`, 15% of the host's memory unless set, 0 for
-never, starts a loop beside `Watch` that every 5 s squeezes guests of
-every owner, largest expected gain first, while the host's `MemAvailable`
-is below it, a squeezed workspace resting 60 s; `internal/hostmem` reads
+a loop beside `Watch` wakes every 5 s whatever the threshold and, while
+the host's `MemAvailable` is below hvmd's `--reclaim-below-mib`, 15% of
+the host's memory unless set, 0 for never, squeezes guests of every
+owner, largest expected gain first, a squeezed workspace resting 60 s;
+`internal/hostmem` reads
 the host's and a process's memory behind seams in `manager.Config`.
 `hvm inspect` gains a `memory` object, `host_mib`, `balloon` and the
 guest's total, available, cache and free MiB. The guest agent and
@@ -1029,13 +1030,23 @@ workspace that stopped or that an action took after the pass listed it,
 and only another failure logs one; the reads of a squeeze and of an
 inspect and the patch that inflates the balloon each run under hvmd's
 Firecracker call timeout, so a Firecracker that never answers neither
-hangs `hvm inspect` nor parks the loop on one VM; and the loop measures
-each candidate once to rank it, and the squeeze measures it again.
+hangs `hvm inspect` nor parks the loop on one VM; the loop measures
+each candidate once to rank it, and the squeeze measures it again; a
+patch back to 0 that fails records the workspace, and the loop, which
+therefore runs at a threshold of 0 too, retries it at every tick until it
+succeeds or the row is gone, not running or without the device; a squeeze
+that the owner's own `hvm suspend` or `hvm snapshot take` cancels fails
+as `workspace busy: NAME`; the loop's silent skip holds whenever the
+stop, the removal or the action lands, during the measure or the squeeze
+included; and the `memory` object leaves the guest's four figures out
+while the guest has reported no statistics.
 
 Amended: the 8a spec itself on the route's prefix, the state errors as
 printed, the position of `PUT /balloon`, the bound on the Firecracker
 calls, the memory object read only for `hvm inspect`, the loop's silent
-skip and its second measure.
+skip and its second measure, the retry of a failed release, the busy
+error of a cancelled squeeze and the guest figures left out before the
+first report.
 
 Deferred to later, the spec's non-goals:
 
