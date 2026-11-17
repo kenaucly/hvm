@@ -46,6 +46,7 @@ const maxSecretsRequest = 2 << 20
 type Manager interface {
 	Create(ctx context.Context, ownerUID int, cs api.CreateSpec, context io.Reader, log io.Writer) (api.Workspace, error)
 	Get(ctx context.Context, ownerUID int, name string) (api.Workspace, error)
+	Inspect(ctx context.Context, ownerUID int, name string) (api.Workspace, error)
 	List(ctx context.Context, ownerUID int, all bool) ([]api.Workspace, error)
 	Start(ctx context.Context, ownerUID int, name string, log io.Writer) (api.Workspace, error)
 	Suspend(ctx context.Context, ownerUID int, name string) (api.Workspace, error)
@@ -322,13 +323,25 @@ func readSpec(p *multipart.Part) (api.CreateSpec, error) {
 	return cs, nil
 }
 
+// get answers one workspace, with its memory through Inspect when it takes
+// ?memory=1, and through Get otherwise.
 func (s *Server) get(w http.ResponseWriter, r *http.Request, uid int) {
-	owner, _, err := resolveOwner(uid, r.URL.Query())
+	q := r.URL.Query()
+	owner, _, err := resolveOwner(uid, q)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	ws, err := s.m.Get(r.Context(), owner, r.PathValue("name"))
+	memory, err := boolQuery(q, "memory")
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	read := s.m.Get
+	if memory {
+		read = s.m.Inspect
+	}
+	ws, err := read(r.Context(), owner, r.PathValue("name"))
 	if err != nil {
 		writeError(w, r, err)
 		return

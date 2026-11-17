@@ -262,13 +262,14 @@ func ls(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.Writ
 	return writeTable(stdout, ws, showOwner(ep))
 }
 
-// inspect prints one workspace as indented JSON.
+// inspect prints one workspace as indented JSON, with the memory its VM
+// holds when it is running.
 func inspect(ctx context.Context, ep *endpoint, args []string, stdout, stderr io.Writer) error {
 	pos, err := parseArgs(newFlagSet("inspect", stderr), args, 1, stderr)
 	if err != nil {
 		return err
 	}
-	w, err := ep.client.Get(ctx, pos[0])
+	w, err := ep.client.Inspect(ctx, pos[0])
 	if err != nil {
 		return err
 	}

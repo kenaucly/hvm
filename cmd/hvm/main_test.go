@@ -568,6 +568,39 @@ func TestInspectJSON(t *testing.T) {
   }`)
 }
 
+// hvm inspect asks for the memory object and prints it; hvm ssh-config,
+// which reads the same route, does not ask for it.
+func TestInspectRequestsMemory(t *testing.T) {
+	ws := demoWS
+	ws.Memory = &api.Memory{HostMiB: 1700, Balloon: true, GuestTotalMiB: api.Int(1968),
+		GuestAvailableMiB: api.Int(1800), GuestCacheMiB: api.Int(1500), GuestFreeMiB: api.Int(100)}
+	getenv, _ := remoteEnv(t, nil)
+	mux := sshMux(ws, testKey, new(int32))
+	var queries []string
+	sock := stubServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/workspaces/demo" {
+			queries = append(queries, r.URL.RawQuery)
+		}
+		mux.ServeHTTP(w, r)
+	}))
+	code, out, errb := runHVM(getenv, "--socket", sock, "inspect", "demo")
+	require.Equal(t, 0, code, errb)
+	assert.Contains(t, out, `  "memory": {
+    "host_mib": 1700,
+    "balloon": true,
+    "guest_total_mib": 1968,
+    "guest_available_mib": 1800,
+    "guest_cache_mib": 1500,
+    "guest_free_mib": 100
+  }`)
+	assert.Equal(t, []string{"memory=1"}, queries)
+
+	fakeSSH(t, "exit0", "")
+	code, _, errb = runHVM(getenv, "--socket", sock, "ssh-config", "demo")
+	require.Equal(t, 0, code, errb)
+	assert.Equal(t, []string{"memory=1", ""}, queries, "ssh-config reads no memory")
+}
+
 func TestLogsFollow(t *testing.T) {
 	mux := http.NewServeMux()
 	var follow []string

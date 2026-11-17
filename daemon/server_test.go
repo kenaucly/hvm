@@ -36,6 +36,7 @@ type fakeManager struct {
 	// the unread context part.
 	createCtx func(ctx context.Context, owner int, ctxTar io.Reader, log io.Writer) (api.Workspace, error)
 	get       func(owner int, name string) (api.Workspace, error)
+	inspect   func(owner int, name string) (api.Workspace, error)
 	list      func(owner int, all bool) ([]api.Workspace, error)
 	start     func(owner int, name string, log io.Writer) (api.Workspace, error)
 	suspend   func(owner int, name string) (api.Workspace, error)
@@ -79,6 +80,13 @@ func (f *fakeManager) Get(_ context.Context, owner int, name string) (api.Worksp
 		f.unexpected("Get")
 	}
 	return f.get(owner, name)
+}
+
+func (f *fakeManager) Inspect(_ context.Context, owner int, name string) (api.Workspace, error) {
+	if f.inspect == nil {
+		f.unexpected("Inspect")
+	}
+	return f.inspect(owner, name)
 }
 
 func (f *fakeManager) List(_ context.Context, owner int, all bool) ([]api.Workspace, error) {
@@ -399,6 +407,32 @@ func TestPeerUIDReachesManager(t *testing.T) {
 	}
 	uid := os.Getuid()
 	assert.Equal(t, []int{uid, uid, uid, uid, uid}, owners)
+}
+
+// GET of one workspace reaches Inspect with ?memory=1 and Get without it,
+// and a memory value that is no boolean is a bad request.
+func TestGetWorkspaceMemoryQuery(t *testing.T) {
+	var calls []string
+	c := serve(t, &fakeManager{
+		get: func(_ int, name string) (api.Workspace, error) {
+			calls = append(calls, "Get "+name)
+			return api.Workspace{Name: name}, nil
+		},
+		inspect: func(_ int, name string) (api.Workspace, error) {
+			calls = append(calls, "Inspect "+name)
+			return api.Workspace{Name: name, Memory: &api.Memory{HostMiB: 5}}, nil
+		},
+	})
+	resp := request(t, c, http.MethodGet, "/v1/workspaces/demo?memory=1", "")
+	require.Equal(t, 200, resp.StatusCode)
+	var w api.Workspace
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&w))
+	assert.Equal(t, &api.Memory{HostMiB: 5}, w.Memory)
+	resp = request(t, c, http.MethodGet, "/v1/workspaces/demo", "")
+	require.Equal(t, 200, resp.StatusCode)
+	resp = request(t, c, http.MethodGet, "/v1/workspaces/demo?memory=x", "")
+	assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+	assert.Equal(t, []string{"Inspect demo", "Get demo"}, calls)
 }
 
 // request sends body, as JSON unless it is empty, to path with method and

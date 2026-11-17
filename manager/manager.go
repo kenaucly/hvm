@@ -205,9 +205,21 @@ func (m *Manager) held(ownerUID int, name string) bool {
 	return m.busy[key]
 }
 
-// Get returns ownerUID's workspace called name, or store.ErrNotFound, with
-// the memory its VM holds when it is running.
+// Get returns ownerUID's workspace called name, or store.ErrNotFound,
+// without its memory, which only Inspect reads.
 func (m *Manager) Get(ctx context.Context, ownerUID int, name string) (api.Workspace, error) {
+	w, err := m.st.Get(ctx, ownerUID, name)
+	if err != nil {
+		return api.Workspace{}, err
+	}
+	return m.toAPI(ctx, w), nil
+}
+
+// Inspect returns ownerUID's workspace called name as Get does, with the
+// memory its VM holds when it is running, which costs a call to systemd and,
+// for a VM with a balloon device, to Firecracker; it is what hvm inspect
+// shows.
+func (m *Manager) Inspect(ctx context.Context, ownerUID int, name string) (api.Workspace, error) {
 	w, err := m.st.Get(ctx, ownerUID, name)
 	if err != nil {
 		return api.Workspace{}, err
@@ -218,8 +230,7 @@ func (m *Manager) Get(ctx context.Context, ownerUID int, name string) (api.Works
 }
 
 // List returns ownerUID's workspaces, or every workspace when all is set,
-// ordered by owner and name, without their memory, which costs a call to
-// systemd and to Firecracker for each.
+// ordered by owner and name, without their memory, which only Inspect reads.
 func (m *Manager) List(ctx context.Context, ownerUID int, all bool) ([]api.Workspace, error) {
 	rows, err := m.st.List(ctx, ownerUID, all)
 	if err != nil {

@@ -209,9 +209,10 @@ type Workspace struct {
 	ImageEnv     []string          `json:"image_env,omitempty"`
 	ImageWorkdir string            `json:"image_workdir,omitempty"`
 
-	// Memory is what the host holds for a running workspace, reported by
-	// GET of one workspace only, never by the list; nil when the workspace
-	// is not running or the figures cannot be read.
+	// Memory is what the host holds for a running workspace, reported only
+	// by a GET of one workspace with memory=1, which hvm inspect sends; nil
+	// otherwise, and when the workspace is not running or the figures
+	// cannot be read.
 	Memory *Memory `json:"memory,omitempty"`
 }
 

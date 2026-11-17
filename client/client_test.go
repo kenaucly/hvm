@@ -107,6 +107,25 @@ func TestGetEscapesName(t *testing.T) {
 	assert.Equal(t, "a/b c", w.Name)
 }
 
+func TestInspectAsksForMemory(t *testing.T) {
+	mux := http.NewServeMux()
+	var queries []string
+	mux.HandleFunc("GET /v1/workspaces/{name}", func(w http.ResponseWriter, r *http.Request) {
+		queries = append(queries, r.URL.RawQuery)
+		io.WriteString(w, `{"name":"demo","memory":{"host_mib":5,"balloon":false}}`)
+	})
+	c := stub(t, mux)
+	w, err := c.Inspect(ctx, "demo")
+	require.NoError(t, err)
+	assert.Equal(t, &api.Memory{HostMiB: 5}, w.Memory)
+	_, err = c.Get(ctx, "demo")
+	require.NoError(t, err)
+	c.Owner = "1000"
+	_, err = c.Inspect(ctx, "demo")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"memory=1", "", "memory=1&owner=1000"}, queries)
+}
+
 func TestGetDecodesHooks(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/workspaces/demo", func(w http.ResponseWriter, r *http.Request) {

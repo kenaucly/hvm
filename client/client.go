@@ -107,6 +107,14 @@ func (c *Client) Get(ctx context.Context, name string) (api.Workspace, error) {
 	return w, err
 }
 
+// Inspect returns the workspace name with the memory its VM holds when it is
+// running, as hvm inspect shows it.
+func (c *Client) Inspect(ctx context.Context, name string) (api.Workspace, error) {
+	var w api.Workspace
+	err := c.call(ctx, http.MethodGet, workspacePath(name, ""), url.Values{"memory": {"1"}}, &w)
+	return w, err
+}
+
 // Create builds the workspace cs from the build context tar stream buildCtx,
 // which it streams to hvmd as it reads it. Each line of build output is
 // written to log with a trailing newline. A build that fails after output

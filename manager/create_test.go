@@ -700,7 +700,6 @@ func TestCreateBuildOnlySecretReachesOnlyTheBuild(t *testing.T) {
 	setups := f.agent.Setups()
 	require.NotEmpty(t, setups)
 	assert.Equal(t, []wire.Secret{{Name: "B", Value: []byte("b")}, {Name: "K", SSHKey: true, Value: key}}, setups[len(setups)-1].Secrets)
-	captureLog(t) // the recorder answers the balloon's statistics with no body, so the memory read warns
 	got, err := f.m.Get(ctx, 1000, "demo")
 	require.NoError(t, err)
 	assert.Equal(t, []api.SecretInfo{{Name: "B"}, {Name: "K", SSHKey: true}}, got.Secrets)
